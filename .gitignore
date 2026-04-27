@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.wrangler/
+*.log
+.env
+.env.*
+.dev.vars
+!.env.example
+.DS_Store
+.handoffs/
+.sisyphus/

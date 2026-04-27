@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agent-coordinator",
+  "compatibility_date": "2025-04-27",
+  "main": "src/index.ts",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agent-coordinator-db",
+      "database_id": "a0d8422f-79b7-4f3b-aa35-01091afafb93",
+      "migrations_dir": "./drizzle"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}
