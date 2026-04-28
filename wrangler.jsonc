@@ -31,6 +31,7 @@
   ],
   "vars": {
     "BETTER_AUTH_URL": "https://agent-coordinator.kevin-c73.workers.dev",
-    "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk"
+    "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk",
+    "ENCRYPTION_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
 }

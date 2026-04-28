@@ -1,12 +1,15 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { eq, and } from "drizzle-orm";
+import { eq, and, desc } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
 import { resolveContext } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
+import { createAuditLogger } from "./lib/audit";
 import { createDb } from "./db/schema";
 import { session, invitation, member } from "./db/auth-schema";
+import { auditLog } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
+import { createSecretRepo } from "./lib/secret-repo";
 
 export { SessionDO };
 
@@ -18,6 +21,7 @@ type Bindings = {
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   SESSION_DO: DurableObjectNamespace;
+  ENCRYPTION_KEY: string;
 };
 
 type Variables = {
@@ -198,6 +202,16 @@ app.post("/api/sessions", async (c) => {
     { userId: c.get("userId"), organizationId: c.get("organizationId") },
     { title: body.title },
   );
+
+  const audit = createAuditLogger(db);
+  await audit.log({
+    organizationId: c.get("organizationId"),
+    userId: c.get("userId"),
+    action: "session.create",
+    targetType: "session",
+    targetId: row.id,
+  });
+
   return c.json(row, 201);
 });
 
@@ -250,6 +264,102 @@ app.delete("/api/sessions/:id", async (c) => {
     id,
   );
   if (!deleted) return c.json({ error: "Session not found" }, 404);
+
+  const audit = createAuditLogger(db);
+  await audit.log({
+    organizationId: c.get("organizationId"),
+    userId: c.get("userId"),
+    action: "session.delete",
+    targetType: "session",
+    targetId: id,
+  });
+
+  return new Response(null, { status: 204 });
+});
+
+app.get("/api/audit", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+
+  const organizationId = c.get("organizationId");
+  const userId = c.get("userId");
+  const db = createDb(c.env.DB);
+
+  const membership = await db.query.member.findFirst({
+    where: and(
+      eq(member.organizationId, organizationId),
+      eq(member.userId, userId),
+    ),
+  });
+  if (!membership || membership.role !== "owner") {
+    return c.json({ error: "Only organization owners can view audit logs" }, 403);
+  }
+
+  const logs = await db.query.auditLog.findMany({
+    where: eq(auditLog.organizationId, organizationId),
+    orderBy: [desc(auditLog.createdAt)],
+    limit: 50,
+  });
+
+  return c.json(logs);
+});
+
+app.get("/api/secrets", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+
+  const db = createDb(c.env.DB);
+  const repo = createSecretRepo(db);
+  const secrets = await repo.list({
+    userId: c.get("userId"),
+    organizationId: c.get("organizationId"),
+  });
+  return c.json(secrets);
+});
+
+app.put("/api/secrets/:key", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+
+  let body: { value: string };
+  try {
+    body = await c.req.json<{ value: string }>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  if (!body.value || typeof body.value !== "string") {
+    return c.json({ error: "value is required and must be a string" }, 400);
+  }
+
+  const ctx = {
+    userId: c.get("userId"),
+    organizationId: c.get("organizationId"),
+  };
+
+  const db = createDb(c.env.DB);
+  const repo = createSecretRepo(db);
+  await repo.set(ctx, c.env.ENCRYPTION_KEY, {
+    key: c.req.param("key"),
+    value: body.value,
+  });
+  return new Response(null, { status: 200 });
+});
+
+app.delete("/api/secrets/:key", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+
+  const db = createDb(c.env.DB);
+  const repo = createSecretRepo(db);
+  const deleted = await repo.delete(
+    {
+      userId: c.get("userId"),
+      organizationId: c.get("organizationId"),
+    },
+    c.req.param("key"),
+  );
+  if (!deleted) return c.json({ error: "Secret not found" }, 404);
   return new Response(null, { status: 204 });
 });
 
@@ -360,7 +470,7 @@ app.get("/accept-invitation/:id", async (c) => {
     }
 
     const now = Date.now();
-    if (invite.expiresAt < now) {
+    if (invite.expiresAt.getTime() < now) {
       return c.html(htmlPage(
         "Invitation Expired",
         "This invitation has expired. Please ask the sender to send a new invitation.",
@@ -394,6 +504,21 @@ app.get("/accept-invitation/:id", async (c) => {
     await db.update(invitation).set({
       status: "accepted",
     }).where(eq(invitation.id, id));
+
+    try {
+      const api = auth.api as unknown as {
+        setActiveOrganization(params: {
+          body: { organizationId: string };
+          headers: Headers;
+        }): Promise<unknown>;
+      };
+      await api.setActiveOrganization({
+        body: { organizationId: invite.organizationId },
+        headers: c.req.raw.headers,
+      });
+    } catch {
+      // Non-blocking: acceptance succeeds even if setting active org fails
+    }
 
     return c.html(htmlPage(
       "Invitation Accepted!",

@@ -111,6 +111,38 @@ CREATE TABLE IF NOT EXISTS \`session_index\` (
   FOREIGN KEY (\`created_by_user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
 );
 CREATE INDEX IF NOT EXISTS \`session_index_organization_id_idx\` ON \`session_index\` (\`organization_id\`);
+
+CREATE TABLE IF NOT EXISTS \`audit_log\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`user_id\` text NOT NULL,
+  \`action\` text NOT NULL,
+  \`target_type\` text NOT NULL,
+  \`target_id\` text NOT NULL,
+  \`metadata\` text,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE INDEX IF NOT EXISTS \`audit_log_org_created_idx\` ON \`audit_log\` (\`organization_id\`,\`created_at\`);
+
+CREATE TABLE IF NOT EXISTS \`tenant_secret\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`key\` text NOT NULL,
+  \`encrypted_value\` text NOT NULL,
+  \`key_version\` integer DEFAULT 1 NOT NULL,
+  \`key_id\` text NOT NULL,
+  \`iv\` text NOT NULL,
+  \`tag\` text NOT NULL,
+  \`created_by_user_id\` text NOT NULL,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`updated_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`created_by_user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_org_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`key\`);
+CREATE INDEX IF NOT EXISTS \`tenant_secret_organization_id_idx\` ON \`tenant_secret\` (\`organization_id\`);
 `;
 
 describe('Auth and Session routes', () => {
@@ -828,5 +860,366 @@ describe('Session CRUD completeness', () => {
       headers: { Cookie: crudCookie },
     });
     expect(getRes.status).toBe(404);
+  });
+});
+
+describe('Audit log', () => {
+  let auditCookie: string;
+  let auditUserId: string;
+  let auditOrgId: string;
+  let nonOwnerCookie: string;
+  let nonOwnerUserId: string;
+  let nonOwnerOrgId: string;
+
+  beforeAll(async () => {
+    const statements = SCHEMA_SQL.split(';')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    for (const sql of statements) {
+      await env.DB.prepare(`${sql};`).run();
+    }
+
+    // Create owner user
+    const ownerUser = {
+      email: `test-audit-owner-${Date.now()}@example.com`,
+      password: 'testpass123',
+      name: 'Audit Owner',
+    };
+    const ownerSignup = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(ownerUser),
+    });
+    expect(ownerSignup.status).toBe(200);
+    let setCookie = ownerSignup.headers.get('Set-Cookie');
+    if (!setCookie && 'getSetCookie' in ownerSignup.headers) {
+      const cookies = (ownerSignup.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
+    }
+    if (!setCookie) throw new Error('No cookie from owner signup');
+    auditCookie = setCookie;
+
+    const ownerUserRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?').bind(ownerUser.email).run();
+    auditUserId = (ownerUserRes.results[0] as { id: string }).id;
+
+    const ownerOrgRes = await env.DB.prepare(
+      `SELECT organization_id FROM member WHERE user_id = ? AND role = 'owner'`
+    ).bind(auditUserId).run();
+    auditOrgId = (ownerOrgRes.results[0] as { organization_id: string }).organization_id;
+
+    // Create a non-owner user (their own personal org won't be the one with audit logs)
+    const memberUser = {
+      email: `test-audit-member-${Date.now()}@example.com`,
+      password: 'testpass123',
+      name: 'Audit Member',
+    };
+    const memberSignup = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(memberUser),
+    });
+    expect(memberSignup.status).toBe(200);
+    let memberSetCookie = memberSignup.headers.get('Set-Cookie');
+    if (!memberSetCookie && 'getSetCookie' in memberSignup.headers) {
+      const cookies = (memberSignup.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      memberSetCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
+    }
+    if (!memberSetCookie) throw new Error('No cookie from member signup');
+
+    const memberUserRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?').bind(memberUser.email).run();
+    nonOwnerUserId = (memberUserRes.results[0] as { id: string }).id;
+
+    const memberOrgRes = await env.DB.prepare(
+      `SELECT organization_id FROM member WHERE user_id = ? AND role = 'owner'`
+    ).bind(nonOwnerUserId).run();
+    nonOwnerOrgId = (memberOrgRes.results[0] as { organization_id: string }).organization_id;
+
+    // Invite and accept the non-owner user into the owner's org as a 'member'
+    await env.DB.prepare(
+      `INSERT INTO invitation (id, organization_id, email, role, status, expires_at, created_at, inviter_id) VALUES ('audit-invite-id', ?, ?, 'member', 'accepted', 9999999999999, 1, ?)`
+    ).bind(auditOrgId, memberUser.email, auditUserId).run();
+    await env.DB.prepare(
+      `INSERT INTO member (id, organization_id, user_id, role, created_at) VALUES ('audit-cross-member-id', ?, ?, 'member', 1)`
+    ).bind(auditOrgId, nonOwnerUserId).run();
+
+    nonOwnerCookie = memberSetCookie;
+
+    // Set the non-owner's active org to the owner's org so requireAuth resolves there
+    const nonOwnerTokenRes = await env.DB.prepare(
+      `SELECT token FROM session WHERE user_id = ? LIMIT 1`
+    ).bind(nonOwnerUserId).run();
+    const nonOwnerToken = (nonOwnerTokenRes.results[0] as { token: string }).token;
+    await env.DB.prepare(
+      `UPDATE session SET active_organization_id = ? WHERE token = ?`
+    ).bind(auditOrgId, nonOwnerToken).run();
+  });
+
+  it('GET /api/audit without auth returns 401', async () => {
+    const res = await SELF.fetch('http://localhost/api/audit');
+    expect(res.status).toBe(401);
+  });
+
+  it('audit log created on session create', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: auditCookie },
+      body: JSON.stringify({ title: 'Audit Test Session' }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { id: string };
+
+    // Check audit log
+    const auditRes = await SELF.fetch('http://localhost/api/audit', {
+      headers: { Cookie: auditCookie },
+    });
+    expect(auditRes.status).toBe(200);
+    const logs = (await auditRes.json()) as Array<{
+      action: string;
+      targetId: string;
+      targetType: string;
+      userId: string;
+    }>;
+    const sessionCreateLog = logs.find((l) => l.action === 'session.create' && l.targetId === created.id);
+    expect(sessionCreateLog).toBeDefined();
+    expect(sessionCreateLog!.targetType).toBe('session');
+    expect(sessionCreateLog!.userId).toBe(auditUserId);
+  });
+
+  it('audit log created on session delete', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: auditCookie },
+      body: JSON.stringify({ title: 'Delete Audit Test' }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { id: string };
+
+    const deleteRes = await SELF.fetch(`http://localhost/api/sessions/${created.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: auditCookie },
+    });
+    expect(deleteRes.status).toBe(204);
+
+    const auditRes = await SELF.fetch('http://localhost/api/audit', {
+      headers: { Cookie: auditCookie },
+    });
+    expect(auditRes.status).toBe(200);
+    const logs = (await auditRes.json()) as Array<{
+      action: string;
+      targetId: string;
+    }>;
+    const sessionDeleteLog = logs.find((l) => l.action === 'session.delete' && l.targetId === created.id);
+    expect(sessionDeleteLog).toBeDefined();
+  });
+
+  it('owner can view audit log', async () => {
+    const res = await SELF.fetch('http://localhost/api/audit', {
+      headers: { Cookie: auditCookie },
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(Array.isArray(body)).toBe(true);
+  });
+
+  it('non-owner cannot view audit log', async () => {
+    // Verify non-owner is in the same org
+    const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
+      headers: { Cookie: nonOwnerCookie },
+    });
+    expect(sessionRes.status).toBe(200);
+
+    // But audit log should be denied
+    const auditRes = await SELF.fetch('http://localhost/api/audit', {
+      headers: { Cookie: nonOwnerCookie },
+    });
+    expect(auditRes.status).toBe(403);
+    const body = (await auditRes.json()) as { error: string };
+    expect(body.error).toContain('owner');
+  });
+
+  it('audit logs are sorted by created_at DESC', async () => {
+    const res = await SELF.fetch('http://localhost/api/audit', {
+      headers: { Cookie: auditCookie },
+    });
+    expect(res.status).toBe(200);
+    const logs = (await res.json()) as Array<{ createdAt: string }>;
+    for (let i = 1; i < logs.length; i++) {
+      const curr = new Date(logs[i].createdAt).getTime();
+      const prev = new Date(logs[i - 1].createdAt).getTime();
+      expect(Number.isNaN(curr)).toBe(false);
+      expect(Number.isNaN(prev)).toBe(false);
+      expect(curr).toBeLessThanOrEqual(prev);
+    }
+  });
+
+  it('audit log returns at most 50 entries', async () => {
+    const res = await SELF.fetch('http://localhost/api/audit', {
+      headers: { Cookie: auditCookie },
+    });
+    expect(res.status).toBe(200);
+    const logs = await res.json();
+    expect(Array.isArray(logs)).toBe(true);
+    expect((logs as unknown[]).length).toBeLessThanOrEqual(50);
+  });
+});
+
+describe('Secrets', () => {
+  let secretsCookie: string;
+  let otherCookie: string;
+
+  beforeAll(async () => {
+    const statements = SCHEMA_SQL.split(';')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    for (const sql of statements) {
+      await env.DB.prepare(`${sql};`).run();
+    }
+
+    // Create primary user
+    const primaryUser = {
+      email: `test-secrets-${Date.now()}@example.com`,
+      password: 'testpass123',
+      name: 'Secrets Tester',
+    };
+
+    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(primaryUser),
+    });
+    expect(signupRes.status).toBe(200);
+
+    let setCookie = signupRes.headers.get('Set-Cookie');
+    if (!setCookie && 'getSetCookie' in signupRes.headers) {
+      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
+    }
+    if (!setCookie) throw new Error('No cookie from primary user signup');
+    secretsCookie = setCookie;
+
+    // Create second user for cross-org denial tests
+    const otherUser = {
+      email: `test-secrets-other-${Date.now()}@example.com`,
+      password: 'testpass123',
+      name: 'Secrets Other',
+    };
+
+    const otherSignupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(otherUser),
+    });
+    expect(otherSignupRes.status).toBe(200);
+
+    let otherSetCookie = otherSignupRes.headers.get('Set-Cookie');
+    if (!otherSetCookie && 'getSetCookie' in otherSignupRes.headers) {
+      const cookies = (otherSignupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      otherSetCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
+    }
+    if (!otherSetCookie) throw new Error('No cookie from other signup');
+    otherCookie = otherSetCookie;
+  });
+
+  it('GET /api/secrets without auth returns 401', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets');
+    expect(res.status).toBe(401);
+  });
+
+  it('PUT /api/secrets/:key sets a secret (200, no body)', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/my-api-key', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'sk-abc123-secret-value' }),
+    });
+    expect(res.status).toBe(200);
+    // No body expected
+    const text = await res.text();
+    expect(text).toBe('');
+  });
+
+  it('PUT /api/secrets/:key with bad JSON returns 400', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/test-key', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: 'not-json',
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('PUT /api/secrets/:key without value returns 400', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/test-key', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({}),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('GET /api/secrets lists secret keys without values', async () => {
+    await SELF.fetch('http://localhost/api/secrets/gh-token', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'ghp_secret_token_value' }),
+    });
+
+    const res = await SELF.fetch('http://localhost/api/secrets', {
+      headers: { Cookie: secretsCookie },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Array<{ key: string; createdAt: number }>;
+    expect(Array.isArray(body)).toBe(true);
+    const found = body.find((s: { key: string }) => s.key === 'gh-token');
+    expect(found).toBeDefined();
+    // Should NOT include the encrypted value
+    expect((found as Record<string, unknown>).encryptedValue).toBeUndefined();
+  });
+
+  it('PUT overwrites existing secret', async () => {
+    await SELF.fetch('http://localhost/api/secrets/overwrite-test', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'first-value' }),
+    });
+    const res = await SELF.fetch('http://localhost/api/secrets/overwrite-test', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'second-value' }),
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it('DELETE /api/secrets/:key deletes a secret (204)', async () => {
+    await SELF.fetch('http://localhost/api/secrets/to-delete', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'delete-me' }),
+    });
+
+    const deleteRes = await SELF.fetch('http://localhost/api/secrets/to-delete', {
+      method: 'DELETE',
+      headers: { Cookie: secretsCookie },
+    });
+    expect(deleteRes.status).toBe(204);
+
+    const listRes = await SELF.fetch('http://localhost/api/secrets', {
+      headers: { Cookie: secretsCookie },
+    });
+    const list = (await listRes.json()) as Array<{ key: string }>;
+    expect(list.some((s) => s.key === 'to-delete')).toBe(false);
+  });
+
+  it('DELETE /api/secrets/:key for non-existent key returns 404', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/non-existent-key', {
+      method: 'DELETE',
+      headers: { Cookie: secretsCookie },
+    });
+    expect(res.status).toBe(404);
+  });
+
+  it('DELETE /api/secrets/:key without auth returns 401', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/some-key', {
+      method: 'DELETE',
+    });
+    expect(res.status).toBe(401);
   });
 });
