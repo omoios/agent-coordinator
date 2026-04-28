@@ -11,6 +11,9 @@ type Bindings = {
   DB: D1Database;
   BETTER_AUTH_SECRET: string;
   BETTER_AUTH_URL: string;
+  RESEND_API_KEY: string;
+  GITHUB_CLIENT_ID: string;
+  GITHUB_CLIENT_SECRET: string;
 };
 
 type Variables = {
@@ -33,6 +36,9 @@ app.all("/api/auth/*", async (c) => {
     DB: c.env.DB,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+    RESEND_API_KEY: c.env.RESEND_API_KEY,
+    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
   });
 
   return auth.handler(c.req.raw);
@@ -45,6 +51,9 @@ async function requireAuth(
     DB: c.env.DB,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+    RESEND_API_KEY: c.env.RESEND_API_KEY,
+    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
   });
   type AuthSessionData = {
     user: { id: string };
@@ -177,6 +186,99 @@ app.delete("/api/sessions/:id", async (c) => {
   );
   if (!deleted) return c.json({ error: "Session not found" }, 404);
   return new Response(null, { status: 204 });
+});
+
+app.get("/accept-invitation/:id", async (c) => {
+  const auth = createAuth({
+    DB: c.env.DB,
+    BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+    RESEND_API_KEY: c.env.RESEND_API_KEY,
+    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+  });
+
+  const id = c.req.param("id");
+
+  const htmlPage = (title: string, message: string, isSuccess: boolean) => `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${title}</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex; justify-content: center; align-items: center;
+      min-height: 100vh; background: #f5f5f5; color: #333;
+    }
+    .card {
+      background: white; border-radius: 12px; padding: 40px;
+      max-width: 480px; width: 90%; box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+      text-align: center;
+    }
+    h1 { font-size: 24px; margin-bottom: 16px; }
+    p { font-size: 16px; line-height: 1.5; color: #666; margin-bottom: 24px; }
+    .success { border-top: 4px solid #22c55e; }
+    .error { border-top: 4px solid #ef4444; }
+    a { color: #6366f1; text-decoration: none; font-weight: 500; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="card ${isSuccess ? 'success' : 'error'}">
+    <h1>${title}</h1>
+    <p>${message}</p>
+    ${isSuccess ? '<p><a href="' + c.env.BETTER_AUTH_URL + '">Go to Agent Coordinator</a></p>' : ''}
+  </div>
+</body>
+</html>`;
+
+  try {
+    const api = auth.api as unknown as {
+      acceptInvitation(params: {
+        body: { invitationId: string };
+        headers: Headers;
+      }): Promise<{ invitation: { organizationName?: string; id: string } }>;
+    };
+    const result = await api.acceptInvitation({
+      body: { invitationId: id },
+      headers: c.req.raw.headers,
+    });
+
+    return c.html(htmlPage(
+      "Invitation Accepted!",
+      "You've successfully joined the organization. You can now access the app.",
+      true,
+    ));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const lower = message.toLowerCase();
+
+    if (lower.includes("expired")) {
+      return c.html(htmlPage(
+        "Invitation Expired",
+        "This invitation has expired. Please ask the sender to send a new invitation.",
+        false,
+      ));
+    }
+
+    if (lower.includes("already") || lower.includes("accepted")) {
+      return c.html(htmlPage(
+        "Already Accepted",
+        "This invitation has already been accepted. You may already have access to the organization.",
+        false,
+      ));
+    }
+
+    return c.html(htmlPage(
+      "Invalid Invitation",
+      "This invitation could not be processed. It may be invalid or you may not have access.",
+      false,
+    ));
+  }
 });
 
 export default app;

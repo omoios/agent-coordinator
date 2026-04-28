@@ -2,11 +2,15 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { organization } from "better-auth/plugins";
 import { createDb, authSchema } from "../db/schema";
+import { Resend } from "resend";
 
 export function createAuth(env: {
   DB: D1Database;
   BETTER_AUTH_SECRET: string;
   BETTER_AUTH_URL: string;
+  RESEND_API_KEY: string;
+  GITHUB_CLIENT_ID: string;
+  GITHUB_CLIENT_SECRET: string;
 }) {
   const db = createDb(env.DB);
 
@@ -22,11 +26,39 @@ export function createAuth(env: {
     plugins: [
       organization({
         teams: { enabled: false },
+        sendInvitationEmail: async (data) => {
+          const resend = new Resend(env.RESEND_API_KEY);
+          const invitationLink = `${env.BETTER_AUTH_URL}/accept-invitation/${data.id}`;
+          const { error } = await resend.emails.send({
+            from: "Agent Coordinator <onboarding@resend.dev>",
+            to: [data.email],
+            subject: `You've been invited to join ${data.organization.name}`,
+            html: `<p>Hello,</p>
+<p>${data.inviter.user.name || data.inviter.user.email} has invited you to join <strong>${data.organization.name}</strong> on Agent Coordinator.</p>
+<p>Click the link below to accept the invitation:</p>
+<p><a href="${invitationLink}">${invitationLink}</a></p>
+<p>This invitation expires on ${data.invitation.expiresAt.toLocaleDateString()}.</p>`,
+          });
+          if (error) {
+            console.error("Failed to send invitation email:", error);
+          }
+        },
       }),
     ],
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,
+    },
+    socialProviders: {
+      github: {
+        clientId: env.GITHUB_CLIENT_ID,
+        clientSecret: env.GITHUB_CLIENT_SECRET,
+        redirectURI: "http://localhost:8787/api/auth/oauth2/callback/github",
+      },
+    },
+    accountLinking: {
+      enabled: true,
+      trustedProviders: ["github"],
     },
     cookieCache: {
       enabled: false,
