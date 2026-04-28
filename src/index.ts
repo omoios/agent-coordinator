@@ -1,11 +1,14 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
 import { resolveContext } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
 import { createDb } from "./db/schema";
-import { session } from "./db/auth-schema";
+import { session, invitation, member } from "./db/auth-schema";
+import { SessionDO } from "./do/session-do";
+
+export { SessionDO };
 
 type Bindings = {
   DB: D1Database;
@@ -14,6 +17,7 @@ type Bindings = {
   RESEND_API_KEY: string;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
+  SESSION_DO: DurableObjectNamespace;
 };
 
 type Variables = {
@@ -100,6 +104,67 @@ app.get("/api/me", async (c) => {
     userId: c.get("userId"),
     organizationId: c.get("organizationId"),
   });
+});
+
+app.get("/api/sessions/:id/ws", async (c) => {
+  const sessionId = c.req.param("id");
+
+  // 1. Resolve auth inline (NOT via requireAuth — it conflicts with WS upgrade)
+  const auth = createAuth({
+    DB: c.env.DB,
+    BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+    RESEND_API_KEY: c.env.RESEND_API_KEY,
+    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+  });
+  type AuthSessionData = {
+    user: { id: string };
+    session: Record<string, unknown>;
+  };
+  let authSession: AuthSessionData | null = await auth.api.getSession({
+    headers: c.req.raw.headers,
+  });
+  if (!authSession) {
+    const authorization = c.req.header("Authorization");
+    if (authorization?.startsWith("Bearer ")) {
+      const tokenValue = authorization.slice(7);
+      const db = createDb(c.env.DB);
+      const sessionRow = await db.query.session.findFirst({
+        where: eq(session.token, tokenValue),
+      });
+      if (sessionRow && sessionRow.expiresAt > new Date()) {
+        authSession = { user: { id: sessionRow.userId }, session: sessionRow };
+      }
+    }
+  }
+  if (!authSession) return c.json({ error: "Unauthorized" }, 401);
+
+  // 2. Resolve organization context
+  const organizationId = (authSession.session as { activeOrganizationId?: string | null }).activeOrganizationId;
+  let resolvedOrgId: string;
+  try {
+    const ctx = await resolveContext(c.env, authSession.user.id, organizationId);
+    resolvedOrgId = ctx.organizationId;
+  } catch {
+    return c.json(
+      { error: "Organization context invalid. Membership may have been revoked." },
+      403,
+    );
+  }
+
+  // 3. Verify session exists and belongs to org (defense in depth / cross-org protection)
+  const db = createDb(c.env.DB);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getById(sessionId, resolvedOrgId);
+  if (!sessionRow) return c.json({ error: "Session not found" }, 404);
+
+  // 4. Route to SessionDO
+  const doId = `${resolvedOrgId}:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+
+  // 5. Forward request (preserves WS upgrade header)
+  return doStub.fetch(c.req.raw);
 });
 
 app.get("/api/sessions", async (c) => {
@@ -199,6 +264,7 @@ app.get("/accept-invitation/:id", async (c) => {
   });
 
   const id = c.req.param("id");
+  const db = createDb(c.env.DB);
 
   const htmlPage = (title: string, message: string, isSuccess: boolean) => `
 <!DOCTYPE html>
@@ -237,16 +303,97 @@ app.get("/accept-invitation/:id", async (c) => {
 </html>`;
 
   try {
-    const api = auth.api as unknown as {
-      acceptInvitation(params: {
-        body: { invitationId: string };
-        headers: Headers;
-      }): Promise<{ invitation: { organizationName?: string; id: string } }>;
-    };
-    const result = await api.acceptInvitation({
-      body: { invitationId: id },
+    const sessionResult = await auth.api.getSession({
       headers: c.req.raw.headers,
     });
+
+    if (!sessionResult || !sessionResult.user) {
+      return c.html(htmlPage(
+        "Invalid Invitation",
+        "You must be logged in to accept an invitation. Please sign in first.",
+        false,
+      ));
+    }
+
+    const user = sessionResult.user;
+
+    const invite = await db.query.invitation.findFirst({
+      where: eq(invitation.id, id),
+    });
+
+    if (!invite) {
+      return c.html(htmlPage(
+        "Invalid Invitation",
+        "This invitation could not be processed. It may be invalid or you may not have access.",
+        false,
+      ));
+    }
+
+    if (invite.email !== user.email) {
+      return c.html(htmlPage(
+        "Invalid Invitation",
+        "This invitation was sent to a different email address.",
+        false,
+      ));
+    }
+
+    if (invite.status !== "pending") {
+      if (invite.status === "accepted") {
+        return c.html(htmlPage(
+          "Already Accepted",
+          "This invitation has already been accepted. You may already have access to the organization.",
+          false,
+        ));
+      }
+      if (invite.status === "canceled") {
+        return c.html(htmlPage(
+          "Invalid Invitation",
+          "This invitation has been canceled.",
+          false,
+        ));
+      }
+      return c.html(htmlPage(
+        "Invalid Invitation",
+        "This invitation could not be processed. It may be invalid or you may not have access.",
+        false,
+      ));
+    }
+
+    const now = Date.now();
+    if (invite.expiresAt < now) {
+      return c.html(htmlPage(
+        "Invitation Expired",
+        "This invitation has expired. Please ask the sender to send a new invitation.",
+        false,
+      ));
+    }
+
+    const existingMember = await db.query.member.findFirst({
+      where: and(
+        eq(member.organizationId, invite.organizationId),
+        eq(member.userId, user.id),
+      ),
+    });
+
+    if (existingMember) {
+      return c.html(htmlPage(
+        "Already Accepted",
+        "You are already a member of this organization.",
+        false,
+      ));
+    }
+
+    await db.insert(member).values({
+      id: crypto.randomUUID(),
+      organizationId: invite.organizationId,
+      userId: user.id,
+      role: invite.role || "member",
+      createdAt: new Date(),
+    });
+
+    await db.update(invitation).set({
+      status: "accepted",
+    }).where(eq(invitation.id, id));
 
     return c.html(htmlPage(
       "Invitation Accepted!",
@@ -256,6 +403,8 @@ app.get("/accept-invitation/:id", async (c) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const lower = message.toLowerCase();
+
+    console.error("accept-invitation error:", message);
 
     if (lower.includes("expired")) {
       return c.html(htmlPage(
@@ -275,7 +424,7 @@ app.get("/accept-invitation/:id", async (c) => {
 
     return c.html(htmlPage(
       "Invalid Invitation",
-      "This invitation could not be processed. It may be invalid or you may not have access.",
+      `Error: ${message}`,
       false,
     ));
   }

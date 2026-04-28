@@ -4,6 +4,17 @@ import { sessionIndex } from "../db/app-schema";
 import type { AppContext } from "./resolve-context";
 import type { Schema } from "../db/schema";
 
+/**
+ * Session Repository
+ *
+ * DO Routing Key Format: ${organizationId}:${sessionId}
+ *
+ * Sessions are owned by the organization active at creation time.
+ * The DO ID format enforces tenant isolation - Org A cannot route
+ * to Org B's SessionDO by design.
+ *
+ * All queries are scoped to organizationId for defense in depth.
+ */
 export function createSessionRepo(db: DrizzleD1Database<Schema>) {
   return {
     async create(ctx: AppContext, input: { title: string }) {
@@ -26,6 +37,8 @@ export function createSessionRepo(db: DrizzleD1Database<Schema>) {
       });
     },
 
+    // Org-scoped query: enforces that sessions can only be accessed
+    // by the organization that owns them (defense in depth)
     async getById(id: string, organizationId: string) {
       return db.query.sessionIndex.findFirst({
         where: and(

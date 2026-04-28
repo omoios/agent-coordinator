@@ -234,9 +234,17 @@ describe('Auth and Session routes', () => {
   });
 
   it('rejects stale activeOrganizationId with 403 (fail closed)', async () => {
+    // Find the user ID for this test's user
+    const userResult = await env.DB.prepare(
+      `SELECT id FROM user WHERE email = ?`,
+    ).bind(TEST_USER.email).run();
+    const userId = (userResult.results[0] as { id: string }).id;
+    expect(userId).toBeDefined();
+
+    // Find the session for this specific user
     const sessionsByUser = await env.DB.prepare(
-      `SELECT token FROM session WHERE active_organization_id IS NULL LIMIT 1`,
-    ).run();
+      `SELECT token FROM session WHERE user_id = ? LIMIT 1`,
+    ).bind(userId).run();
     const { token } = sessionsByUser.results[0] as { token: string };
     expect(token).toBeDefined();
 

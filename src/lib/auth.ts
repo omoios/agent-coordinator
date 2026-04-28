@@ -30,7 +30,7 @@ export function createAuth(env: {
           const resend = new Resend(env.RESEND_API_KEY);
           const invitationLink = `${env.BETTER_AUTH_URL}/accept-invitation/${data.id}`;
           const { error } = await resend.emails.send({
-            from: "Agent Coordinator <onboarding@resend.dev>",
+            from: "OmoiOS <noreply@updates.omoios.dev>",
             to: [data.email],
             subject: `You've been invited to join ${data.organization.name}`,
             html: `<p>Hello,</p>
@@ -53,7 +53,7 @@ export function createAuth(env: {
       github: {
         clientId: env.GITHUB_CLIENT_ID,
         clientSecret: env.GITHUB_CLIENT_SECRET,
-        redirectURI: "http://localhost:8787/api/auth/oauth2/callback/github",
+        redirectURI: `${env.BETTER_AUTH_URL}/api/auth/callback/github`,
       },
     },
     accountLinking: {
@@ -88,7 +88,6 @@ export function createAuth(env: {
               });
             } catch (error) {
               console.error("Failed to create personal organization:", error);
-              throw error;
             }
           },
         },

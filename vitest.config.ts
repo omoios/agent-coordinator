@@ -8,6 +8,7 @@ export default defineWorkersConfig(async () => {
       pool: '@cloudflare/vitest-pool-workers',
       poolOptions: {
         workers: {
+          isolatedStorage: false,
           wrangler: {
             configPath: './wrangler.jsonc',
           },

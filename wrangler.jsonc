@@ -14,5 +14,23 @@
   ],
   "observability": {
     "enabled": true
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SESSION_DO",
+        "class_name": "SessionDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["SessionDO"]
+    }
+  ],
+  "vars": {
+    "BETTER_AUTH_URL": "https://agent-coordinator.kevin-c73.workers.dev",
+    "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk"
   }
 }
