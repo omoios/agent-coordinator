@@ -196,7 +196,7 @@ Wave FINAL (post-implementation parallel review)
 
 ## TODOs
 
-- [ ] 1. Build prerequisite verification pack (Phase 0)
+- [x] 1. Build prerequisite verification pack (Phase 0)
 
   **What to do**:
   - Create a reproducible Phase 0 command list and runbook covering SessionDO presence, reference docs, reference repo paths, and current test/typecheck baseline.
@@ -263,7 +263,7 @@ Wave FINAL (post-implementation parallel review)
   - Files: `.sisyphus/evidence/playbook-08/phase-0/*`, plan updates only
   - Pre-commit: `npx tsc --noEmit && npm test`
 
-- [ ] 2. Standardize Modal CLI via uvx
+- [x] 2. Standardize Modal CLI via uvx
 
   **What to do**:
   - Define and enforce command convention: `uvx --from modal modal <subcommand>`.
@@ -328,7 +328,7 @@ Wave FINAL (post-implementation parallel review)
   - Files: `.sisyphus/evidence/playbook-08/phase-0/*`
   - Pre-commit: `npx tsc --noEmit && npm test`
 
-- [ ] 3. Validate Modal secret and workspace readiness
+- [x] 3. Validate Modal secret and workspace readiness
 
   **What to do**:
   - Verify required Modal secret names exist for v1: internal API auth, GitHub app auth, provider key bundle.
@@ -393,7 +393,7 @@ Wave FINAL (post-implementation parallel review)
   - Files: `.sisyphus/evidence/playbook-08/phase-0/*`
   - Pre-commit: `npx tsc --noEmit && npm test`
 
-- [ ] 4. Establish phase-gate evidence scaffold
+- [x] 4. Establish phase-gate evidence scaffold
 
   **What to do**:
   - Create evidence directory structure for each phase and gate decision templates (`PASS/FAIL/BLOCKED`).
@@ -457,7 +457,7 @@ Wave FINAL (post-implementation parallel review)
   - Files: `.sisyphus/evidence/playbook-08/*`
   - Pre-commit: `npx tsc --noEmit && npm test`
 
-- [ ] 5. Vendor `packages/modal-infra` and initialize deviations ledger
+- [x] 5. Vendor `packages/modal-infra` and initialize deviations ledger
 
   **What to do**:
   - Copy reference modal-infra package into repo and align project/package identifiers.
@@ -660,7 +660,7 @@ Wave FINAL (post-implementation parallel review)
 
 ---
 
-- [ ] 9. Vendor sandbox runtime package and complete rename adaptation
+- [x] 9. Vendor sandbox runtime package and complete rename adaptation
 
   **What to do**:
   - Copy reference sandbox runtime package into `packages/sandbox-runtime/`.

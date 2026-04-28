@@ -1,30 +1,43 @@
 {
-  "active_plan": "/Users/kevinhill/Coding/Projects/agent-coordinator/.sisyphus/plans/07-follow-up-playbook-v3.md",
-  "started_at": "2026-04-27T22:56:22.239Z",
+  "active_plan": "/Users/kevinhill/Coding/Projects/agent-coordinator/.sisyphus/plans/08-data-plane-integration-uvx-modal.md",
+  "started_at": "2026-04-28T03:56:19.421Z",
   "session_ids": [
-    "ses_2301f9559ffev5HsQJSN7QMaSo",
-    "ses_22ead8c18ffe0UO8VVOh54fOPy",
-    "ses_22e9cdf7effeAJ14JVTxcS6IKU",
-    "ses_22e9ab71fffelvMwuNE2Has1VS",
-    "ses_22e6da3c3ffey6EtKTueONozqo",
-    "ses_22e6b0e6effe9C1XdXJsCFX0yS",
-    "ses_22e6afc0effe2SjHqXH1G4TpUu",
-    "ses_22e619547ffelMlJlJkNHXeH39",
-    "ses_22e61714bffeSwgA51IyWtrDqo",
-    "ses_22e5ad2e1ffeB4jJsoiZL74f00",
-    "ses_22e5ae1dcffe48KmNZr5C7xe4w",
-    "ses_22e593f2bffe8jyGfjAifdJ9C7",
-    "ses_22e595106ffeUPITNesalMeLFF",
-    "ses_22e1979c9ffelkaQyhtSjos7gy",
-    "ses_22e0241d2ffeiQBzp3h000nFej",
-    "ses_22e028c26ffeuHGqMEnxOJ3ssV",
-    "ses_22e02a5baffej5QA9p5YAcYkxP",
-    "ses_22e0269b4ffeg42WsMsoeoQeu2",
-    "ses_22dfa13acffeKCfP37ddlLt6KE",
-    "ses_22dfa6d1affeZA9tL8uDZ0DbtF",
-    "ses_22dfa4fc4ffed6sG9c67NxKSLw",
-    "ses_22dfa8e9effey50Rfux4Q0hU1S"
+    "ses_22dc4f444ffe7XM5ToG6H0WreI",
+    "ses_22dc46d77ffe39i0o7lFmXYh5S",
+    "ses_22dc47da8ffe1DpZU2fDU18XMs",
+    "ses_22dc45f01ffe7wRUZvsVWCoBJ9",
+    "ses_22dc44d4dffeRI68sq6wbmJSjU",
+    "ses_22dc27c50ffeeQwCBIWzYPkHae",
+    "ses_22dc0d540ffegyprn4iHXrgi0A"
   ],
-  "plan_name": "07-follow-up-playbook-v3",
-  "task_sessions": {}
+  "plan_name": "08-data-plane-integration-uvx-modal",
+  "task_sessions": {
+    "todo:1": {
+      "task_key": "todo:1",
+      "task_label": "1",
+      "task_title": "Build prerequisite verification pack (Phase 0)",
+      "session_id": "ses_22dc47da8ffe1DpZU2fDU18XMs",
+      "agent": "Sisyphus-Junior",
+      "category": "quick",
+      "updated_at": "2026-04-28T03:57:46.003Z"
+    },
+    "todo:5": {
+      "task_key": "todo:5",
+      "task_label": "5",
+      "task_title": "Vendor `packages/modal-infra` and initialize deviations ledger",
+      "session_id": "ses_22dc27c50ffeeQwCBIWzYPkHae",
+      "agent": "Sisyphus-Junior",
+      "category": "quick",
+      "updated_at": "2026-04-28T04:00:29.626Z"
+    },
+    "todo:6": {
+      "task_key": "todo:6",
+      "task_label": "6",
+      "task_title": "Wire Modal secret/env contract for control plane + infra",
+      "session_id": "ses_22dc0d540ffegyprn4iHXrgi0A",
+      "agent": "Sisyphus-Junior",
+      "category": "quick",
+      "updated_at": "2026-04-28T04:01:50.865Z"
+    }
+  }
 }
