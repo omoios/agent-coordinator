@@ -1,6 +1,6 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { organization } from "better-auth/plugins";
+import { admin, organization } from "better-auth/plugins";
 import { createDb, authSchema } from "../db/schema";
 import { Resend } from "resend";
 
@@ -24,6 +24,10 @@ export function createAuth(env: {
       schema: authSchema,
     }),
     plugins: [
+      admin({
+        defaultRole: "user",
+        adminRoles: ["admin"],
+      }),
       organization({
         teams: { enabled: false },
         sendInvitationEmail: async (data) => {
