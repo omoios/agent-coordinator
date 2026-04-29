@@ -8,7 +8,31 @@
     "ses_22dc45f01ffe7wRUZvsVWCoBJ9",
     "ses_22dc44d4dffeRI68sq6wbmJSjU",
     "ses_22dc27c50ffeeQwCBIWzYPkHae",
-    "ses_22dc0d540ffegyprn4iHXrgi0A"
+    "ses_22dc0d540ffegyprn4iHXrgi0A",
+    "ses_227156994ffeaoGEn6VtGHU4eb",
+    "ses_227155b17ffegKOkaS5nfaQz73",
+    "ses_22712da87fferyAWRW0zCaT3QQ",
+    "ses_22711b43cffe4pB8QG7xI0uFc4",
+    "ses_22711b442ffeuogJirttls4dIW",
+    "ses_22711b08bffeQa8OtIrosmS8Kz",
+    "ses_22710caebffeG5e6bokD9Wy4RS",
+    "ses_227101efaffe4vb9wkaWWjUJ1u",
+    "ses_2270f7856ffeDRVGPrF5cBbUlh",
+    "ses_2270e5ae6ffe0iy0Q94Pg7XvVN",
+    "ses_2270d9685ffeArwST56GJ5rIVu",
+    "ses_22705e367ffexgKtf0Gd92YOTh",
+    "ses_22705d9c2ffeEZOrw4swSQxPYh",
+    "ses_227062aa9ffeHRxWbZ0gcFwbZQ",
+    "ses_2270635c5ffevcRNI4lVkP9bDU",
+    "ses_22704ce02ffenOZv7BmYTx44LG",
+    "ses_22706214cffew8gmSrPAhTd6Q4",
+    "ses_22706170affe5aCQE1i0yPGJED",
+    "ses_22705ea00ffeZvrhocAKbsFsbW",
+    "ses_22705781dffei9o4XqpkjOCN6N",
+    "ses_227056ee6ffeBJP80UkZIEvrrD",
+    "ses_22705d18effeywnbKbj8dUs8Ob",
+    "ses_226fb6060ffeDUI3J5HOto2msZ",
+    "ses_226d4a5c7ffeYWnWhT5d7voKc4"
   ],
   "plan_name": "08-data-plane-integration-uvx-modal",
   "task_sessions": {
@@ -34,10 +58,64 @@
       "task_key": "todo:6",
       "task_label": "6",
       "task_title": "Wire Modal secret/env contract for control plane + infra",
-      "session_id": "ses_22dc0d540ffegyprn4iHXrgi0A",
+      "session_id": "ses_227156994ffeaoGEn6VtGHU4eb",
+      "agent": "Sisyphus-Junior",
+      "category": "unspecified-high",
+      "updated_at": "2026-04-29T11:08:16.274Z"
+    },
+    "todo:8": {
+      "task_key": "todo:8",
+      "task_label": "8",
+      "task_title": "Validate Modal API surface and provider smoke contract",
+      "session_id": "ses_22712da87fferyAWRW0zCaT3QQ",
+      "agent": "Sisyphus-Junior",
+      "category": "unspecified-high",
+      "updated_at": "2026-04-29T11:09:34.182Z"
+    },
+    "todo:10": {
+      "task_key": "todo:10",
+      "task_label": "10",
+      "task_title": "Wire runtime + OpenCode into Modal base image",
+      "session_id": "ses_227101efaffe4vb9wkaWWjUJ1u",
       "agent": "Sisyphus-Junior",
       "category": "quick",
-      "updated_at": "2026-04-28T04:01:50.865Z"
+      "updated_at": "2026-04-29T11:12:03.174Z"
+    },
+    "todo:11": {
+      "task_key": "todo:11",
+      "task_label": "11",
+      "task_title": "Verify runtime boot sequence from Modal logs",
+      "session_id": "ses_2270f7856ffeDRVGPrF5cBbUlh",
+      "agent": "Sisyphus-Junior",
+      "category": "unspecified-high",
+      "updated_at": "2026-04-29T11:13:16.766Z"
+    },
+    "todo:12": {
+      "task_key": "todo:12",
+      "task_label": "12",
+      "task_title": "Validate bridge protocol conformance and critical ACK contract",
+      "session_id": "ses_2270e5ae6ffe0iy0Q94Pg7XvVN",
+      "agent": "Sisyphus-Junior",
+      "category": "quick",
+      "updated_at": "2026-04-29T11:14:05.843Z"
+    },
+    "todo:13": {
+      "task_key": "todo:13",
+      "task_label": "13",
+      "task_title": "Expand SessionDO SQLite schema to playbook target",
+      "session_id": "ses_2270d9685ffeArwST56GJ5rIVu",
+      "agent": "Sisyphus-Junior",
+      "category": "deep",
+      "updated_at": "2026-04-29T11:20:56.119Z"
+    },
+    "todo:17": {
+      "task_key": "todo:17",
+      "task_label": "17",
+      "task_title": "Add FIFO message queue and watchdog behavior; validate E2E stream",
+      "session_id": "ses_226fb6060ffeDUI3J5HOto2msZ",
+      "agent": "Sisyphus-Junior",
+      "category": "unspecified-high",
+      "updated_at": "2026-04-29T11:39:20.242Z"
     }
   }
 }

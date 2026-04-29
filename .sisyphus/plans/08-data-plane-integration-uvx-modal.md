@@ -507,7 +507,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-1): vendor modal infra package`
 
-- [ ] 6. Wire Modal secret/env contract for control plane + infra
+- [x] 6. Wire Modal secret/env contract for control plane + infra
 
   **What to do**:
   - Define and align required env variables across Worker and Modal infra.
@@ -557,7 +557,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `chore(playbook-8-1): align modal env and auth secret contract`
 
-- [ ] 7. Deploy placeholder Modal app via uvx
+- [x] 7. Deploy placeholder Modal app via uvx
 
   **What to do**:
   - Deploy modal-infra with placeholder runtime image path (pre-8.2) to validate API surface.
@@ -608,7 +608,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-1): deploy placeholder modal infra`
 
-- [ ] 8. Validate Modal API surface and provider smoke contract
+- [x] 8. Validate Modal API surface and provider smoke contract
 
   **What to do**:
   - Exercise create-sandbox endpoint with well-formed payload and validate response shape.
@@ -711,7 +711,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-2): vendor sandbox runtime package`
 
-- [ ] 10. Wire runtime + OpenCode into Modal base image
+- [x] 10. Wire runtime + OpenCode into Modal base image
 
   **What to do**:
   - Restore runtime inclusion in Modal image build and ensure OpenCode install steps match reference constraints.
@@ -761,7 +761,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-2): include runtime and opencode in modal image`
 
-- [ ] 11. Verify runtime boot sequence from Modal logs
+- [x] 11. Verify runtime boot sequence from Modal logs
 
   **What to do**:
   - Spawn validation sandbox and inspect logs for supervisor startup phases, OpenCode startup, and bridge startup.
@@ -812,7 +812,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `chore(playbook-8-2): capture runtime boot evidence`
 
-- [ ] 12. Validate bridge protocol conformance and critical ACK contract
+- [x] 12. Validate bridge protocol conformance and critical ACK contract
 
   **What to do**:
   - Verify event shapes and ackId handling for critical events against reference protocol.
@@ -864,7 +864,7 @@ Wave FINAL (post-implementation parallel review)
 
 ---
 
-- [ ] 13. Expand SessionDO SQLite schema to playbook target
+- [x] 13. Expand SessionDO SQLite schema to playbook target
 
   **What to do**:
   - Expand SessionDO local schema to include full playbook target tables needed for event/artifact/sandbox orchestration.
@@ -914,7 +914,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-3): expand session do schema for data-plane`
 
-- [ ] 14. Implement dual websocket auth paths (client + sandbox)
+- [x] 14. Implement dual websocket auth paths (client + sandbox)
 
   **What to do**:
   - Add/verify split WS authentication path: client auth (existing) + sandbox auth token/hash path.
@@ -965,7 +965,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-3): add sandbox websocket auth path`
 
-- [ ] 15. Integrate sandbox lifecycle coordinator
+- [x] 15. Integrate sandbox lifecycle coordinator
 
   **What to do**:
   - Implement spawn/snapshot/stop coordination layer in SessionDO path using Modal provider adapter.
@@ -1015,7 +1015,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-3): integrate sandbox lifecycle coordinator`
 
-- [ ] 16. Implement event processor with persist-then-broadcast and ACK criticals
+- [x] 16. Implement event processor with persist-then-broadcast and ACK criticals
 
   **What to do**:
   - Add event dispatch path for bridge event types and enforce persistence before client broadcast.
@@ -1066,7 +1066,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-3): add bridge event processor and critical ack handling`
 
-- [ ] 17. Add FIFO message queue and watchdog behavior; validate E2E stream
+- [x] 17. Add FIFO message queue and watchdog behavior; validate E2E stream
 
   **What to do**:
   - Implement queueing for sequential prompt execution and stop/cancel semantics.
@@ -1120,7 +1120,7 @@ Wave FINAL (post-implementation parallel review)
 
 ---
 
-- [ ] 18. Integrate per-tenant secret injection with safe env merge order
+- [x] 18. Integrate per-tenant secret injection with safe env merge order
 
   **What to do**:
   - Pull org-scoped decrypted secrets through repository path and inject into spawn config.
@@ -1173,7 +1173,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-4): add tenant secret injection with safe precedence`
 
-- [ ] 19. Implement GitHub App installation token resolver with safe TTL cache
+- [x] 19. Implement GitHub App installation token resolver with safe TTL cache
 
   **What to do**:
   - Build server-side installation-token resolver for clone/push operations.
@@ -1223,7 +1223,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-4): add github app token resolver and ttl cache`
 
-- [ ] 20. Wire user OAuth path for PR attribution
+- [x] 20. Wire user OAuth path for PR attribution
 
   **What to do**:
   - Ensure PR create path uses user OAuth token for attribution while clone/push remains App-token path.
@@ -1273,7 +1273,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-4): enforce user oauth attribution for pr creation`
 
-- [ ] 21. Add session MCP server config flow with command safety checks
+- [x] 21. Add session MCP server config flow with command safety checks
 
   **What to do**:
   - Persist/load per-session MCP server config and inject to runtime config path.
@@ -1323,7 +1323,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-4): add session mcp config with command validation`
 
-- [ ] 22. Add inactivity-triggered snapshot path
+- [x] 22. Add inactivity-triggered snapshot path
 
   **What to do**:
   - Connect inactivity watchdog to snapshot command dispatch path.
@@ -1374,7 +1374,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-5): add inactivity snapshot flow`
 
-- [ ] 23. Implement restore-from-snapshot fast resume path
+- [x] 23. Implement restore-from-snapshot fast resume path
 
   **What to do**:
   - On next spawn, prioritize snapshot restore when snapshot metadata exists.
@@ -1425,7 +1425,7 @@ Wave FINAL (post-implementation parallel review)
   **Commit**: YES
   - Message: `feat(playbook-8-5): add restore from snapshot fast-resume path`
 
-- [ ] 24. Implement repo-image cron + three-tier image lookup + retention cleanup
+- [x] 24. Implement repo-image cron + three-tier image lookup + retention cleanup
 
   **What to do**:
   - Add scheduled repo-image build path and metadata update workflow.
@@ -1483,19 +1483,19 @@ Wave FINAL (post-implementation parallel review)
 
 ## Final Verification Wave (MANDATORY — after ALL implementation tasks)
 
-- [ ] F1. **Plan Compliance Audit** — `oracle`
+- [x] F1. **Plan Compliance Audit** — `oracle`
   - Verify all Must Have / Must NOT Have, evidence presence, and gate outputs.
   - Output: `Must Have [N/N] | Must NOT Have [N/N] | VERDICT`
 
-- [ ] F2. **Code Quality Review** — `unspecified-high`
+- [x] F2. **Code Quality Review** — `unspecified-high`
   - Run `npx tsc --noEmit`, `npm test`, and lint command used by branch.
   - Output: `Typecheck [PASS/FAIL] | Tests [PASS/FAIL] | VERDICT`
 
-- [ ] F3. **Real QA Replay** — `unspecified-high`
+- [x] F3. **Real QA Replay** — `unspecified-high`
   - Replay all task scenarios and verify evidence artifacts.
   - Output: `Scenarios [N/N] | Integration [PASS/FAIL] | VERDICT`
 
-- [ ] F4. **Scope Fidelity Check** — `deep`
+- [x] F4. **Scope Fidelity Check** — `deep`
   - Verify no out-of-scope expansion and no cross-task contamination.
   - Output: `Scope [CLEAN/ISSUES] | Contamination [CLEAN/ISSUES] | VERDICT`
 

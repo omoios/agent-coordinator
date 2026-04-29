@@ -1,0 +1,393 @@
+================================================================================
+MODAL API SURFACE & PROVIDER SMOKE CONTRACT VALIDATION
+================================================================================
+Task: T8 (Playbook 8, Phase 8.1)
+Date: 2026-04-29
+Status: CONTRACT VALIDATED (static analysis) | LIVE CURL: APP STOPPED
+================================================================================
+
+1. ENDPOINT INVENTORY
+================================================================================
+Source: packages/modal-infra/src/web_api.py
+App Name: open-inspect
+Modal App ID: ap-z99lqiAsYIwyKqpjjX9v30
+App State: STOPPED
+
+| Endpoint              | Method | Auth Required | Path                           |
+|-----------------------|--------|---------------|--------------------------------|
+| api_health            | GET    | No            | /api_health                    |
+| api_create_sandbox    | POST   | Yes (HMAC)    | /api_create_sandbox             |
+| api_warm_sandbox      | POST   | Yes (HMAC)    | /api_warm_sandbox               |
+| api_snapshot_sandbox  | POST   | Yes (HMAC)    | /api_snapshot_sandbox           |
+| api_restore_sandbox   | POST   | Yes (HMAC)    | /api_restore_sandbox            |
+| api_build_repo_image  | POST   | Yes (HMAC)    | /api_build_repo_image           |
+| api_delete_provider_image | POST | Yes (HMAC)   | /api_delete_provider_image      |
+
+Total: 7 endpoints (1 unauthenticated, 6 authenticated)
+
+================================================================================
+2. HEALTH ENDPOINT — api_health (GET, no auth)
+================================================================================
+
+Code (web_api.py:296-300):
+```python
+@app.function(image=function_image)
+@fastapi_endpoint(method="GET")
+def api_health() -> dict:
+    return {"success": True, "data": {"status": "healthy", "service": "open-inspect-modal"}}
+```
+
+Expected Response (200):
+{
+  "success": true,
+  "data": {
+    "status": "healthy",
+    "service": "open-inspect-modal"
+  }
+}
+
+LIVE TEST RESULT:
+  URL: https://personal-account--open-inspect-api-health.modal.run
+  Response: HTTP 404 — "modal-http: invalid function call"
+  Reason: App is in STOPPED state (not deployed/running)
+  Verdict: N/A for Phase 8.1 — endpoint code is correct, app needs deployment
+
+================================================================================
+3. CREATE SANDBOX — api_create_sandbox (POST, HMAC auth)
+================================================================================
+
+3a. SUCCESS RESPONSE (200)
+--------------------------------------------------------------------------------
+Code (web_api.py:188-200):
+```python
+return {
+    "success": True,
+    "data": {
+        "sandbox_id": handle.sandbox_id,
+        "modal_object_id": handle.modal_object_id,
+        "status": handle.status.value,
+        "created_at": handle.created_at,
+        "code_server_url": handle.code_server_url,
+        "code_server_password": handle.code_server_password,
+        "ttyd_url": handle.ttyd_url,
+        "tunnel_urls": handle.tunnel_urls,
+    },
+}
+```
+
+Contract Response Shape:
+{
+  "success": true,                          // boolean
+  "data": {
+    "sandbox_id": string,                   // Control-plane-provided ID (e.g., "sandbox-owner-repo-1234")
+    "modal_object_id": string | null,       // Modal's internal sandbox ID for snapshot/lookup API
+    "status": string,                       // SandboxStatus enum value (e.g., "warming")
+    "created_at": float,                    // Unix timestamp
+    "code_server_url": string | null,       // Encrypted tunnel URL for VS Code
+    "code_server_password": string | null,  // Auto-generated password
+    "ttyd_url": string | null,              // Encrypted tunnel URL for terminal
+    "tunnel_urls": dict<int, string> | null // Port -> URL mapping for extra tunnels
+  }
+}
+
+3b. REFERENCE DOC COMPARISON (02-data-plane-spawn.md)
+--------------------------------------------------------------------------------
+Reference doc (line 174-182) expects:
+{
+  "success": True,
+  "data": {
+    "sandbox_id": handle.sandbox_id,
+    "modal_object_id": handle.modal_object_id,
+    "status": handle.status.value,
+    "code_server_url": handle.code_server_url,
+    "code_server_password": handle.code_server_password,
+    "ttyd_url": handle.ttyd_url,
+    "tunnel_urls": handle.tunnel_urls,
+  }
+}
+
+DELTA: web_api.py includes "created_at" field NOT in reference doc.
+  Impact: LOW — additive field, doesn't break consumers
+  Action: Update reference doc to include "created_at"
+
+3c. SANDBOXHANDLE DATACLASS (source of truth)
+--------------------------------------------------------------------------------
+File: packages/modal-infra/src/sandbox/manager.py (lines 58-79)
+```python
+@dataclass
+class SandboxHandle:
+    sandbox_id: str
+    modal_sandbox: modal.Sandbox       # NOT serialized (Modal SDK object)
+    status: SandboxStatus              # StrEnum — serialized as .value
+    created_at: float
+    snapshot_id: str | None = None     # NOT serialized in create response
+    modal_object_id: str | None = None
+    code_server_url: str | None = None
+    code_server_password: str | None = None
+    ttyd_url: str | None = None
+    tunnel_urls: dict[int, str] | None = None
+```
+
+Serialization mapping (web_api.py → SandboxHandle):
+  ✅ sandbox_id      → handle.sandbox_id
+  ✅ modal_object_id → handle.modal_object_id
+  ✅ status          → handle.status.value (StrEnum)
+  ✅ created_at      → handle.created_at
+  ✅ code_server_url → handle.code_server_url
+  ✅ code_server_password → handle.code_server_password
+  ✅ ttyd_url        → handle.ttyd_url
+  ✅ tunnel_urls     → handle.tunnel_urls
+  ⊘ modal_sandbox   → NOT serialized (correct — SDK object)
+  ⊘ snapshot_id     → NOT serialized in create (correct — only in restore/snapshot)
+
+3d. SANDBOXSTATUS ENUM
+--------------------------------------------------------------------------------
+File: packages/sandbox-runtime/src/sandbox_runtime/types.py (lines 9-22)
+```python
+class SandboxStatus(StrEnum):
+    PENDING = "pending"
+    SPAWNING = "spawning"
+    CONNECTING = "connecting"
+    WARMING = "warming"
+    SYNCING = "syncing"
+    READY = "ready"
+    RUNNING = "running"
+    STALE = "stale"
+    SNAPSHOTTING = "snapshotting"
+    STOPPED = "stopped"
+    FAILED = "failed"
+```
+Initial status on create: WARMING (from manager.py create_sandbox)
+
+================================================================================
+4. REQUEST BODY CONTRACT — api_create_sandbox
+================================================================================
+
+Required Fields:
+  - session_id: str           (via SessionConfig)
+  - repo_owner: str
+  - repo_name: str
+  - control_plane_url: str    (validated against ALLOWED_CONTROL_PLANE_HOSTS)
+  - sandbox_auth_token: str
+
+Optional Fields:
+  - sandbox_id: str           (control-plane pre-allocated ID for auth matching)
+  - branch: str
+  - opencode_session_id: str
+  - provider: str             (default: "anthropic")
+  - model: str                (default: "claude-sonnet-4-6")
+  - snapshot_id: str | None
+  - repo_image_id: str | None
+  - repo_image_sha: str | None
+  - user_env_vars: dict | None
+  - code_server_enabled: bool (default: false)
+  - mcp_servers: list | None
+  - sandbox_settings: dict | None
+
+================================================================================
+5. ERROR PATHS — FAILURE RESPONSE SHAPES
+================================================================================
+
+5a. MISSING AUTH (401)
+--------------------------------------------------------------------------------
+Trigger: No Authorization header or invalid token
+Code (web_api.py:34-49):
+Response:
+{
+  "detail": "Unauthorized: Invalid or missing authentication token"
+}
+HTTP Status: 401
+
+5b. AUTH MISCONFIGURED (503)
+--------------------------------------------------------------------------------
+Trigger: MODAL_API_SECRET not set in Modal secrets
+Code (web_api.py:50-55):
+Response:
+{
+  "detail": "Service unavailable: Authentication not configured. <error details>"
+}
+HTTP Status: 503
+
+5c. INVALID CONTROL_PLANE_URL (400)
+--------------------------------------------------------------------------------
+Trigger: URL not in ALLOWED_CONTROL_PLANE_HOSTS allowlist
+Code (web_api.py:93-107):
+Response:
+{
+  "detail": "Invalid control_plane_url: <url>. URL must match allowed patterns."
+}
+HTTP Status: 400
+
+5d. UNHANDLED EXCEPTION (200 with success=false)
+--------------------------------------------------------------------------------
+Trigger: Any unhandled exception in create flow
+Code (web_api.py:201-205):
+Response:
+{
+  "success": false,
+  "error": "<exception string>"
+}
+HTTP Status: 200 (NOTE: returns 200 even on error — see finding below)
+
+FINDING: The exception handler returns HTTP 200 with success:false instead of
+a proper error status code. This is a contract inconsistency — consumers must
+check the "success" boolean field, not rely on HTTP status for error detection.
+The try/finally block tracks http_status=500 for logging but the actual HTTP
+response is 200 (FastAPI doesn't raise, the function returns the dict).
+
+================================================================================
+6. CONTROL-PLANE ADAPTER STATUS
+================================================================================
+
+Finding: NO TypeScript control-plane adapter exists yet.
+
+The reference doc (02-data-plane-spawn.md) describes a LifecycleManager class
+with provider.createSandbox(createConfig), but this is pseudocode/design
+documentation, not implemented code.
+
+src/do/session-do.ts exists but only manages:
+  - WebSocket connections (bridge ↔ DO)
+  - Message storage via SQL
+  - Sandbox state tracking (status field only)
+
+It does NOT contain:
+  - SandboxProvider interface
+  - createSandbox() method
+  - TypeScript SandboxHandle type
+  - HTTP client to Modal API
+
+The TypeScript adapter that consumes this contract needs to be built for T13+.
+
+================================================================================
+7. SISTER ENDPOINT RESPONSE SHAPES
+================================================================================
+
+7a. api_warm_sandbox (POST)
+{
+  "success": true,
+  "data": {
+    "sandbox_id": string,
+    "status": string    // SandboxStatus value
+  }
+}
+
+7b. api_snapshot_sandbox (POST)
+{
+  "success": true,
+  "data": {
+    "image_id": string,
+    "sandbox_id": string,
+    "session_id": string,
+    "reason": string
+  }
+}
+
+7c. api_restore_sandbox (POST)
+{
+  "success": true,
+  "data": {
+    "sandbox_id": string,
+    "modal_object_id": string | null,
+    "status": string,
+    "code_server_url": string | null,
+    "code_server_password": string | null,
+    "ttyd_url": string | null,
+    "tunnel_urls": dict | null
+  }
+}
+
+7d. api_build_repo_image (POST)
+{
+  "success": true,
+  "data": {
+    "build_id": string,
+    "status": "building"
+  }
+}
+
+7e. api_delete_provider_image (POST)
+{
+  "success": true,
+  "data": {
+    "provider_image_id": string,
+    "deleted": true
+  }
+}
+
+================================================================================
+8. TEST COVERAGE ASSESSMENT
+================================================================================
+
+NO existing tests for web_api.py endpoints.
+
+97 tests exist in packages/modal-infra/tests/ but cover:
+  - build_sandbox env vars (13)
+  - tunnel port validation (19)
+  - ttyd URL handling (11)
+  - scheduler logic (16)
+  - image builder v2 (13)
+  - sandbox env vars (16)
+  - code server config (9)
+
+Web API endpoints (api_create_sandbox, api_health, etc.) are UNTESTED.
+
+================================================================================
+9. QA SCENARIO RESULTS
+================================================================================
+
+QA1: Create sandbox contract pass — 200 with expected JSON fields
+  Status: CANNOT TEST LIVE (app stopped)
+  Static validation: PASS
+    - All 8 expected fields present in response
+    - Field types match SandboxHandle dataclass
+    - SandboxStatus enum value correctly serialized via .value
+    - One additive field (created_at) not in reference doc
+
+QA2: Invalid payload rejected — non-200 with error details
+  Status: CANNOT TEST LIVE (app stopped)
+  Static validation: PARTIAL PASS
+    - Auth errors return 401/503 with detail message ✅
+    - URL validation returns 400 with detail message ✅
+    - Unhandled exceptions return 200 with success:false ⚠️
+      (Should be non-200 — contract inconsistency)
+
+================================================================================
+10. FINDINGS & ISSUES
+================================================================================
+
+F1 [LOW] created_at field in web_api.py response not documented in 02-data-plane-spawn.md
+    Action: Add "created_at" to reference doc response shape
+
+F2 [MEDIUM] Exception handler returns HTTP 200 with success:false
+    File: web_api.py:201-205
+    Impact: Consumers cannot use HTTP status codes for error detection
+    Recommendation: Raise HTTPException(500) or use FastAPI exception handlers
+    Note: Similar pattern exists in api_warm_sandbox, api_build_repo_image
+
+F3 [INFO] TypeScript control-plane adapter not yet implemented
+    The LifecycleManager.createSandbox() call from 02-data-plane-spawn.md
+    is pseudocode. No SandboxProvider interface or TS SandboxHandle type exists.
+
+F4 [INFO] No tests for web API endpoints
+    97 tests exist but none exercise api_create_sandbox or api_health.
+
+================================================================================
+11. VERDICT
+================================================================================
+
+CONTRACT VALIDATION: PASS (with caveats)
+  - Response shape matches reference doc (minus created_at additive field)
+  - All error paths return actionable error messages
+  - SandboxHandle serialization is complete and correct
+  - Auth flow is properly implemented (require_auth → verify_internal_token)
+
+BLOCKERS FOR LIVE TESTING:
+  - Modal app in STOPPED state (needs redeployment)
+  - Modal secrets not configured (internal-api, github-app, llm-api-keys)
+  - TypeScript adapter not yet implemented (blocks T13)
+
+READY FOR PHASE 8.2:
+  - Contract is stable and well-defined
+  - All response shapes documented
+  - Error paths identified and documented
+  - F2 (200-on-error) should be addressed before integration

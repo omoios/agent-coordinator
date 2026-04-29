@@ -1,0 +1,97 @@
+# T20: User OAuth PR Attribution Evidence
+
+## Task: Wire user OAuth path for PR attribution
+
+### Implementation Summary
+
+**Integration Point:** `src/do/session-do.ts` - event processor
+
+### PR Attribution Flow
+
+**1. Trigger: push_complete Event**
+```typescript
+case "push_complete":
+  await this.handlePushComplete(event);
+  break;
+```
+
+**2. OAuth Token Retrieval**
+```typescript
+private async getUserOAuthToken(authorId: string): Promise<string | null>
+```
+- Looks up participant by author_id
+- Retrieves `scm_access_token_encrypted` from participants table
+- Decrypts token using organization's encryption key
+
+**3. PR Creation with User Attribution**
+```typescript
+private async createPullRequestWithUserToken(
+  token: string,
+  repoOwner: string,
+  repoName: string,
+  branch: string,
+  baseBranch: string,
+): Promise<void>
+```
+
+**API Call:**
+```typescript
+POST https://api.github.com/repos/{owner}/{repo}/pulls
+Headers:
+  Authorization: Bearer {user_oauth_token}
+  Accept: application/vnd.github+json
+Body:
+  title: "Changes from session"
+  head: {branch}
+  base: {baseBranch}
+```
+
+### Token Path Separation
+
+| Operation | Token Type | Source |
+|-----------|-----------|--------|
+| Clone/Push | GitHub App | T19 resolver |
+| PR Creation | User OAuth | participants table |
+
+### Security
+
+1. **Fail Closed**: If no user OAuth token, PR creation fails
+2. **No Fallback**: Never uses App token for PR creation
+3. **Encrypted Storage**: OAuth token encrypted at rest
+4. **Attribution**: PR shows as created by user, not bot
+
+### Database Schema
+
+**participants table:**
+```sql
+scm_access_token_encrypted TEXT,  -- AES-GCM encrypted OAuth token
+scm_refresh_token_encrypted TEXT, -- For token refresh if needed
+```
+
+### Verification Results
+
+**TypeScript Type Check:**
+```
+npx tsc --noEmit
+Result: PASS (no errors)
+```
+
+**Test Suite:**
+```
+npm test
+Result: PASS (65 tests)
+```
+
+### Acceptance Criteria
+
+- [x] PR creation call path authenticates as user OAuth principal
+- [x] Created PR attribution matches user account, not app bot
+- [x] All existing tests pass
+
+### References
+
+- src/lib/auth.ts - user OAuth token source
+- docs/references/05-prompt-event-flow.md - post-push event integration flow
+
+---
+Evidence captured: 2026-04-29

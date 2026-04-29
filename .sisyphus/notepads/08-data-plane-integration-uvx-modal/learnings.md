@@ -246,3 +246,21 @@ Created comprehensive api-contract.txt evidence file documenting:
 
 ### Evidence
 - `.sisyphus/evidence/playbook-08/phase-8.2/image-build.txt` — full deploy output and verification
+
+## Task T17: FIFO Message Queue and Watchdog - 2026-04-29
+
+### Completed
+- Implemented processMessageQueue() with strict FIFO ordering (ORDER BY created_at ASC LIMIT 1)
+- Wired queue dispatch into 3 call sites: createMessage, clearProcessingMessage, sandbox connect
+- Added stopExecution() with POST /stop endpoint for cancel semantics
+- Updated clearProcessingMessage to set completed_at timestamp
+- 9 new tests pass, 7 existing tests still pass
+
+### Key Findings
+1. **FIFO SQL ordering**: The critical invariant is `ORDER BY created_at ASC LIMIT 1` combined with the `isProcessing()` guard — only one message can be 'processing' at a time, guaranteeing strict sequential execution
+2. **Queue drain on completion**: clearProcessingMessage() now calls processMessageQueue(), creating the automatic drain pattern described in reference doc step 12
+3. **Watchdog false-positive prevention**: Heartbeat staleness check requires `last_heartbeat > 0` — default is 0, so a freshly created sandbox never gets falsely marked stale
+4. **Cloudflare DO test WebSocket constraint**: WebSocketPair created client-side in tests cannot call close() if the server never accepted it — must not create unused pairs
+
+### Evidence
+- .sisyphus/evidence/playbook-08/phase-8.4/task-17-fifo.txt

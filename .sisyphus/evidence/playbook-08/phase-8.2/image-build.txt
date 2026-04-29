@@ -1,0 +1,110 @@
+# Image Build Evidence - Task 10
+# Date: 2026-04-29
+# Status: PASS
+
+## Summary
+Modal deploy succeeded. Runtime included in image via mount. OpenCode CLI install steps
+confirmed in base_image definition. No version bump applied.
+
+## Deploy Command
+```
+uv run modal deploy deploy.py
+Working directory: packages/modal-infra
+```
+
+## Pre-deploy Fixes
+
+### 1. Missing Secrets (blocker)
+The deploy initially failed because `internal-api` and `llm-api-keys` secrets did not exist
+in Modal. Created placeholder secrets to unblock image build verification:
+- `uv run modal secret create internal-api MODAL_API_SECRET="..." INTERNAL_CALLBACK_SECRET="..."`
+- `uv run modal secret create llm-api-keys ANTHROPIC_API_KEY="..."`
+NOTE: These are placeholder values for deployment validation only. Real values must be set
+before production use.
+
+### 2. Import Resolution (pre-existing fix from earlier T10 work)
+base.py line 15: `import agent_coordinator_sandbox_runtime as sandbox_runtime`
+This resolves correctly via the symlink at:
+  packages/sandbox-runtime/src/sandbox_runtime -> agent_coordinator_sandbox_runtime
+
+### 3. Deploy Command Convention
+Must use `uv run modal deploy deploy.py` (NOT `uvx --from modal modal deploy`).
+Reason: `uvx` creates an isolated environment that doesn't include the sibling
+sandbox-runtime package. `uv run` uses the local venv where sandbox-runtime is
+installed via `[tool.uv.sources]` in pyproject.toml.
+
+## Deploy Output (key sections)
+
+### Function Image Build
+```
+Building image im-7ufKhQQgpvHQfCUX7L1j1B
+=> Step 0: FROM base (debian-slim python 3.12)
+=> Step 1: RUN apt-get install -y git
+=> Step 1: RUN python -m pip install PyJWT[crypto] fastapi httpx modal pydantic>=2.0
+Built image im-7ufKhQQgpvHQfCUX7L1j1B in 11.95s
+```
+
+### Sandbox Runtime Mount
+```
+🔨 Created mount /Users/kevinhill/Coding/Projects/agent-coordinator/packages/sandbox-runtime/src/sandbox_runtime
+```
+This confirms Modal has the runtime files and will mount them into sandboxes.
+
+### Endpoints Created
+```
+✓ Created web function api_create_sandbox => https://kivo360--open-inspect-api-create-sandbox.modal.run
+✓ Created web function api_warm_sandbox => https://kivo360--open-inspect-api-warm-sandbox.modal.run
+✓ Created web function api_health => https://kivo360--open-inspect-api-health.modal.run
+✓ Created web function api_snapshot_sandbox => https://kivo360--open-inspect-api-snapshot-sandbox.modal.run
+✓ Created web function api_restore_sandbox => https://kivo360--open-inspect-api-restore-sandbox.modal.run
+✓ Created web function api_build_repo_image => https://kivo360--open-inspect-api-build-repo-image.modal.run
+✓ Created web function api_delete_provider_image => https://kivo360--open-inspect-api-delete-provider-image.modal.run
+```
+
+### Health Check Verification
+```json
+{"success":true,"data":{"status":"healthy","service":"open-inspect-modal"}}
+```
+Verified via: curl https://kivo360--open-inspect-api-health.modal.run
+
+### Deploy Timing
+```
+✓ App deployed in 31.607s!
+View Deployment: https://modal.com/apps/kivo360/main/deployed/open-inspect
+```
+
+## Runtime Inclusion Verification
+
+### Base Image (sandbox runtime)
+The sandbox `base_image` in base.py includes runtime via:
+```python
+.add_local_dir(str(SANDBOX_RUNTIME_DIR), remote_path="/app/sandbox_runtime")
+```
+- Source: packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/
+- Mount path in sandbox: /app/sandbox_runtime
+- PYTHONPATH=/app ensures `import sandbox_runtime` resolves in sandbox
+
+### Function Image (API runtime)
+The `function_image` in app.py includes runtime via:
+```python
+.add_local_dir(str(_SANDBOX_RUNTIME_DIR), remote_path="/root/sandbox_runtime")
+```
+- Source: same sandbox-runtime package
+- Mount path in function container: /root/sandbox_runtime
+
+### OpenCode CLI Install Steps (in base_image)
+1. Cache buster echo (forces layer invalidation on bump)
+2. `npm install -g opencode-ai@latest`
+3. `opencode --version` verification
+4. `npm install -g @opencode-ai/plugin@latest zod`
+5. Pre-build plugin deps to /app/opencode-deps/
+
+### OpenCode Version
+- OPENCODE_VERSION = "latest" (NOT bumped during this phase)
+
+## Acceptance Criteria
+
+- [x] Modal deploy succeeds with runtime included in image
+- [x] Build logs show runtime/OpenCode provisioning steps defined
+- [x] Image includes agent_coordinator_sandbox_runtime module (confirmed via mount)
+- [x] No OpenCode version bump during this phase (still "latest")

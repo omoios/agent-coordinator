@@ -344,8 +344,9 @@ async def api_snapshot_sandbox(
     require_auth(authorization)
 
     sandbox_id = request.get("sandbox_id")
-    if not sandbox_id:
-        raise HTTPException(status_code=400, detail="sandbox_id is required")
+    modal_object_id = request.get("modal_object_id")
+    if not sandbox_id and not modal_object_id:
+        raise HTTPException(status_code=400, detail="sandbox_id or modal_object_id is required")
 
     try:
         from .sandbox.manager import SandboxManager
@@ -355,10 +356,10 @@ async def api_snapshot_sandbox(
 
         manager = SandboxManager()
 
-        # Get the sandbox handle by ID
-        handle = await manager.get_sandbox_by_id(sandbox_id)
+        # Get the sandbox handle by modal_object_id (Modal API ID) or sandbox_id (internal)
+        handle = await manager.get_sandbox_by_id(sandbox_id=modal_object_id or sandbox_id, modal_object_id=modal_object_id)
         if not handle:
-            raise HTTPException(status_code=404, detail=f"Sandbox not found: {sandbox_id}")
+            raise HTTPException(status_code=404, detail=f"Sandbox not found: {sandbox_id or modal_object_id}")
 
         # Take filesystem snapshot using Modal's native API (sync method)
         image_id = manager.take_snapshot(handle)

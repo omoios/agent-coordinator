@@ -497,28 +497,32 @@ class SandboxManager:
 
         return image_id
 
-    async def get_sandbox_by_id(self, sandbox_id: str) -> SandboxHandle | None:
+    async def get_sandbox_by_id(self, sandbox_id: str, modal_object_id: str | None = None) -> SandboxHandle | None:
         """
         Get a sandbox handle by its ID.
 
         Uses Modal's Sandbox.from_id() to retrieve an existing sandbox.
+        Modal's API requires the modal_object_id (not our internal sandbox_id).
 
         Args:
-            sandbox_id: The Modal sandbox ID
+            sandbox_id: Our internal sandbox ID (for logging/reporting)
+            modal_object_id: Modal's internal sandbox ID (for API lookups)
 
         Returns:
             SandboxHandle if found, None otherwise
         """
+        lookup_id = modal_object_id or sandbox_id
         try:
-            modal_sandbox = modal.Sandbox.from_id(sandbox_id)
+            modal_sandbox = modal.Sandbox.from_id(lookup_id)
             return SandboxHandle(
                 sandbox_id=sandbox_id,
                 modal_sandbox=modal_sandbox,
+                modal_object_id=modal_object_id or lookup_id,
                 status=SandboxStatus.READY,  # Assume ready if we can retrieve it
                 created_at=time.time(),
             )
         except Exception as e:
-            log.warn("sandbox.lookup_error", sandbox_id=sandbox_id, exc=e)
+            log.warn("sandbox.lookup_error", sandbox_id=sandbox_id, modal_object_id=modal_object_id, exc=e)
             return None
 
     async def restore_from_snapshot(

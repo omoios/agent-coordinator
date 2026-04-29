@@ -14,9 +14,9 @@ from pathlib import Path
 
 import modal
 
-import sandbox_runtime
-
 # Get the path to the sandbox runtime code (provider-agnostic)
+# Import sandbox_runtime and use its __file__ location (like app.py does)
+import sandbox_runtime
 SANDBOX_RUNTIME_DIR = Path(sandbox_runtime.__file__).parent
 
 # OpenCode version to install
@@ -33,8 +33,8 @@ TTYD_VERSION = "1.7.7"
 TTYD_SHA256 = "8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55"
 
 # Cache buster - change this to force Modal image rebuild
-# v47: refresh sandbox image to pull latest OpenCode release
-CACHE_BUSTER = "v47-opencode-refresh"
+# v66: add copy=True for add_local_dir before run_commands
+CACHE_BUSTER = "v66-copy-true"
 
 # Base image with all development tools
 base_image = (
@@ -154,7 +154,7 @@ base_image = (
         "mkdir -p /workspace",
         "mkdir -p /app/plugins",
         "mkdir -p /tmp/opencode",
-        "echo 'Image rebuilt at: v21-force-rebuild' > /app/image-version.txt",
+        f"echo 'Image rebuilt at: {CACHE_BUSTER}' > /app/image-version.txt",
     )
     # Set environment variables (including cache buster to force rebuild)
     .env(
@@ -170,9 +170,15 @@ base_image = (
         }
     )
     # Add sandbox runtime code to the image (provider-agnostic bridge, entrypoint, tools, plugins)
+    # copy=True is required because we have run_commands after this layer
     .add_local_dir(
         str(SANDBOX_RUNTIME_DIR),
-        remote_path="/app/sandbox_runtime",
+        remote_path="/app/agent_coordinator_sandbox_runtime",
+        copy=True,
+    )
+    # Create symlink so Python can import as sandbox_runtime (matches the package name)
+    .run_commands(
+        "ln -sf /app/agent_coordinator_sandbox_runtime /app/sandbox_runtime",
     )
 )
 

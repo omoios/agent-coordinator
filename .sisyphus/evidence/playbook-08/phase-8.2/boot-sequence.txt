@@ -1,0 +1,305 @@
+# Sandbox Runtime Boot Sequence Analysis
+
+## Source: entrypoint.py (SandboxSupervisor)
+
+---
+
+## 1. SUPERVISOR STARTUP PHASES
+
+### Phase 1: Boot Mode Detection (Lines 1142-1157)
+The supervisor detects boot mode from environment variables:
+- `IMAGE_BUILD_MODE=true` → `build` mode (one-shot for image creation)
+- `RESTORED_FROM_SNAPSHOT=true` → `snapshot_restore` mode (fast path)
+- `FROM_REPO_IMAGE=true` → `repo_image` mode (pre-built repo)
+- Default → `fresh` mode (cold start)
+
+Boot mode is exposed via `OPENINSPECT_BOOT_MODE` environment variable to repo hooks.
+
+### Phase 2: Git Synchronization (Lines 1172-1187)
+**Fresh boot:**
+- Shallow clone with `--depth 100`
+- Authenticated URL with token: `https://{user}:{token}@github.com/{owner}/{repo}.git`
+- Token redaction in all logs via `_redact_git_stderr()`
+
+**Snapshot restore:**
+- Best-effort fetch and checkout (errors ignored)
+
+**Repo image:**
+- Fetch + hard reset to origin/branch
+
+**Log markers:**
+- `git.clone_start` - Clone initiated
+- `git.clone_complete` - Clone successful
+- `git.sync_complete` - Full sync complete (with HEAD SHA in build mode)
+
+### Phase 3: Setup Hook (Lines 1189-1194)
+- Runs `.openinspect/setup.sh` only for `fresh` and `build` modes
+- Timeout: 300 seconds (5 minutes)
+- In build mode, failure is fatal (raises RuntimeError)
+- Log markers: `setup.start`, `setup.complete`, `setup.failed`, `setup.timeout`
+
+### Phase 4: Start Hook (Lines 1196-1203)
+- Runs `.openinspect/start.sh` for all modes except `build`
+- Timeout: 120 seconds (2 minutes)
+- Failure is fatal in all modes
+- Log markers: `start.start`, `start.complete`, `start.failed`, `start.timeout`
+
+### Phase 5: Sidecar Services (Lines 1214-1232)
+Best-effort startup (non-fatal):
+1. **code-server** - Browser-based VS Code (port from constants)
+2. **ttyd** - Web terminal (port 7681, localhost only)
+3. **ttyd_proxy** - JWT-authenticated proxy (port 8080)
+
+Log markers:
+- `code_server.started`
+- `ttyd.started`
+- `ttyd_proxy.started`
+- `*.start_failed` (warning level)
+
+### Phase 6: OpenCode Server Startup (Lines 1234-1236)
+- Port: 4096 (hardcoded: `OPENCODE_PORT = 4096`)
+- Waits for health check at `http://localhost:4096/global/health`
+- Health check timeout: 30 seconds
+- Log markers: `opencode.start`, `opencode.ready`
+
+### Phase 7: Bridge Startup (Lines 1238-1239)
+- Starts only after OpenCode is healthy (`opencode_ready` event)
+- Requires `CONTROL_PLANE_URL` and `session_id`
+- Log markers: `bridge.start`, `bridge.started`
+
+### Phase 8: Process Monitoring (Lines 1258-1259)
+- Enters infinite monitoring loop
+- Checks all processes every 1 second
+- Handles crashes with exponential backoff
+
+---
+
+## 2. OPENCODE STARTUP (Port 4096)
+
+### Configuration (Lines 646-718)
+```python
+OPENCODE_PORT = 4096
+HEALTH_CHECK_TIMEOUT = 30.0
+```
+
+### Startup Sequence:
+1. **OAuth Setup** (Line 648): Configures OpenAI OAuth if refresh token present
+2. **Config Building** (Lines 652-665):
+   - Provider/model from session config (default: anthropic/claude-sonnet-4-6)
+   - MCP servers resolved and installed
+   - Config written to `OPENCODE_CONFIG_CONTENT` env var
+3. **Tool Installation** (Lines 673-675):
+   - Custom tools → `.opencode/tool/`
+   - Skills → `.opencode/skills/`
+   - Bin scripts → `/usr/local/bin/`
+4. **Process Spawn** (Lines 697-710):
+   ```bash
+   opencode serve --port 4096 --hostname 0.0.0.0 --print-logs
+   ```
+5. **Health Check** (Lines 731-752):
+   - Polls `http://localhost:4096/global/health`
+   - 2-second timeout per request
+   - 0.5-second interval between checks
+   - Raises RuntimeError if not healthy within 30 seconds
+
+### Log Markers:
+- `[opencode] {line}` - All OpenCode stdout forwarded with prefix
+- `opencode.health_check_error` - Debug level health check failures
+- `opencode.ready` - Health check passed, server ready
+
+---
+
+## 3. BRIDGE STARTUP AND CONNECTION
+
+### Bridge Process Spawn (Lines 754-808)
+
+**Prerequisites:**
+- `control_plane_url` must be set
+- `session_id` must be present in config
+- Waits for `opencode_ready` event
+
+**Command:**
+```bash
+python -m agent_coordinator_sandbox_runtime.bridge \
+  --sandbox-id {sandbox_id} \
+  --session-id {session_id} \
+  --control-plane {control_plane_url} \
+  --token {sandbox_token} \
+  --opencode-port 4096
+```
+
+**Startup Validation (Lines 796-808):**
+- Waits 0.5 seconds after spawn
+- Checks if process exited immediately
+- If exit code != 0: logs `bridge.startup_crash` with stdout
+- If exit code == 0: logs `bridge.early_exit` (warning)
+
+### Bridge Connection Behavior (from 04-bridge-communication.md)
+
+**WebSocket Connection:**
+- Endpoint: `wss://{control_plane}/sessions/{id}/ws?type=sandbox`
+- Headers: `Authorization: Bearer {token}`, `X-Sandbox-ID: {sandbox_id}`
+- WebSocket ping interval: 20s
+- WebSocket ping timeout: 10s
+
+**Connection Loop:**
+1. Connect with exponential backoff on failure
+2. Send `ready` event with sandboxId and opencodeSessionId
+3. Flush buffered events and pending ACKs
+4. Start heartbeat loop (30s interval)
+5. Listen for commands from control plane
+
+**Fatal Errors (No Retry):**
+- HTTP 401/403/404/410 from WebSocket handshake
+- `SessionTerminatedError` - triggers graceful shutdown
+
+---
+
+## 4. RETRY/BACKOFF BEHAVIOR
+
+### Configuration (Lines 45-47)
+```python
+MAX_RESTARTS = 5
+BACKOFF_BASE = 2.0  # seconds
+BACKOFF_MAX = 60.0  # seconds
+```
+
+### Exponential Backoff Formula:
+```
+delay = min(BACKOFF_BASE ** restart_count, BACKOFF_MAX)
+```
+
+**Resulting delays:**
+- 1st restart: 2^1 = 2 seconds
+- 2nd restart: 2^2 = 4 seconds
+- 3rd restart: 2^3 = 8 seconds
+- 4th restart: 2^4 = 16 seconds
+- 5th restart: 2^5 = 32 seconds
+- 6th+ restart: capped at 60 seconds
+
+### Process-Specific Handling (Lines 822-972)
+
+#### OpenCode (Critical - Fatal on Failure)
+```python
+if opencode_process.returncode is not None:
+    restart_count += 1
+    if restart_count > MAX_RESTARTS:
+        _report_fatal_error("OpenCode crashed 5 times, giving up")
+        shutdown_event.set()
+        break
+    delay = min(BACKOFF_BASE ** restart_count, BACKOFF_MAX)
+    await asyncio.sleep(delay)
+    await start_opencode()
+```
+
+**Log markers:**
+- `opencode.crash` (error) - exit_code, restart_count
+- `opencode.restart` (info) - delay_s, restart_count
+- `opencode.max_restarts` (error)
+
+#### Bridge (Conditional Behavior)
+```python
+if bridge_process.returncode is not None:
+    if exit_code == 0:
+        # Graceful exit - propagate shutdown
+        log.info("bridge.graceful_exit")
+        shutdown_event.set()
+        break
+    else:
+        # Crash - restart with backoff
+        bridge_restart_count += 1
+        if bridge_restart_count > MAX_RESTARTS:
+            _report_fatal_error("Bridge crashed 5 times, giving up")
+            shutdown_event.set()
+            break
+        delay = min(BACKOFF_BASE ** bridge_restart_count, BACKOFF_MAX)
+        await asyncio.sleep(delay)
+        await start_bridge()
+```
+
+**Log markers:**
+- `bridge.graceful_exit` (info) - clean exit, session terminated
+- `bridge.crash` (error) - exit_code, restart_count
+- `bridge.restart` (info) - delay_s, restart_count
+- `bridge.max_restarts` (error)
+
+#### Sidecars (Non-Fatal - Best Effort)
+- code-server, ttyd, ttyd_proxy
+- Same backoff formula
+- After MAX_RESTARTS: silently give up (set process to None)
+- Log at warning level only
+
+**Log markers:**
+- `{service}.crash` (warn)
+- `{service}.restart` (info)
+- `{service}.max_restarts` (warn)
+- `{service}.restart_failed` (warn)
+
+---
+
+## 5. KEY LOG MARKERS SUMMARY
+
+### Supervisor Lifecycle
+| Marker | Level | Description |
+|--------|-------|-------------|
+| `supervisor.start` | info | Supervisor initializing |
+| `supervisor.image_build_mode` | info | Build mode detected |
+| `supervisor.restored_from_snapshot` | info | Snapshot restore mode |
+| `supervisor.from_repo_image` | info | Repo image mode with SHA |
+| `supervisor.error` | error | Fatal error in main loop |
+| `supervisor.fatal` | error | Fatal error reported to control plane |
+| `supervisor.shutdown_start` | info | Shutdown initiated |
+| `supervisor.signal` | info | SIGTERM/SIGINT received |
+
+### Git Operations
+| Marker | Level | Description |
+|--------|-------|-------------|
+| `git.clone_start` | info | Clone initiated |
+| `git.clone_complete` | info | Clone successful |
+| `git.clone_error` | error | Clone failed |
+| `git.sync_complete` | info | Full sync with HEAD SHA |
+
+### OpenCode
+| Marker | Level | Description |
+|--------|-------|-------------|
+| `opencode.start` | info | Starting OpenCode |
+| `opencode.ready` | info | Health check passed |
+| `opencode.crash` | error | Process crashed |
+| `opencode.restart` | info | Restarting with backoff |
+| `opencode.max_restarts` | error | Giving up after 5 crashes |
+
+### Bridge
+| Marker | Level | Description |
+|--------|-------|-------------|
+| `bridge.start` | info | Starting bridge |
+| `bridge.started` | info | Bridge process spawned |
+| `bridge.startup_crash` | error | Bridge exited immediately with error |
+| `bridge.early_exit` | warn | Bridge exited immediately (code 0) |
+| `bridge.graceful_exit` | info | Clean exit, propagating shutdown |
+| `bridge.crash` | error | Bridge crashed |
+| `bridge.restart` | info | Restarting with backoff |
+| `bridge.max_restarts` | error | Giving up after 5 crashes |
+
+### Sandbox Startup Completion
+| Marker | Level | Description |
+|--------|-------|-------------|
+| `sandbox.startup` | info | All phases complete, monitoring started |
+| `image_build.complete` | info | Build mode finished, waiting for snapshot |
+
+---
+
+## 6. SHUTDOWN SEQUENCE (Lines 1268-1311)
+
+1. **Signal Handler** (Lines 1268-1271): SIGTERM/SIGINT sets `shutdown_event`
+2. **Bridge First** (Lines 1277-1283): SIGTERM, 5s timeout, then kill
+3. **Code Server** (Lines 1285-1291): SIGTERM, 5s timeout, then kill
+4. **TTYd Proxy** (Lines 1293-1302): SIGTERM, 5s timeout, then kill
+5. **TTYd** (Lines 1304-1311): SIGTERM, 5s timeout, then kill
+6. **OpenCode** (implied): SIGTERM with same pattern
+
+Log marker: `supervisor.shutdown_start`
+
+---
+
+*Evidence file created from entrypoint.py analysis*
+*References: 03-supervisor-bootstrap.md, 04-bridge-communication.md*
