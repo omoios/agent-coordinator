@@ -568,6 +568,35 @@ export class SessionDO implements DurableObject {
           return new Response("Not found", { status: 404 });
         }
         case "POST": {
+          // Check action-based routes first (test/debug endpoints)
+          if (action === "__init") {
+            return this.handleInit(request);
+          }
+          if (action === "__trigger_alarm") {
+            await this.alarm();
+            return new Response(JSON.stringify({ success: true }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (action === "__set_processing_time") {
+            const body = await request.json<{
+              message_id?: string;
+              started_at?: number;
+            }>();
+            if (body.message_id && body.started_at !== undefined) {
+              // Set both status='processing' and started_at so the alarm
+              // watchdog can detect the timeout
+              this.sql.exec(
+                "UPDATE messages SET status = 'processing', started_at = ? WHERE id = ?",
+                body.started_at,
+                body.message_id,
+              );
+            }
+            return new Response(JSON.stringify({ success: true }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          // Standard POST routes (only if no action param matched above)
           if (segments.length === 1 && segments[0] === "messages") {
             const body = await request.json<{
               author_id: string;
@@ -577,9 +606,6 @@ export class SessionDO implements DurableObject {
           }
           if (segments.length === 1 && segments[0] === "stop") {
             return this.stopExecution();
-          }
-          if (action === "__init") {
-            return this.handleInit(request);
           }
           return new Response("Not found", { status: 404 });
         }

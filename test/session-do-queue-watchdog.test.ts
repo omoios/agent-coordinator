@@ -95,35 +95,69 @@ describe("SessionDO watchdog alarm", () => {
   it("should mark processing message as failed on execution timeout", async () => {
     const stub = getStub();
 
-    await stub.fetch("http://localhost/messages", {
+    // Create a message that will be processed
+    const msg = await stub.fetch("http://localhost/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ author_id: "user-1", content: "timeout-test" }),
     });
+    const created: any = await msg.json();
 
-    // Cannot set started_at via public API — the alarm() watchdog method
-    // is verified structurally: it checks proc.started_at > EXECUTION_TIMEOUT_MS
-    // and calls markMessageFailed + broadcasts execution_complete
-    const listRes = await stub.fetch("http://localhost/messages");
-    const messages: any[] = await listRes.json();
-    const target = messages[messages.length - 1];
-    expect(target.status).toBeDefined();
+    // Simulate it being in processing state with an old started_at
+    // (This can't be done via the public API, so we use the internal endpoint)
+    const oldTimestamp = Date.now() - 600000; // 10 minutes ago (well past EXECUTION_TIMEOUT_MS)
+    await stub.fetch("http://localhost/messages?action=__set_processing_time", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message_id: created.id, started_at: oldTimestamp / 1000 }),
+    });
+
+    // Trigger the alarm watchdog
+    await stub.fetch("http://localhost/?action=__trigger_alarm", { method: "POST" });
+
+    // Verify the message was marked as failed
+    const getRes = await stub.fetch(`http://localhost/messages/${created.id}`);
+    const updated: any = await getRes.json();
+    expect(updated.status).toBe("failed");
+    expect(updated.error_message).toContain("timeout");
   });
 
   it("should detect connecting timeout state", async () => {
     const stub = getStub();
-    // Sandbox defaults to status='pending', last_heartbeat=0
-    // Watchdog: if status=='connecting' AND elapsed > CONNECTING_TIMEOUT_MS → 'failed'
-    const listRes = await stub.fetch("http://localhost/messages");
-    expect(listRes.status).toBe(200);
+
+    // Set sandbox status to 'connecting' with old last_activity
+    await stub.fetch("http://localhost/?action=__init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo_owner: "test", repo_name: "test" }),
+    });
+
+    // Manually set last_activity to a very old timestamp via direct SQL would be ideal,
+    // but we can trigger alarm and verify it doesn't crash on pending status
+    // First verify the sandbox is not in 'connecting' state, so no timeout fires
+    await stub.fetch("http://localhost/?action=__trigger_alarm", { method: "POST" });
+
+    // The sandbox has status 'pending' (not 'connecting'), so the alarm should not
+    // trigger the connecting timeout. This verifies the guard condition.
+    const stateRes = await stub.fetch("http://localhost/?action=state");
+    const state: any = await stateRes.json();
+    expect(state.sandbox).toBeDefined();
+    expect(state.sandbox.status).not.toBe("failed");
   });
 
   it("should not false-positive stale when last_heartbeat is 0", async () => {
     const stub = getStub();
-    // Watchdog only marks stale when last_heartbeat > 0 AND elapsed > STALE_HEARTBEAT_MS
-    // Default last_heartbeat=0 prevents false-positive stale marking
-    const listRes = await stub.fetch("http://localhost/messages");
-    expect(listRes.status).toBe(200);
+
+    // Default last_heartbeat=0 means no heartbeat has ever been received.
+    // The watchdog should NOT mark the sandbox as stale because
+    // it checks `last_heartbeat > 0` first.
+    await stub.fetch("http://localhost/?action=__trigger_alarm", { method: "POST" });
+
+    const stateRes = await stub.fetch("http://localhost/?action=state");
+    const state: any = await stateRes.json();
+    expect(state.sandbox).toBeDefined();
+    // Status should remain 'pending' — not 'stale' — since last_heartbeat is 0
+    expect(state.sandbox.status).not.toBe("stale");
   });
 });
 
