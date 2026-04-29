@@ -153,6 +153,21 @@ app.post("/api/sessions/:id/ws", async (c) => {
   return doStub.fetch(c.req.raw);
 });
 
+app.get("/api/sessions/:id/messages", async (c) => {
+  // List all messages from the session DO
+  const sessionId = c.req.param("id");
+  const db = createDb(c.env.DB);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getOrgBySessionId(sessionId);
+  const doId = sessionRow
+    ? `${sessionRow.organizationId}:${sessionId}`
+    : `sandbox:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  const url = new URL("http://do/messages");
+  const forwardReq = new Request(url, c.req.raw);
+  return doStub.fetch(forwardReq);
+});
+
 app.get("/api/sessions/:id/messages/:messageId", async (c) => {
   // Get a single message from the session DO
   const sessionId = c.req.param("id");
@@ -317,14 +332,18 @@ app.post("/api/sessions", async (c) => {
       { title: body.title },
     );
 
-    const audit = createAuditLogger(db);
-    await audit.log({
-      organizationId: c.get("organizationId"),
-      userId: c.get("userId"),
-      action: "session.create",
-      targetType: "session",
-      targetId: row.id,
-    });
+    try {
+      const audit = createAuditLogger(db);
+      await audit.log({
+        organizationId: c.get("organizationId"),
+        userId: c.get("userId"),
+        action: "session.create",
+        targetType: "session",
+        targetId: row.id,
+      });
+    } catch (auditErr) {
+      // Audit is a secondary concern — don't fail session creation
+    }
 
     return c.json(row, 201);
   } catch (e) {
@@ -384,14 +403,18 @@ app.delete("/api/sessions/:id", async (c) => {
   );
   if (!deleted) return c.json({ error: "Session not found" }, 404);
 
-  const audit = createAuditLogger(db);
-  await audit.log({
-    organizationId: c.get("organizationId"),
-    userId: c.get("userId"),
-    action: "session.delete",
-    targetType: "session",
-    targetId: id,
-  });
+  try {
+    const audit = createAuditLogger(db);
+    await audit.log({
+      organizationId: c.get("organizationId"),
+      userId: c.get("userId"),
+      action: "session.delete",
+      targetType: "session",
+      targetId: id,
+    });
+  } catch {
+    // Audit is secondary — don't fail session delete
+  }
 
   return new Response(null, { status: 204 });
 });
@@ -427,13 +450,18 @@ app.get("/api/secrets", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
 
-  const db = createDb(c.env.DB);
-  const repo = createSecretRepo(db);
-  const secrets = await repo.list({
-    userId: c.get("userId"),
-    organizationId: c.get("organizationId"),
-  });
-  return c.json(secrets);
+  try {
+    const db = createDb(c.env.DB);
+    const repo = createSecretRepo(db);
+    const secrets = await repo.list({
+      userId: c.get("userId"),
+      organizationId: c.get("organizationId"),
+    });
+    return c.json(secrets);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return c.json({ error: msg }, 500);
+  }
 });
 
 app.put("/api/secrets/:key", async (c) => {
