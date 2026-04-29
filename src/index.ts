@@ -201,6 +201,21 @@ app.get("/api/sessions/:id/messages/:messageId/events", async (c) => {
   return doStub.fetch(forwardReq);
 });
 
+app.post("/api/sessions/:id/stop", async (c) => {
+  // Forward stop request to SessionDO
+  const sessionId = c.req.param("id");
+  const db = createDb(c.env.DB);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getOrgBySessionId(sessionId);
+  const doId = sessionRow
+    ? `${sessionRow.organizationId}:${sessionId}`
+    : `sandbox:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  const url = new URL("http://do/stop");
+  const forwardReq = new Request(url, c.req.raw);
+  return doStub.fetch(forwardReq);
+});
+
 app.post("/api/sessions/:id/messages", async (c) => {
   // Create a message in the session DO (forwards to DO's HTTP handler)
   const sessionId = c.req.param("id");
