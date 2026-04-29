@@ -37,6 +37,16 @@ export function createSessionRepo(db: DrizzleD1Database<Schema>) {
       });
     },
 
+    // Unscoped lookup: returns org info for sandbox routing.
+    // SessionDO handles auth internally; this is only used to determine
+    // which DO to route the sandbox WebSocket to.
+    async getOrgBySessionId(id: string) {
+      return db.query.sessionIndex.findFirst({
+        where: eq(sessionIndex.id, id),
+        columns: { organizationId: true },
+      });
+    },
+
     // Org-scoped query: enforces that sessions can only be accessed
     // by the organization that owns them (defense in depth)
     async getById(id: string, organizationId: string) {

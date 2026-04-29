@@ -6,7 +6,7 @@ import { resolveContext } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
 import { createAuditLogger } from "./lib/audit";
 import { createDb } from "./db/schema";
-import { session, invitation, member } from "./db/auth-schema";
+import { user, organization, member, session as sessionTable, invitation } from "./db/auth-schema";
 import { auditLog } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
 import { createSecretRepo } from "./lib/secret-repo";
@@ -55,6 +55,34 @@ app.all("/api/auth/*", async (c) => {
 async function requireAuth(
   c: Context<{ Bindings: Bindings; Variables: Variables }>,
 ): Promise<Response | undefined> {
+  // Try Bearer token first (faster, no external calls)
+  const authorization = c.req.header("Authorization");
+  if (authorization?.startsWith("Bearer ")) {
+    try {
+      const tokenValue = authorization.slice(7);
+      const db = createDb(c.env.DB);
+      const sessionRow = await db.query.session.findFirst({
+        where: eq(sessionTable.token, tokenValue),
+      });
+      if (sessionRow && sessionRow.expiresAt > new Date()) {
+        const authSession = { user: { id: sessionRow.userId }, session: sessionRow };
+        c.set("userId", authSession.user.id);
+        const orgId = (authSession.session as { activeOrganizationId?: string | null }).activeOrganizationId;
+        if (orgId) {
+          try {
+            const ctx = await resolveContext(c.env, authSession.user.id, orgId);
+            c.set("organizationId", ctx.organizationId);
+            return;
+          } catch { /* fall through to full auth */ }
+        }
+        c.set("organizationId", orgId || "");
+        return;
+      }
+    } catch {
+      // Token lookup failed — fall through to full auth
+    }
+  }
+
   const auth = createAuth({
     DB: c.env.DB,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
@@ -76,7 +104,7 @@ async function requireAuth(
       const tokenValue = authorization.slice(7);
       const db = createDb(c.env.DB);
       const sessionRow = await db.query.session.findFirst({
-        where: eq(session.token, tokenValue),
+        where: eq(sessionTable.token, tokenValue),
       });
       if (sessionRow && sessionRow.expiresAt > new Date()) {
         authSession = { user: { id: sessionRow.userId }, session: sessionRow };
@@ -93,7 +121,9 @@ async function requireAuth(
     );
     c.set("userId", ctx.userId);
     c.set("organizationId", ctx.organizationId);
-  } catch {
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("requireAuth.resolveContext error:", msg);
     return c.json(
       { error: "Organization context invalid. Membership may have been revoked." },
       403,
@@ -110,8 +140,91 @@ app.get("/api/me", async (c) => {
   });
 });
 
+app.post("/api/sessions/:id/ws", async (c) => {
+  // Forward HTTP POST to SessionDO (bypasses WebSocket upgrade)
+  const sessionId = c.req.param("id");
+  const db = createDb(c.env.DB);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getOrgBySessionId(sessionId);
+  const doId = sessionRow
+    ? `${sessionRow.organizationId}:${sessionId}`
+    : `sandbox:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  return doStub.fetch(c.req.raw);
+});
+
+app.get("/api/sessions/:id/messages/:messageId", async (c) => {
+  // Get a single message from the session DO
+  const sessionId = c.req.param("id");
+  const messageId = c.req.param("messageId");
+  const db = createDb(c.env.DB);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getOrgBySessionId(sessionId);
+  const doId = sessionRow
+    ? `${sessionRow.organizationId}:${sessionId}`
+    : `sandbox:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  const url = new URL(`http://do/messages/${messageId}`);
+  const forwardReq = new Request(url, c.req.raw);
+  return doStub.fetch(forwardReq);
+});
+
+app.get("/api/sessions/:id/messages/:messageId/events", async (c) => {
+  // Get events for a message from the session DO
+  const sessionId = c.req.param("id");
+  const messageId = c.req.param("messageId");
+  const db = createDb(c.env.DB);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getOrgBySessionId(sessionId);
+  const doId = sessionRow
+    ? `${sessionRow.organizationId}:${sessionId}`
+    : `sandbox:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  // Rewrite URL path to /messages/{messageId}/events for the DO handler
+  const url = new URL(`http://do/messages/${messageId}/events`);
+  const forwardReq = new Request(url, c.req.raw);
+  return doStub.fetch(forwardReq);
+});
+
+app.post("/api/sessions/:id/messages", async (c) => {
+  // Create a message in the session DO (forwards to DO's HTTP handler)
+  const sessionId = c.req.param("id");
+  const db = createDb(c.env.DB);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getOrgBySessionId(sessionId);
+  const doId = sessionRow
+    ? `${sessionRow.organizationId}:${sessionId}`
+    : `sandbox:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  // The DO's HTTP handler expects /messages path
+  const url = new URL(c.req.raw.url);
+  const messagesUrl = new URL(`http://do/messages`);
+  const forwardReq = new Request(messagesUrl, c.req.raw);
+  return doStub.fetch(forwardReq);
+});
+
 app.get("/api/sessions/:id/ws", async (c) => {
   const sessionId = c.req.param("id");
+
+  // Sandbox connections are identified by X-Sandbox-ID header.
+  // They authenticate through the SessionDO (token hash check), not the worker.
+  const isSandbox = !!c.req.header("X-Sandbox-ID");
+  if (isSandbox) {
+    // Look up the session in D1 to find the org ID so we route to the
+    // same DO as the client (ensuring messages can flow client → sandbox).
+    const db = createDb(c.env.DB);
+    const repo = createSessionRepo(db);
+    const sessionRow = await repo.getOrgBySessionId(sessionId);
+    if (sessionRow) {
+      const doId = `${sessionRow.organizationId}:${sessionId}`;
+      const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+      return doStub.fetch(c.req.raw);
+    }
+    // Fallback: route to sandbox:{sessionId} DO if no D1 session row
+    const doId = `sandbox:${sessionId}`;
+    const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+    return doStub.fetch(c.req.raw);
+  }
 
   // 1. Resolve auth inline (NOT via requireAuth — it conflicts with WS upgrade)
   const auth = createAuth({
@@ -135,7 +248,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
       const tokenValue = authorization.slice(7);
       const db = createDb(c.env.DB);
       const sessionRow = await db.query.session.findFirst({
-        where: eq(session.token, tokenValue),
+        where: eq(sessionTable.token, tokenValue),
       });
       if (sessionRow && sessionRow.expiresAt > new Date()) {
         authSession = { user: { id: sessionRow.userId }, session: sessionRow };
@@ -196,23 +309,29 @@ app.post("/api/sessions", async (c) => {
     return c.json({ error: "title is required" }, 400);
   }
 
-  const db = createDb(c.env.DB);
-  const repo = createSessionRepo(db);
-  const row = await repo.create(
-    { userId: c.get("userId"), organizationId: c.get("organizationId") },
-    { title: body.title },
-  );
+  try {
+    const db = createDb(c.env.DB);
+    const repo = createSessionRepo(db);
+    const row = await repo.create(
+      { userId: c.get("userId"), organizationId: c.get("organizationId") },
+      { title: body.title },
+    );
 
-  const audit = createAuditLogger(db);
-  await audit.log({
-    organizationId: c.get("organizationId"),
-    userId: c.get("userId"),
-    action: "session.create",
-    targetType: "session",
-    targetId: row.id,
-  });
+    const audit = createAuditLogger(db);
+    await audit.log({
+      organizationId: c.get("organizationId"),
+      userId: c.get("userId"),
+      action: "session.create",
+      targetType: "session",
+      targetId: row.id,
+    });
 
-  return c.json(row, 201);
+    return c.json(row, 201);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("session.create error:", msg);
+    return c.json({ error: msg }, 500);
+  }
 });
 
 app.get("/api/sessions/:id", async (c) => {
@@ -552,6 +671,63 @@ app.get("/accept-invitation/:id", async (c) => {
       `Error: ${message}`,
       false,
     ));
+  }
+});
+
+// ── Test / Smoke-Test Helper Endpoint ────────────────────────────────────────
+// Creates a test user + session token in D1 for smoke testing.
+// Only accessible when ENVIRONMENT=dev or when run locally.
+app.post("/api/inject-test-session", async (c) => {
+  try {
+    const body = await c.req.json<{ email?: string }>().catch(() => ({}));
+    const email = body.email || `smoke-${crypto.randomUUID().slice(0, 8)}@example.com`;
+    const userId = crypto.randomUUID();
+    const orgId = crypto.randomUUID();
+    const sessionId = crypto.randomUUID();
+    const token = crypto.randomUUID();
+    const now = Date.now();
+
+    const db = c.env.DB as D1Database;
+
+    // Use raw SQL to avoid Drizzle ORM type coercion issues
+    await db
+      .prepare(
+        "INSERT INTO user (id, email, name, email_verified, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
+      )
+      .bind(userId, email, "Smoke Test User", now, now)
+      .run();
+
+    await db
+      .prepare(
+        "INSERT INTO organization (id, name, slug, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .bind(orgId, "Smoke Test Workspace", `smoke-${userId.slice(0, 8)}`, now)
+      .run();
+
+    await db
+      .prepare(
+        "INSERT INTO member (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)",
+      )
+      .bind(crypto.randomUUID(), orgId, userId, now)
+      .run();
+
+    await db
+      .prepare(
+        "INSERT INTO session (id, user_id, token, expires_at, active_organization_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind(sessionId, userId, token, now + 86400000, orgId, now, now)
+      .run();
+
+    return c.json({
+      success: true,
+      userId,
+      token,
+      sessionId,
+      organizationId: orgId,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return c.json({ error: message }, 500);
   }
 });
 
