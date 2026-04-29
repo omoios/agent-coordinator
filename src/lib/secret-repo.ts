@@ -118,5 +118,35 @@ export function createSecretRepo(db: DrizzleD1Database<Schema>) {
         .returning();
       return result.length > 0;
     },
+
+    /**
+     * Retrieve and decrypt all secrets for an organization.
+     * Returns a record of key -> decrypted value.
+     * Keys that fail decryption are silently skipped.
+     */
+    async getAllDecrypted(
+      ctx: AppContext,
+      encryptionKey: string,
+    ): Promise<Record<string, string>> {
+      const rows = await db.query.tenantSecret.findMany({
+        where: eq(tenantSecret.organizationId, ctx.organizationId),
+      });
+
+      const result: Record<string, string> = {};
+      for (const row of rows) {
+        try {
+          const decrypted = await decrypt(encryptionKey, ctx.organizationId, {
+            encryptedValue: row.encryptedValue,
+            iv: row.iv,
+            tag: row.tag,
+          });
+          result[row.key] = decrypted;
+        } catch {
+          // Skip secrets that fail decryption (key rotation, corruption, etc.)
+          // Log silently or consider adding structured logging here
+        }
+      }
+      return result;
+    },
   };
 }

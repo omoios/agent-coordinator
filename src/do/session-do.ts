@@ -1,4 +1,12 @@
 import { type Env } from "../env";
+import { createDb } from "../db/schema";
+import { createSecretRepo } from "../lib/secret-repo";
+import {
+  resolveInstallationToken,
+  type GitHubAppCredentials,
+  type TokenResolutionContext,
+} from "../lib/github-token-resolver";
+
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const EXECUTION_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
@@ -6,6 +14,17 @@ const INACTIVITY_MS = 30 * 60 * 1000; // 30 minutes
 const CONNECTING_TIMEOUT_MS = 30 * 1000; // 30 seconds
 const STALE_HEARTBEAT_MS = 60 * 1000; // 1 minute
 const MAX_MESSAGES = 1000;
+
+// Reserved system keys that cannot be overridden by user secrets
+const RESERVED_SYSTEM_KEYS = new Set([
+  "SANDBOX_ID",
+  "CONTROL_PLANE_URL",
+  "SANDBOX_AUTH_TOKEN",
+  "REPO_OWNER",
+  "REPO_NAME",
+  "PYTHONUNBUFFERED",
+]);
+
 
 // ── Types ────────────────────────────────────────────────────────────────────
 interface ProcessingMessage {
@@ -19,6 +38,9 @@ interface SandboxState {
   status: "pending" | "spawning" | "connecting" | "ready" | "running" | "stale" | "stopped" | "failed";
   last_heartbeat: number;
   last_activity: number;
+  auth_token_hash: string | null;
+  modal_sandbox_id: string | null;
+
 }
 
 // ── SessionDO ────────────────────────────────────────────────────────────────
@@ -40,13 +62,106 @@ export class SessionDO implements DurableObject {
 
   private initSchema(): void {
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS session (
+        id TEXT PRIMARY KEY,
+        session_name TEXT,
+        title TEXT,
+        repo_owner TEXT,
+        repo_name TEXT,
+        repo_id TEXT,
+        organization_id TEXT,
+        base_branch TEXT DEFAULT 'main',
+        branch_name TEXT,
+        base_sha TEXT,
+        current_sha TEXT,
+        opencode_session_id TEXT,
+        model TEXT,
+        reasoning_effort TEXT,
+        status TEXT DEFAULT 'created',
+        parent_session_id TEXT,
+        spawn_source TEXT,
+        spawn_depth INTEGER DEFAULT 0,
+        code_server_enabled INTEGER DEFAULT 0,
+        total_cost REAL DEFAULT 0,
+        sandbox_settings TEXT,
+        created_at INTEGER DEFAULT (unixepoch('subsecond')),
+        updated_at INTEGER DEFAULT (unixepoch('subsecond'))
+      )
+    `);
+
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS participants (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        scm_user_id TEXT,
+        scm_login TEXT,
+        scm_email TEXT,
+        scm_name TEXT,
+        role TEXT DEFAULT 'member',
+        scm_access_token_encrypted TEXT,
+        scm_refresh_token_encrypted TEXT,
+        ws_auth_token TEXT,
+        joined_at INTEGER DEFAULT (unixepoch('subsecond'))
+      )
+    `);
+
+    this.sql.exec(`
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY,
         author_id TEXT NOT NULL,
         content TEXT NOT NULL,
+        source TEXT DEFAULT 'web',
+        model TEXT,
+        reasoning_effort TEXT,
+        attachments TEXT,
+        callback_context TEXT,
         status TEXT DEFAULT 'pending',
-        started_at INTEGER,
         error_message TEXT,
+        created_at INTEGER DEFAULT (unixepoch('subsecond')),
+        started_at INTEGER,
+        completed_at INTEGER
+      )
+    `);
+
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS events (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        data TEXT,
+        message_id TEXT,
+        created_at INTEGER DEFAULT (unixepoch('subsecond'))
+      )
+    `);
+
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        url TEXT,
+        metadata TEXT,
+        created_at INTEGER DEFAULT (unixepoch('subsecond'))
+      )
+    `);
+
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS sandbox_state (
+        id TEXT PRIMARY KEY DEFAULT 'default',
+        status TEXT NOT NULL DEFAULT 'pending',
+        modal_sandbox_id TEXT,
+        modal_object_id TEXT,
+        snapshot_id TEXT,
+        snapshot_image_id TEXT,
+        auth_token_hash TEXT,
+        git_sync_status TEXT,
+        last_heartbeat INTEGER DEFAULT 0,
+        last_activity INTEGER DEFAULT 0,
+        last_spawn_error TEXT,
+        spawn_failure_count INTEGER DEFAULT 0,
+        code_server_url TEXT,
+        code_server_password TEXT,
+        tunnel_urls TEXT,
+        ttyd_url TEXT,
+        ttyd_token TEXT,
         created_at INTEGER DEFAULT (unixepoch('subsecond'))
       )
     `);
@@ -60,17 +175,6 @@ export class SessionDO implements DurableObject {
       )
     `);
 
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS sandbox_state (
-        id TEXT PRIMARY KEY DEFAULT 'default',
-        status TEXT NOT NULL DEFAULT 'pending',
-        modal_sandbox_id TEXT,
-        last_heartbeat INTEGER DEFAULT 0,
-        last_activity INTEGER DEFAULT 0
-      )
-    `);
-
-    // Ensure default sandbox row exists
     this.sql.exec(`
       INSERT OR IGNORE INTO sandbox_state (id, status, last_heartbeat, last_activity)
       VALUES ('default', 'pending', 0, 0)
@@ -93,14 +197,14 @@ export class SessionDO implements DurableObject {
     this.lastActivity = Date.now();
 
     if (request.headers.get("upgrade") === "websocket") {
-      return this.handleWebSocketUpgrade(request);
+      return await this.handleWebSocketUpgrade(request);
     }
     return this.handleHttpRequest(request);
   }
 
   // ── WebSocket upgrade ─────────────────────────────────────────────────────
 
-  private handleWebSocketUpgrade(request: Request): Response {
+  private async handleWebSocketUpgrade(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const type = url.searchParams.get("type") ?? "client";
     const wsId = crypto.randomUUID();
@@ -109,42 +213,73 @@ export class SessionDO implements DurableObject {
     const server = pair[1];
 
     if (type === "sandbox") {
-      // Tag with [type, sandbox-id, wsId] for hibernation recovery
-      this.ctx.acceptWebSocket(server, ["sandbox", wsId]);
-      // Schedule a connecting timeout alarm
+      const authHeader = request.headers.get("Authorization") ?? "";
+      const token = authHeader.replace("Bearer ", "");
+      const sandboxId = request.headers.get("X-Sandbox-ID") ?? "";
+
+      const sandbox = this.getSandboxState();
+
+      if (!token || !sandboxId) {
+        return new Response(JSON.stringify({ error: "Missing authorization" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const tokenHash = await this.sha256(token);
+      if (tokenHash !== sandbox.auth_token_hash) {
+        return new Response(JSON.stringify({ error: "Invalid token" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (sandbox.status === "stopped" || sandbox.status === "stale") {
+        return new Response(JSON.stringify({ error: "Sandbox terminated" }), {
+          status: 410,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      this.ctx.acceptWebSocket(server, ["sandbox", sandboxId, wsId]);
       this.scheduleAlarm(Date.now() + CONNECTING_TIMEOUT_MS);
+      this.processMessageQueue();
     } else {
-      // Tag with [type, wsId] for hibernation recovery
       this.ctx.acceptWebSocket(server, ["client", wsId]);
     }
 
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  // ── webSocketMessage() — event bus ────────────────────────────────────────
+  private async sha256(input: string): Promise<string> {
+    const encoder = new TextEncoder();
+    const data = encoder.encode(input);
+    const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  private readonly CRITICAL_EVENT_TYPES = new Set([
+    "execution_complete",
+    "error",
+    "snapshot_ready",
+    "push_complete",
+    "push_error",
+  ]);
+
+  private pendingAcks = new Map<string, Record<string, unknown>>();
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     this.lastActivity = Date.now();
     const tags = this.ctx.getTags(ws);
 
     if (tags.includes("sandbox")) {
-      const event = JSON.parse(message as string);
+      const event = JSON.parse(message as string) as Record<string, unknown>;
 
-      // Update sandbox heartbeat on any message
       this.updateSandboxHeartbeat();
 
-      // Handle specific sandbox events
-      switch (event.type) {
-        case "heartbeat":
-          break; // heartbeat already captured above
-        case "execution_complete":
-          this.clearProcessingMessage();
-          break;
-        default:
-          break;
-      }
+      await this.processSandboxEvent(event, ws);
     } else {
-      // Client message
       const data = JSON.parse(message as string);
 
       switch (data.type) {
@@ -152,7 +287,6 @@ export class SessionDO implements DurableObject {
           ws.send(JSON.stringify({ type: "pong" }));
           break;
         case "subscribe":
-          // Register participant mapping for hibernation recovery
           if (data.participant_id && data.client_id) {
             this.sql.exec(
               "INSERT OR REPLACE INTO ws_client_mapping (ws_id, participant_id, client_id) VALUES (?, ?, ?)",
@@ -165,6 +299,62 @@ export class SessionDO implements DurableObject {
         default:
           break;
       }
+    }
+  }
+
+  private async processSandboxEvent(
+    event: Record<string, unknown>,
+    ws: WebSocket,
+  ): Promise<void> {
+    const eventType = String(event.type || "unknown");
+    const isCritical = this.CRITICAL_EVENT_TYPES.has(eventType);
+    const messageId = event.messageId as string | undefined;
+
+    if (isCritical && messageId && !event.ackId) {
+      event.ackId = `${eventType}:${messageId}`;
+    }
+
+    this.persistEvent(event);
+
+    this.broadcastToClients(event);
+
+    if (isCritical && event.ackId) {
+      this.pendingAcks.set(event.ackId as string, event);
+      ws.send(JSON.stringify({ type: "ack", ackId: event.ackId }));
+    }
+
+    switch (eventType) {
+      case "heartbeat":
+        break;
+      case "execution_complete":
+        this.clearProcessingMessage();
+        break;
+      case "ack":
+        this.handleAck(event);
+        break;
+      default:
+        break;
+    }
+  }
+
+  private persistEvent(event: Record<string, unknown>): void {
+    const id = crypto.randomUUID();
+    const eventType = String(event.type || "unknown");
+    const messageId = event.messageId as string | null;
+
+    this.sql.exec(
+      "INSERT INTO events (id, type, data, message_id) VALUES (?, ?, ?, ?)",
+      id,
+      eventType,
+      JSON.stringify(event),
+      messageId,
+    );
+  }
+
+  private handleAck(event: Record<string, unknown>): void {
+    const ackId = event.ackId as string | undefined;
+    if (ackId) {
+      this.pendingAcks.delete(ackId);
     }
   }
 
@@ -270,6 +460,9 @@ export class SessionDO implements DurableObject {
             }>();
             return this.createMessage(body);
           }
+          if (segments.length === 1 && segments[0] === "stop") {
+            return this.stopExecution();
+          }
           return new Response("Not found", { status: 404 });
         }
         default:
@@ -330,7 +523,6 @@ export class SessionDO implements DurableObject {
       body.content,
     );
 
-    // Enforce storage limit after insert
     this.cleanupOldMessages();
 
     const stmt = this.sql.exec(
@@ -338,6 +530,8 @@ export class SessionDO implements DurableObject {
       id,
     );
     const row = [...stmt][0];
+
+    this.processMessageQueue();
 
     return new Response(JSON.stringify(row), {
       status: 201,
@@ -380,13 +574,121 @@ export class SessionDO implements DurableObject {
 
   private clearProcessingMessage(): void {
     this.sql.exec(
-      "UPDATE messages SET status = 'completed' WHERE status = 'processing'",
+      "UPDATE messages SET status = 'completed', completed_at = unixepoch('subsecond') WHERE status = 'processing'",
     );
+    // After clearing, try to dispatch the next pending message (FIFO drain)
+    this.processMessageQueue();
+  }
+
+  // ── FIFO Message Queue ──────────────────────────────────────────────────
+
+  /**
+   * Dispatch the next pending message to the sandbox, FIFO order.
+   * Only one message can be "processing" at a time.
+   * Called after: message creation, execution_complete, sandbox connect.
+   */
+  private processMessageQueue(): void {
+    // Skip if already processing a message
+    if (this.isProcessing()) {
+      return;
+    }
+
+    // Skip if no sandbox socket connected
+    const sandboxSockets = this.ctx.getWebSockets("sandbox");
+    if (sandboxSockets.length === 0) {
+      return;
+    }
+
+    // Get the oldest pending message (FIFO — ORDER BY created_at ASC LIMIT 1)
+    const stmt = this.sql.exec(
+      "SELECT id, author_id, content FROM messages WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1",
+    );
+    const rows = [...stmt];
+    if (rows.length === 0) {
+      return;
+    }
+
+    const row = rows[0];
+    const messageId = String(row.id);
+    const content = String(row.content);
+    const authorId = String(row.author_id);
+
+    // Mark as processing with timestamp
+    this.sql.exec(
+      "UPDATE messages SET status = 'processing', started_at = unixepoch('subsecond') WHERE id = ?",
+      messageId,
+    );
+
+    // Persist queue event
+    this.persistEvent({
+      type: "prompt_dispatched",
+      messageId,
+      authorId,
+    });
+
+    // Broadcast processing status
+    this.broadcastToClients({
+      type: "processing_status",
+      isProcessing: true,
+      messageId,
+    });
+
+    // Send prompt to sandbox bridge
+    const promptPayload = {
+      type: "prompt",
+      messageId,
+      content,
+      authorId,
+    };
+
+    for (const ws of sandboxSockets) {
+      try {
+        ws.send(JSON.stringify(promptPayload));
+      } catch {
+        // Socket may be closed — ignore
+      }
+    }
+
+    // Schedule execution timeout alarm
+    this.scheduleAlarm(Date.now() + EXECUTION_TIMEOUT_MS);
+  }
+
+  private stopExecution(): Response {
+    const proc = this.getProcessingMessage();
+    if (!proc) {
+      return new Response(
+        JSON.stringify({ error: "no message is processing" }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    this.markMessageFailed(proc.id, "cancelled by user");
+
+    this.broadcastToClients({
+      type: "execution_complete",
+      success: false,
+      reason: "cancelled",
+      messageId: proc.id,
+    });
+
+    const sandboxSockets = this.ctx.getWebSockets("sandbox");
+    for (const ws of sandboxSockets) {
+      try {
+        ws.send(JSON.stringify({ type: "stop" }));
+      } catch {
+        // Socket may be closed
+      }
+    }
+
+    return new Response(JSON.stringify({ stopped: true, messageId: proc.id }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   private getSandboxState(): SandboxState {
     const stmt = this.sql.exec(
-      "SELECT status, last_heartbeat, last_activity FROM sandbox_state WHERE id = 'default'",
+      "SELECT status, last_heartbeat, last_activity, auth_token_hash, modal_sandbox_id FROM sandbox_state WHERE id = 'default'",
     );
     const rows = [...stmt];
     if (rows.length === 0) {
@@ -394,6 +696,8 @@ export class SessionDO implements DurableObject {
         status: "pending",
         last_heartbeat: 0,
         last_activity: 0,
+        auth_token_hash: null,
+        modal_sandbox_id: null,
       };
     }
     const row = rows[0];
@@ -401,6 +705,8 @@ export class SessionDO implements DurableObject {
       status: String(row.status) as SandboxState["status"],
       last_heartbeat: Number(row.last_heartbeat),
       last_activity: Number(row.last_activity),
+      auth_token_hash: row.auth_token_hash ? String(row.auth_token_hash) : null,
+      modal_sandbox_id: row.modal_sandbox_id ? String(row.modal_sandbox_id) : null,
     };
   }
 
@@ -480,4 +786,346 @@ export class SessionDO implements DurableObject {
       staleThreshold,
     );
   }
+
+  private isSpawningSandbox = false;
+  private circuitBreakerFailures = 0;
+  private readonly CIRCUIT_BREAKER_THRESHOLD = 3;
+  private readonly CIRCUIT_BREAKER_RESET_MS = 5 * 60 * 1000;
+  private circuitBreakerLastFailure = 0;
+
+  private isCircuitBreakerOpen(): boolean {
+    if (this.circuitBreakerFailures >= this.CIRCUIT_BREAKER_THRESHOLD) {
+      const timeSinceLastFailure = Date.now() - this.circuitBreakerLastFailure;
+      if (timeSinceLastFailure < this.CIRCUIT_BREAKER_RESET_MS) {
+        return true;
+      }
+      this.circuitBreakerFailures = 0;
+    }
+    return false;
+  }
+
+  private incrementCircuitBreakerFailure(): void {
+    this.circuitBreakerFailures++;
+    this.circuitBreakerLastFailure = Date.now();
+  }
+
+  private resetCircuitBreaker(): void {
+    this.circuitBreakerFailures = 0;
+  }
+  /**
+   * Build environment variables for sandbox spawn.
+   * Merge order: user vars first, system vars override reserved keys.
+   * This prevents malicious user secrets from shadowing system-critical keys.
+   */
+  private buildSandboxEnvVars(
+    userSecrets: Record<string, string>,
+    systemVars: Record<string, string>,
+  ): Record<string, string> {
+    // Start with user secrets, filtering out any reserved keys
+    const envVars: Record<string, string> = {};
+    for (const [key, value] of Object.entries(userSecrets)) {
+      if (!RESERVED_SYSTEM_KEYS.has(key)) {
+        envVars[key] = value;
+      }
+    }
+
+    // System vars override everything (including any reserved keys that user tried to set)
+    for (const [key, value] of Object.entries(systemVars)) {
+      envVars[key] = value;
+    }
+
+    return envVars;
+  }
+
+  /**
+   * Fetch and decrypt all tenant secrets for the session's organization.
+   */
+  private async fetchTenantSecrets(
+    env: Env,
+    organizationId: string,
+  ): Promise<Record<string, string>> {
+    if (!organizationId || !env.ENCRYPTION_KEY) {
+      return {};
+    }
+
+    try {
+      const db = createDb(env.DB);
+      const secretRepo = createSecretRepo(db);
+
+      // Create a minimal context for secret retrieval
+      const ctx = {
+        userId: "system",
+        organizationId,
+      };
+
+      return await secretRepo.getAllDecrypted(ctx, env.ENCRYPTION_KEY);
+    } catch (error) {
+      // Log error but don't fail spawn - secrets are optional enhancement
+      console.error("Failed to fetch tenant secrets:", error);
+      return {};
+    }
+  }
+
+
+
+  async spawnSandbox(env: Env): Promise<void> {
+    if (this.isSpawningSandbox) {
+      return;
+    }
+
+    if (this.isCircuitBreakerOpen()) {
+      this.broadcastToClients({
+        type: "sandbox_error",
+        error: "too many failures",
+      });
+      return;
+    }
+
+    await this.doSpawn(env);
+  }
+
+  private async doSpawn(env: Env): Promise<void> {
+    this.isSpawningSandbox = true;
+
+    try {
+      const session = this.getSession();
+      if (!session) {
+        return;
+      }
+
+      const now = Date.now();
+      const authTok = crypto.randomUUID() + crypto.randomUUID();
+      const authHash = await this.sha256(authTok);
+      const sbxId = `sandbox-${session.repo_owner}-${session.repo_name}-${now}`;
+
+      this.sql.exec(
+        `UPDATE sandbox_state SET
+          status = 'spawning',
+          auth_token_hash = ?,
+          modal_sandbox_id = ?,
+          created_at = ?
+        WHERE id = 'default'`,
+        authHash,
+        sbxId,
+        now,
+      );
+
+      this.broadcastToClients({ type: "sandbox_status", status: "spawning" });
+
+      // ── Resolve GitHub App installation token for clone/push ─────────────────
+      // Security: Use server-side installation token, NOT user OAuth token
+      let cloneToken: string | undefined;
+      if (env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY) {
+        try {
+          const credentials: GitHubAppCredentials = {
+            appId: env.GITHUB_APP_ID,
+            privateKey: env.GITHUB_APP_PRIVATE_KEY,
+          };
+          const context: TokenResolutionContext = {
+            owner: session.repo_owner,
+            repo: session.repo_name,
+          };
+          const resolved = await resolveInstallationToken(credentials, context);
+          cloneToken = resolved.token;
+        } catch (tokenError) {
+          // Log but don't fail - Modal may have fallback token mechanism
+          console.error("Failed to resolve installation token:", tokenError);
+        }
+      }
+      // Fetch tenant secrets for injection
+      const tenantSecrets = await this.fetchTenantSecrets(env, session.organization_id);
+
+      // Build system vars (reserved keys)
+      const systemVars: Record<string, string> = {
+        SANDBOX_ID: sbxId,
+        CONTROL_PLANE_URL: env.CONTROL_PLANE_URL || "",
+        SANDBOX_AUTH_TOKEN: authTok,
+        REPO_OWNER: session.repo_owner,
+        REPO_NAME: session.repo_name,
+        PYTHONUNBUFFERED: "1",
+      };
+
+      // Merge: user secrets first, system vars override reserved keys
+
+
+      const createConfig = {
+        sessionId: session.session_name || session.id,
+        sandboxId: sbxId,
+        repoOwner: session.repo_owner,
+        repoName: session.repo_name,
+        branch: session.base_branch,
+        controlPlaneUrl: env.CONTROL_PLANE_URL || "",
+        sandboxAuthToken: authTok,
+        provider: "anthropic",
+        model: session.model,
+        cloneToken, // GitHub App installation token (server-side, cached with TTL)
+      };
+
+      const result = await this.callModalCreateSandbox(createConfig, env);
+
+      if (result.providerObjectId) {
+        this.sql.exec(
+          "UPDATE sandbox_state SET modal_object_id = ? WHERE id = 'default'",
+          result.providerObjectId,
+        );
+      }
+
+      if (result.codeServerUrl) {
+        this.sql.exec(
+          `UPDATE sandbox_state SET
+            code_server_url = ?,
+            code_server_password = ?
+          WHERE id = 'default'`,
+          result.codeServerUrl,
+          result.codeServerPassword || "",
+        );
+      }
+
+      if (result.ttydUrl) {
+        this.sql.exec(
+          "UPDATE sandbox_state SET ttyd_url = ? WHERE id = 'default'",
+          result.ttydUrl,
+        );
+      }
+
+      this.sql.exec(
+        "UPDATE sandbox_state SET status = 'connecting' WHERE id = 'default'",
+      );
+      this.broadcastToClients({ type: "sandbox_status", status: "connecting" });
+
+      this.scheduleAlarm(now + CONNECTING_TIMEOUT_MS);
+      this.resetCircuitBreaker();
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const now = Date.now();
+
+      this.sql.exec(
+        `UPDATE sandbox_state SET
+          status = 'failed',
+          last_spawn_error = ?,
+          spawn_failure_count = spawn_failure_count + 1
+        WHERE id = 'default'`,
+        errorMessage,
+      );
+
+      this.incrementCircuitBreakerFailure();
+      this.broadcastToClients({ type: "sandbox_error", error: errorMessage });
+    } finally {
+      this.isSpawningSandbox = false;
+    }
+  }
+
+  private getSession(): SessionInfo | null {
+    const stmt = this.sql.exec(
+      "SELECT id, session_name, repo_owner, repo_name, base_branch, model, current_sha, organization_id FROM session LIMIT 1"
+    );
+    const rows = [...stmt];
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    
+    // If organization_id is not stored, extract it from DO ID
+    let organizationId = row.organization_id ? String(row.organization_id) : null;
+    if (!organizationId) {
+      const doId = this.ctx.id.toString();
+      const parts = doId.split(":");
+      if (parts.length >= 2) {
+        organizationId = parts[0];
+        // Update the stored organization_id for future use
+        this.sql.exec(
+          "UPDATE session SET organization_id = ? WHERE id = ?",
+          organizationId,
+          row.id
+        );
+      }
+    }
+    
+    return {
+      id: String(row.id),
+      session_name: row.session_name ? String(row.session_name) : null,
+      repo_owner: String(row.repo_owner),
+      repo_name: String(row.repo_name),
+      base_branch: String(row.base_branch),
+      model: row.model ? String(row.model) : null,
+      current_sha: row.current_sha ? String(row.current_sha) : "",
+      organization_id: organizationId || "",
+    };
+
+  }
+
+  private async callModalCreateSandbox(
+    config: Record<string, unknown>,
+    env: Env,
+  ): Promise<{ providerObjectId?: string; codeServerUrl?: string; codeServerPassword?: string; ttydUrl?: string }> {
+    const modalApiUrl = env.MODAL_API_URL;
+    const modalApiToken = env.MODAL_API_TOKEN;
+
+    if (!modalApiUrl || !modalApiToken) {
+      throw new Error("Modal API not configured");
+    }
+
+    const response = await fetch(`${modalApiUrl}/api_create_sandbox`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${modalApiToken}`,
+      },
+      body: JSON.stringify(config),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`Modal API error: ${response.status} ${errorText}`);
+    }
+
+    const result = await response.json<{ data?: Record<string, unknown> }>();
+    return {
+      providerObjectId: result.data?.modal_object_id as string | undefined,
+      codeServerUrl: result.data?.code_server_url as string | undefined,
+      codeServerPassword: result.data?.code_server_password as string | undefined,
+      ttydUrl: result.data?.ttyd_url as string | undefined,
+    };
+  }
+
+  async stopSandbox(env: Env): Promise<void> {
+    const sandbox = this.getSandboxState();
+
+    if (!sandbox.modal_sandbox_id || sandbox.status === "stopped") {
+      return;
+    }
+
+    try {
+      const modalApiUrl = env.MODAL_API_URL;
+      const modalApiToken = env.MODAL_API_TOKEN;
+
+      if (modalApiUrl && modalApiToken) {
+        await fetch(`${modalApiUrl}/api_stop_sandbox`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${modalApiToken}`,
+          },
+          body: JSON.stringify({ sandbox_id: sandbox.modal_sandbox_id }),
+        });
+      }
+    } catch (error) {
+      console.error("Failed to stop sandbox:", error);
+    }
+
+    this.sql.exec(
+      "UPDATE sandbox_state SET status = 'stopped' WHERE id = 'default'",
+    );
+    this.broadcastToClients({ type: "sandbox_status", status: "stopped" });
 }
+}
+// ── Additional Types ─────────────────────────────────────────────────────────
+interface SessionInfo {
+  id: string;
+  session_name: string | null;
+  repo_owner: string;
+  repo_name: string;
+  base_branch: string;
+  model: string | null;
+  current_sha: string;
+  organization_id: string;
+}
+

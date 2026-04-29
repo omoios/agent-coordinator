@@ -29,6 +29,11 @@
       "new_sqlite_classes": ["SessionDO"]
     }
   ],
+  "triggers": {
+    "crons": [
+      "0 2 * * *"
+    ]
+  },
   "vars": {
     "BETTER_AUTH_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk",

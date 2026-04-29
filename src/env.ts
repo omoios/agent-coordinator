@@ -6,4 +6,11 @@ export type Env = {
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   SESSION_DO: DurableObjectNamespace;
+  CONTROL_PLANE_URL: string;
+  MODAL_API_URL: string;
+  MODAL_API_TOKEN: string;
+  GITHUB_APP_ID: string;
+  GITHUB_APP_PRIVATE_KEY: string;
+  ENCRYPTION_KEY: string;
+
 };
