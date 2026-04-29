@@ -33,8 +33,8 @@ TTYD_VERSION = "1.7.7"
 TTYD_SHA256 = "8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55"
 
 # Cache buster - change this to force Modal image rebuild
-# v66: add copy=True for add_local_dir before run_commands
-CACHE_BUSTER = "v66-copy-true"
+# v67: fix bridge URL path to include /api/ prefix
+CACHE_BUSTER = "v67-bridge-url-fix"
 
 # Base image with all development tools
 base_image = (

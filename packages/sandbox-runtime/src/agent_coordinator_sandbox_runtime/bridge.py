@@ -205,7 +205,7 @@ class AgentBridge:
     def ws_url(self) -> str:
         """WebSocket URL for control plane connection."""
         url = self.control_plane_url.replace("https://", "wss://").replace("http://", "ws://")
-        return f"{url}/sessions/{self.session_id}/ws?type=sandbox"
+        return f"{url}/api/sessions/{self.session_id}/ws?type=sandbox"
 
     @staticmethod
     def _redact_git_stderr(stderr_text: str, push_url: str, redacted_push_url: str) -> str:
