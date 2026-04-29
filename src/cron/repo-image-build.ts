@@ -1,5 +1,23 @@
 import type { Env } from "../env";
 
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+async function generateModalToken(env: Env): Promise<string> {
+  const secret = env.MODAL_API_SECRET;
+  if (!secret) throw new Error("MODAL_API_SECRET not configured");
+  const timestamp = String(Date.now());
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" },
+    false, ["sign"],
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(timestamp));
+  const hex = Array.from(new Uint8Array(signature))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `Bearer ${timestamp}.${hex}`;
+}
+
 // ── Constants ────────────────────────────────────────────────────────────────
 const RETENTION_DAYS = 7;
 const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -152,11 +170,11 @@ async function triggerRepoImageBuild(
   repo: { repo_owner: string; repo_name: string; branch: string; current_sha: string },
 ): Promise<void> {
   const modalApiUrl = env.MODAL_API_URL;
-  const modalApiToken = env.MODAL_API_TOKEN;
-
-  if (!modalApiUrl || !modalApiToken) {
+  if (!modalApiUrl) {
     throw new Error("Modal API not configured");
   }
+
+  const authToken = await generateModalToken(env);
 
   // Record pending image in database
   const db = env.DB;
@@ -180,7 +198,7 @@ async function triggerRepoImageBuild(
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${modalApiToken}`,
+      Authorization: authToken,
     },
     body: JSON.stringify({
       repo_owner: repo.repo_owner,
@@ -366,19 +384,19 @@ async function cleanupOldRepoImages(
 
 async function deleteModalImage(env: Env, providerImageId: string): Promise<void> {
   const modalApiUrl = env.MODAL_API_URL;
-  const modalApiToken = env.MODAL_API_TOKEN;
-
-  if (!modalApiUrl || !modalApiToken) {
+  if (!modalApiUrl || !env.MODAL_API_SECRET) {
     console.warn("[repo-image-cron] Modal API not configured, skipping image deletion");
     return;
   }
+
+  const authToken = await generateModalToken(env);
 
   try {
     const response = await fetch(`${modalApiUrl}/api_delete_image`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${modalApiToken}`,
+        Authorization: authToken,
       },
       body: JSON.stringify({ provider_image_id: providerImageId }),
     });

@@ -8,7 +8,7 @@ export type Env = {
   SESSION_DO: DurableObjectNamespace;
   CONTROL_PLANE_URL: string;
   MODAL_API_URL: string;
-  MODAL_API_TOKEN: string;
+  MODAL_API_SECRET: string;
   GITHUB_APP_ID: string;
   GITHUB_APP_PRIVATE_KEY: string;
   ENCRYPTION_KEY: string;

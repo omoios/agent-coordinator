@@ -49,8 +49,11 @@ export class SessionDO implements DurableObject {
   private sql: SqlStorage;
   private lastActivity: number;
 
+  private env: Env;
+
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
+    this.env = env;
     this.sql = ctx.storage.sql;
     this.lastActivity = Date.now();
 
@@ -296,6 +299,17 @@ export class SessionDO implements DurableObject {
             );
           }
           break;
+        case "start": {
+          // Client requests sandbox spawning
+          // The session config is passed via the session DB row — no extra payload needed
+          ws.send(JSON.stringify({ type: "status", status: "spawning" }));
+          // Fire and forget — don't await so WS handler returns immediately
+          this.spawnSandbox(this.env).catch((err) => {
+            console.error("spawnSandbox failed:", err);
+            ws.send(JSON.stringify({ type: "error", error: String(err) }));
+          });
+          break;
+        }
         default:
           break;
       }
@@ -1052,22 +1066,40 @@ export class SessionDO implements DurableObject {
 
   }
 
+  private async generateModalToken(env: Env): Promise<string> {
+    const secret = env.MODAL_API_SECRET;
+    if (!secret) {
+      throw new Error("MODAL_API_SECRET not configured");
+    }
+    const timestamp = String(Date.now());
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      "raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" },
+      false, ["sign"],
+    );
+    const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(timestamp));
+    const hex = Array.from(new Uint8Array(signature))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    return `Bearer ${timestamp}.${hex}`;
+  }
+
   private async callModalCreateSandbox(
     config: Record<string, unknown>,
     env: Env,
   ): Promise<{ providerObjectId?: string; codeServerUrl?: string; codeServerPassword?: string; ttydUrl?: string }> {
     const modalApiUrl = env.MODAL_API_URL;
-    const modalApiToken = env.MODAL_API_TOKEN;
-
-    if (!modalApiUrl || !modalApiToken) {
+    if (!modalApiUrl) {
       throw new Error("Modal API not configured");
     }
+
+    const authToken = await this.generateModalToken(env);
 
     const response = await fetch(`${modalApiUrl}/api_create_sandbox`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${modalApiToken}`,
+        Authorization: authToken,
       },
       body: JSON.stringify(config),
     });
@@ -1095,14 +1127,13 @@ export class SessionDO implements DurableObject {
 
     try {
       const modalApiUrl = env.MODAL_API_URL;
-      const modalApiToken = env.MODAL_API_TOKEN;
-
-      if (modalApiUrl && modalApiToken) {
+      if (modalApiUrl && env.MODAL_API_SECRET) {
+        const authToken = await this.generateModalToken(env);
         await fetch(`${modalApiUrl}/api_stop_sandbox`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${modalApiToken}`,
+            Authorization: authToken,
           },
           body: JSON.stringify({ sandbox_id: sandbox.modal_sandbox_id }),
         });
