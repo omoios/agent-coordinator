@@ -160,6 +160,7 @@ export class SessionDO implements DurableObject {
         last_activity INTEGER DEFAULT 0,
         last_spawn_error TEXT,
         spawn_failure_count INTEGER DEFAULT 0,
+        total_cost REAL DEFAULT 0,
         code_server_url TEXT,
         code_server_password TEXT,
         tunnel_urls TEXT,
@@ -310,6 +311,35 @@ export class SessionDO implements DurableObject {
           });
           break;
         }
+        case "prompt": {
+          const content = String(data.content || "");
+          const authorId = String(data.author_id || "ws-client");
+          if (!content) {
+            ws.send(JSON.stringify({ type: "error", error: "content is required" }));
+            break;
+          }
+          const msgId = crypto.randomUUID();
+          this.sql.exec(
+            "INSERT INTO messages (id, author_id, content) VALUES (?, ?, ?)",
+            msgId,
+            authorId,
+            content,
+          );
+          this.persistEvent({
+            type: "user_message",
+            messageId: msgId,
+            authorId,
+            content,
+          });
+          this.broadcastToClients({
+            type: "prompt_queued",
+            messageId: msgId,
+            position: 0,
+          });
+          ws.send(JSON.stringify({ type: "prompt_created", messageId: msgId }));
+          this.processMessageQueue();
+          break;
+        }
         default:
           break;
       }
@@ -330,7 +360,8 @@ export class SessionDO implements DurableObject {
 
     this.persistEvent(event);
 
-    this.broadcastToClients(event);
+    // Wrap bridge-originated events so clients can distinguish them from DO control messages
+    this.broadcastToClients({ type: "sandbox_event", event: event });
 
     if (isCritical && event.ackId) {
       this.pendingAcks.set(event.ackId as string, event);
@@ -340,12 +371,61 @@ export class SessionDO implements DurableObject {
     switch (eventType) {
       case "heartbeat":
         break;
-      case "execution_complete":
-        this.clearProcessingMessage();
+
+      case "token":
+        // Text delta — already persisted + broadcast above
         break;
+
+      case "tool_call": {
+        // Tool execution — already persisted + broadcast above
+        break;
+      }
+
+      case "tool_result":
+        // Tool result — already persisted + broadcast above
+        break;
+
+      case "step_finish":
+        this.addSessionCost(event);
+        break;
+
+      case "artifact": {
+        const artifactId = crypto.randomUUID();
+        this.sql.exec(
+          "INSERT INTO artifacts (id, type, url, metadata) VALUES (?, ?, ?, ?)",
+          artifactId,
+          String(event.artifact_type || "unknown"),
+          String(event.url || ""),
+          event.metadata ? JSON.stringify(event.metadata) : null,
+        );
+        break;
+      }
+
+      case "snapshot_ready":
+        // Store snapshot info
+        this.sql.exec(
+          "UPDATE sandbox_state SET snapshot_id = ? WHERE id = 'default'",
+          String(event.opencodeSessionId || ""),
+        );
+        break;
+
+      case "execution_complete": {
+        this.clearProcessingMessage();
+        // Broadcast that processing is complete so connected clients know
+        this.broadcastToClients({
+          type: "processing_status",
+          isProcessing: false,
+          messageId: event.messageId as string || null,
+        });
+        this.reconcileSessionStatusAfterExecution(event.success !== false);
+        this.scheduleInactivityCheck();
+        break;
+      }
+
       case "ack":
         this.handleAck(event);
         break;
+
       default:
         break;
     }
@@ -437,9 +517,22 @@ export class SessionDO implements DurableObject {
       this.updateSandboxStatus("stale");
     }
 
-    // 4. Inactivity → cleanup old messages
-    if (!this.isProcessing() && now - this.lastActivity > INACTIVITY_MS) {
-      this.cleanupOldMessages();
+    // 4. Inactivity → snapshot if sandbox is alive, else cleanup
+    if (now - this.lastActivity > INACTIVITY_MS) {
+      const sbState = this.getSandboxState();
+      if (sbState.status === "ready" || sbState.status === "running") {
+        const sandboxSockets = this.ctx.getWebSockets("sandbox");
+        for (const ws of sandboxSockets) {
+          try {
+            ws.send(JSON.stringify({ type: "snapshot" }));
+          } catch { /* ignore */ }
+        }
+        this.sql.exec(
+          "UPDATE sandbox_state SET status = 'snapshotting' WHERE id = 'default'",
+        );
+      } else if (!this.isProcessing()) {
+        this.cleanupOldMessages();
+      }
     }
 
     // 5. Reschedule for the *next* deadline
@@ -456,6 +549,8 @@ export class SessionDO implements DurableObject {
     const segments = url.pathname.split("/").filter(Boolean);
 
     try {
+      const action = url.searchParams.get("action");
+
       switch (request.method) {
         case "GET": {
           if (segments.length === 1 && segments[0] === "messages") {
@@ -463,6 +558,12 @@ export class SessionDO implements DurableObject {
           }
           if (segments.length === 2 && segments[0] === "messages") {
             return this.getMessage(segments[1]);
+          }
+          if (segments.length === 3 && segments[0] === "messages" && segments[2] === "events") {
+            return this.getMessageEvents(segments[1]);
+          }
+          if (action === "state") {
+            return this.getSandboxStateJson();
           }
           return new Response("Not found", { status: 404 });
         }
@@ -476,6 +577,9 @@ export class SessionDO implements DurableObject {
           }
           if (segments.length === 1 && segments[0] === "stop") {
             return this.stopExecution();
+          }
+          if (action === "__init") {
+            return this.handleInit(request);
           }
           return new Response("Not found", { status: 404 });
         }
@@ -518,6 +622,71 @@ export class SessionDO implements DurableObject {
     });
   }
 
+  // ── Lifecycle helpers ─────────────────────────────────────────────────────
+
+  private addSessionCost(event: Record<string, unknown>): void {
+    const cost = event.cost as number | undefined;
+    if (cost !== undefined && cost > 0) {
+      this.sql.exec(
+        "UPDATE sandbox_state SET total_cost = COALESCE(total_cost, 0) + ? WHERE id = 'default'",
+        cost,
+      );
+    }
+  }
+
+  private async notifyToolCall(event: Record<string, unknown>): Promise<void> {
+    // Placeholder for external webhook notification (Slack/Linear).
+    // In a future iteration, this would POST to a configurable callback URL.
+    const toolName = String(event.tool || "unknown");
+    const callId = String(event.callId || "unknown");
+  }
+
+  private reconcileSessionStatusAfterExecution(success: boolean): void {
+    const stmt = this.sql.exec(
+      "SELECT COUNT(*) as cnt FROM messages WHERE status = 'pending'",
+    );
+    const row = [...stmt][0];
+    const hasPending = row && Number(row.cnt) > 0;
+
+    if (hasPending) {
+      // More messages queued — processMessageQueue() called from clearProcessingMessage will dispatch
+      return;
+    }
+
+    if (!success) {
+      this.sql.exec(
+        "UPDATE sandbox_state SET status = 'failed' WHERE id = 'default'",
+      );
+      this.broadcastToClients({ type: "sandbox_status", status: "failed" });
+    } else {
+      this.sql.exec(
+        "UPDATE sandbox_state SET status = 'ready' WHERE id = 'default'",
+      );
+    }
+  }
+
+  private scheduleInactivityCheck(): void {
+    const INACTIVITY_MS = 30 * 60 * 1000; // 30 minutes
+    this.scheduleAlarm(Date.now() + INACTIVITY_MS);
+  }
+
+  private async getMessageEvents(messageId: string): Promise<Response> {
+    const stmt = this.sql.exec(
+      "SELECT id, type, data, created_at FROM events WHERE message_id = ? ORDER BY created_at ASC",
+      messageId,
+    );
+    const rows = [...stmt];
+    const events = rows.map((r) => ({
+      id: String(r.id),
+      type: String(r.type),
+      data: r.data ? JSON.parse(String(r.data)) : null,
+      created_at: Number(r.created_at),
+    }));
+    return new Response(JSON.stringify(events), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   private async createMessage(body: {
     author_id: string;
     content: string;
@@ -544,6 +713,21 @@ export class SessionDO implements DurableObject {
       id,
     );
     const row = [...stmt][0];
+
+    // NEW: Insert user_message event for the event stream
+    this.persistEvent({
+      type: "user_message",
+      messageId: id,
+      authorId: body.author_id,
+      content: body.content,
+    });
+
+    // NEW: Broadcast that a new prompt is queued
+    this.broadcastToClients({
+      type: "prompt_queued",
+      messageId: id,
+      position: 0,
+    });
 
     this.processMessageQueue();
 
@@ -648,12 +832,21 @@ export class SessionDO implements DurableObject {
     });
 
     // Send prompt to sandbox bridge
-    const promptPayload = {
+    const session = this.getSession();
+    const promptPayload: Record<string, unknown> = {
       type: "prompt",
       messageId,
       content,
       authorId,
     };
+    // Include the session's model config so the bridge knows which model to use
+    if (session?.model) {
+      promptPayload.model = session.model;
+    }
+    // Include reasoning effort if configured on the session
+    if (session?.reasoning_effort) {
+      promptPayload.reasoningEffort = session.reasoning_effort;
+    }
 
     for (const ws of sandboxSockets) {
       try {
@@ -1031,7 +1224,7 @@ export class SessionDO implements DurableObject {
 
   private getSession(): SessionInfo | null {
     const stmt = this.sql.exec(
-      "SELECT id, session_name, repo_owner, repo_name, base_branch, model, current_sha, organization_id FROM session LIMIT 1"
+      "SELECT id, session_name, repo_owner, repo_name, base_branch, model, reasoning_effort, current_sha, organization_id FROM session LIMIT 1"
     );
     const rows = [...stmt];
     if (rows.length === 0) return null;
@@ -1060,6 +1253,7 @@ export class SessionDO implements DurableObject {
       repo_name: String(row.repo_name),
       base_branch: String(row.base_branch),
       model: row.model ? String(row.model) : null,
+      reasoning_effort: row.reasoning_effort ? String(row.reasoning_effort) : null,
       current_sha: row.current_sha ? String(row.current_sha) : "",
       organization_id: organizationId || "",
     };
@@ -1147,6 +1341,63 @@ export class SessionDO implements DurableObject {
     );
     this.broadcastToClients({ type: "sandbox_status", status: "stopped" });
 }
+
+// ── Test / debug helpers ──────────────────────────────────────────────────
+
+private async getSandboxStateJson(): Promise<Response> {
+  const sandbox = this.getSandboxState();
+  const session = this.getSession();
+  return new Response(JSON.stringify({ sandbox, session }), {
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+private async handleInit(request: Request): Promise<Response> {
+  try {
+    const body = await request.json<{
+      repo_owner?: string;
+      repo_name?: string;
+      base_branch?: string;
+      sandbox_auth_token?: string;
+      organization_id?: string;
+      model?: string;
+    }>();
+
+    const repoOwner = body.repo_owner || "test-owner";
+    const repoName = body.repo_name || "test-repo";
+    const authToken = body.sandbox_auth_token || "test-token";
+    const orgId = body.organization_id || "test-org";
+    const model = body.model || null;
+
+    // Hash the auth token
+    const authHash = await this.sha256(authToken);
+
+    // Populate session
+    this.sql.exec(`
+      INSERT OR REPLACE INTO session (id, session_name, repo_owner, repo_name, base_branch, current_sha, organization_id, model)
+      VALUES ('test-session', 'e2e-test', ?, ?, ?, 'HEAD', ?, ?)
+    `, repoOwner, repoName, body.base_branch || "main", orgId, model);
+
+    // Populate sandbox_state with auth token hash
+    this.sql.exec(`
+      UPDATE sandbox_state SET status = 'ready', auth_token_hash = ?
+      WHERE id = 'default'
+    `, authHash);
+
+    return new Response(JSON.stringify({
+      success: true,
+      auth_token_hash: authHash,
+      raw_token: authToken,
+      session_id: "test-session",
+    }), { headers: { "Content-Type": "application/json" } });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return new Response(JSON.stringify({ error: message }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+}
 }
 // ── Additional Types ─────────────────────────────────────────────────────────
 interface SessionInfo {
@@ -1156,6 +1407,7 @@ interface SessionInfo {
   repo_name: string;
   base_branch: string;
   model: string | null;
+  reasoning_effort: string | null;
   current_sha: string;
   organization_id: string;
 }
