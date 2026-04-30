@@ -569,6 +569,9 @@ export class SessionDO implements DurableObject {
         }
         case "POST": {
           // Check action-based routes first (test/debug endpoints)
+          if (action === "state") {
+            return this.getSandboxStateJson();
+          }
           if (action === "__init") {
             return this.handleInit(request);
           }

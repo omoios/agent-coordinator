@@ -613,14 +613,11 @@ if isinstance(d, list) and len(d) > 0:
 
   # 4.10 GET sandbox state via POST /api/sessions/:id/ws?action=state
   do_curl_auth p4_state POST "$BASE_URL/api/sessions/$TEST_SESSION_ID/ws?action=state"
-  if [ "$p4_state_CODE" = "200" ]; then
-    pass "$PHASE_IDX" "4.10 GET sandbox state (via POST /ws?action=state)"
-  elif [ "$p4_state_CODE" = "404" ]; then
-    # Sandbox DO handles this, but non-sandbox DO might not have the route
-    skip "$PHASE_IDX" "4.10 GET sandbox state (not available for this session type)"
-  else
-    fail "$PHASE_IDX" "4.10 GET sandbox state" "HTTP 200" "HTTP $p4_state_CODE"
-  fi
+  assert_status "$PHASE_IDX" "4.10 GET sandbox state (POST /ws?action=state)" "$p4_state_CODE" "200"
+
+  # 4.10b GET sandbox state via GET /api/sessions/:id/ws?action=state
+  do_curl_auth p4_state_get GET "$BASE_URL/api/sessions/$TEST_SESSION_ID/ws?action=state"
+  assert_status "$PHASE_IDX" "4.10b GET sandbox state (GET /ws?action=state)" "$p4_state_get_CODE" "200"
 
   # 4.11 POST /stop → stop sandbox execution
   do_curl_auth p4_stop POST "$BASE_URL/api/sessions/$TEST_SESSION_ID/stop"
