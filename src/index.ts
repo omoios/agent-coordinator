@@ -140,97 +140,89 @@ app.get("/api/me", async (c) => {
   });
 });
 
-app.post("/api/sessions/:id/ws", async (c) => {
-  // Forward HTTP POST to SessionDO (bypasses WebSocket upgrade)
-  const sessionId = c.req.param("id");
+// ── DO Route Helper — resolves session + optionally checks auth ─────────────────
+// If the session exists in D1 (real session), requireAuth and verify org.
+// If the session doesn't exist (sandbox), allow passthrough (DO handles auth).
+
+async function resolveSessionAndDo(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+  sessionId: string,
+): Promise<
+  { doStub: DurableObjectStub; response: undefined } | { doStub: undefined; response: Response }
+> {
   const db = createDb(c.env.DB);
   const repo = createSessionRepo(db);
   const sessionRow = await repo.getOrgBySessionId(sessionId);
+
+  if (sessionRow) {
+    const authError = await requireAuth(c);
+    if (authError) return { doStub: undefined, response: authError };
+    // Defense in depth: verify the authenticated user belongs to the session's org
+    const userOrgId = c.get("organizationId");
+    if (userOrgId !== sessionRow.organizationId) {
+      return { doStub: undefined, response: c.json({ error: "Session not found" }, 404) };
+    }
+  }
+
   const doId = sessionRow
     ? `${sessionRow.organizationId}:${sessionId}`
     : `sandbox:${sessionId}`;
   const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
-  return doStub.fetch(c.req.raw);
+  return { doStub, response: undefined };
+}
+
+app.post("/api/sessions/:id/ws", async (c) => {
+  const sessionId = c.req.param("id");
+  const resolved = await resolveSessionAndDo(c, sessionId);
+  if (resolved.response) return resolved.response;
+  return resolved.doStub.fetch(c.req.raw);
 });
 
 app.get("/api/sessions/:id/messages", async (c) => {
-  // List all messages from the session DO
   const sessionId = c.req.param("id");
-  const db = createDb(c.env.DB);
-  const repo = createSessionRepo(db);
-  const sessionRow = await repo.getOrgBySessionId(sessionId);
-  const doId = sessionRow
-    ? `${sessionRow.organizationId}:${sessionId}`
-    : `sandbox:${sessionId}`;
-  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  const resolved = await resolveSessionAndDo(c, sessionId);
+  if (resolved.response) return resolved.response;
   const url = new URL("http://do/messages");
   const forwardReq = new Request(url, c.req.raw);
-  return doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(forwardReq);
 });
 
 app.get("/api/sessions/:id/messages/:messageId", async (c) => {
-  // Get a single message from the session DO
   const sessionId = c.req.param("id");
   const messageId = c.req.param("messageId");
-  const db = createDb(c.env.DB);
-  const repo = createSessionRepo(db);
-  const sessionRow = await repo.getOrgBySessionId(sessionId);
-  const doId = sessionRow
-    ? `${sessionRow.organizationId}:${sessionId}`
-    : `sandbox:${sessionId}`;
-  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  const resolved = await resolveSessionAndDo(c, sessionId);
+  if (resolved.response) return resolved.response;
   const url = new URL(`http://do/messages/${messageId}`);
   const forwardReq = new Request(url, c.req.raw);
-  return doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(forwardReq);
 });
 
 app.get("/api/sessions/:id/messages/:messageId/events", async (c) => {
-  // Get events for a message from the session DO
   const sessionId = c.req.param("id");
   const messageId = c.req.param("messageId");
-  const db = createDb(c.env.DB);
-  const repo = createSessionRepo(db);
-  const sessionRow = await repo.getOrgBySessionId(sessionId);
-  const doId = sessionRow
-    ? `${sessionRow.organizationId}:${sessionId}`
-    : `sandbox:${sessionId}`;
-  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
-  // Rewrite URL path to /messages/{messageId}/events for the DO handler
+  const resolved = await resolveSessionAndDo(c, sessionId);
+  if (resolved.response) return resolved.response;
   const url = new URL(`http://do/messages/${messageId}/events`);
   const forwardReq = new Request(url, c.req.raw);
-  return doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(forwardReq);
 });
 
 app.post("/api/sessions/:id/stop", async (c) => {
-  // Forward stop request to SessionDO
   const sessionId = c.req.param("id");
-  const db = createDb(c.env.DB);
-  const repo = createSessionRepo(db);
-  const sessionRow = await repo.getOrgBySessionId(sessionId);
-  const doId = sessionRow
-    ? `${sessionRow.organizationId}:${sessionId}`
-    : `sandbox:${sessionId}`;
-  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  const resolved = await resolveSessionAndDo(c, sessionId);
+  if (resolved.response) return resolved.response;
   const url = new URL("http://do/stop");
   const forwardReq = new Request(url, c.req.raw);
-  return doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(forwardReq);
 });
 
 app.post("/api/sessions/:id/messages", async (c) => {
-  // Create a message in the session DO (forwards to DO's HTTP handler)
   const sessionId = c.req.param("id");
-  const db = createDb(c.env.DB);
-  const repo = createSessionRepo(db);
-  const sessionRow = await repo.getOrgBySessionId(sessionId);
-  const doId = sessionRow
-    ? `${sessionRow.organizationId}:${sessionId}`
-    : `sandbox:${sessionId}`;
-  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
-  // The DO's HTTP handler expects /messages path
-  const url = new URL(c.req.raw.url);
-  const messagesUrl = new URL(`http://do/messages`);
-  const forwardReq = new Request(messagesUrl, c.req.raw);
-  return doStub.fetch(forwardReq);
+  const resolved = await resolveSessionAndDo(c, sessionId);
+  if (resolved.response) return resolved.response;
+  const url = new URL(`http://do/messages`);
+  const forwardReq = new Request(url, c.req.raw);
+  return resolved.doStub.fetch(forwardReq);
 });
 
 app.get("/api/sessions/:id/ws", async (c) => {

@@ -406,6 +406,16 @@ phase_02_auth() {
     fail "$PHASE_IDX" "2.7 GET get-session no auth" "HTTP 401 or 200" "HTTP $p2_no_session_CODE"
   fi
 
+  # 2.8 GET /accept-invitation/:id → HTML page (without auth, expects login prompt)
+  local fake_invite_id
+  fake_invite_id=$(uuidgen 2>/dev/null || echo "00000000-0000-0000-0000-000000000000")
+  do_curl p2_accept GET "$BASE_URL/accept-invitation/$fake_invite_id"
+  if echo "$p2_accept_BODY" | grep -q "<!DOCTYPE html>"; then
+    pass "$PHASE_IDX" "2.8 GET /accept-invitation/:id returns HTML"
+  else
+    fail "$PHASE_IDX" "2.8 GET /accept-invitation/:id" "HTML page" "${p2_accept_BODY:0:100}"
+  fi
+
   # ── Inject User B for cross-org tests ────────────────────────────────────
   local email_b="smoke-b-$(openssl rand -hex 4)@example.com"
   do_curl_json p2_inject_b POST "$BASE_URL/api/inject-test-session" "{\"email\":\"$email_b\"}"
@@ -413,9 +423,9 @@ phase_02_auth() {
     USER_B_TOKEN=$(json_get "$p2_inject_b_BODY" "token")
     USER_B_ID=$(json_get "$p2_inject_b_BODY" "userId")
     USER_B_ORG=$(json_get "$p2_inject_b_BODY" "organizationId")
-    pass "$PHASE_IDX" "2.8 Inject User B for cross-org tests"
+    pass "$PHASE_IDX" "2.9 Inject User B for cross-org tests"
   else
-    skip "$PHASE_IDX" "2.8 Inject User B (inject unavailable)"
+    skip "$PHASE_IDX" "2.9 Inject User B (inject unavailable)"
   fi
 }
 
@@ -502,6 +512,12 @@ phase_03_sessions() {
   do_curl_auth_json p3_patch_empty PATCH "$BASE_URL/api/sessions/$TEST_SESSION_ID" "{}"
   assert_status "$PHASE_IDX" "3.12 PATCH session no fields status 400" "$p3_patch_empty_CODE" "400"
 
+  # 3.12b PATCH /api/sessions/:id with unknown fields → allowed (ignored or stored)
+  do_curl_auth_json p3_patch_unknown PATCH "$BASE_URL/api/sessions/$TEST_SESSION_ID" \
+    "{\"foo\":\"bar\",\"title\":\"Valid Title\"}"
+  assert_status "$PHASE_IDX" "3.12b PATCH session with known+unknown fields status 200" \
+    "$p3_patch_unknown_CODE" "200"
+
   # 3.13 GET /api/sessions no auth → 401
   do_curl p3_no_auth_list GET "$BASE_URL/api/sessions"
   assert_status "$PHASE_IDX" "3.13 GET sessions no auth status 401" "$p3_no_auth_list_CODE" "401"
@@ -548,10 +564,23 @@ phase_04_messages() {
   msg2_id=$(json_get "$p4_m2_BODY" "id")
   TEST_MESSAGE_IDS+=("$msg2_id")
 
-  # 4.3 GET /messages → 200, array ≥ 2
+  # 4.3 GET /messages → 200, array ≥ 2, FIFO order
   do_curl_auth p4_list GET "$BASE_URL/api/sessions/$TEST_SESSION_ID/messages"
   assert_status "$PHASE_IDX" "4.3 GET messages list status 200" "$p4_list_CODE" "200"
   assert_json_array_ge "$PHASE_IDX" "4.3 Messages list ≥ 2" "$p4_list_BODY" 2
+  local first_content
+  first_content=$(echo "$p4_list_BODY" | python3 -c "
+import sys,json
+d=json.load(sys.stdin)
+if isinstance(d, list) and len(d) > 0:
+    print(d[0].get('content','')[:50])
+" 2>/dev/null || echo "")
+  if echo "$first_content" | grep -q "Hello"; then
+    pass "$PHASE_IDX" "4.3 First message content matches FIFO order"
+  else
+    fail "$PHASE_IDX" "4.3 First message content matches FIFO order" \
+      "starts with 'Hello'" "$first_content"
+  fi
 
   # 4.4 GET /messages/:mid → 200, matches message
   do_curl_auth p4_get GET "$BASE_URL/api/sessions/$TEST_SESSION_ID/messages/$msg1_id"
@@ -576,15 +605,14 @@ phase_04_messages() {
   do_curl_auth p4_get404 GET "$BASE_URL/api/sessions/$TEST_SESSION_ID/messages/$fake_mid"
   assert_status "$PHASE_IDX" "4.8 GET nonexistent message status 404" "$p4_get404_CODE" "404"
 
-  # 4.9 POST /messages invalid token → 201 (messages worker route forwards to DO, no auth)
+  # 4.9 POST /messages invalid token → 401 (D1 sessions now require auth)
   do_curl_json p4_no_auth POST "$BASE_URL/api/sessions/$TEST_SESSION_ID/messages" \
-    "{\"author_id\":\"$USER_A_ID\",\"content\":\"no auth check at worker level\"}" \
+    "{\"author_id\":\"$USER_A_ID\",\"content\":\"should be blocked\"}" \
     -H "Authorization: Bearer invalid-token-99999"
-  assert_status "$PHASE_IDX" "4.9 POST message forwarded to DO (no worker auth)" "$p4_no_auth_CODE" "201"
+  assert_status "$PHASE_IDX" "4.9 POST message invalid token returns 401" "$p4_no_auth_CODE" "401"
 
   # 4.10 GET sandbox state via POST /api/sessions/:id/ws?action=state
-  # Use POST /ws to forward to DO, which handles ?action=state internally
-  do_curl p4_state POST "$BASE_URL/api/sessions/$TEST_SESSION_ID/ws?action=state"
+  do_curl_auth p4_state POST "$BASE_URL/api/sessions/$TEST_SESSION_ID/ws?action=state"
   if [ "$p4_state_CODE" = "200" ]; then
     pass "$PHASE_IDX" "4.10 GET sandbox state (via POST /ws?action=state)"
   elif [ "$p4_state_CODE" = "404" ]; then
@@ -595,7 +623,7 @@ phase_04_messages() {
   fi
 
   # 4.11 POST /stop → stop sandbox execution
-  do_curl p4_stop POST "$BASE_URL/api/sessions/$TEST_SESSION_ID/stop"
+  do_curl_auth p4_stop POST "$BASE_URL/api/sessions/$TEST_SESSION_ID/stop"
   if [ "$p4_stop_CODE" = "200" ] || [ "$p4_stop_CODE" = "409" ]; then
     # 200 = stopped successfully, 409 = nothing to stop (both valid)
     pass "$PHASE_IDX" "4.11 POST /stop sandbox (no-op, no active execution)"
@@ -644,6 +672,13 @@ phase_05_secrets() {
   do_curl_auth p5_del404 DELETE "$BASE_URL/api/secrets/nonexistent_secret_xyz"
   assert_status "$PHASE_IDX" "5.6 DELETE nonexistent secret status 404" "$p5_del404_CODE" "404"
 
+  # 5.6b Secret double DELETE → 404
+  do_curl_auth_json p5_del_twice_put PUT "$BASE_URL/api/secrets/double_del_key" \
+    "{\"value\":\"delete me\"}"
+  do_curl_auth p5_del_twice_1 DELETE "$BASE_URL/api/secrets/double_del_key"
+  do_curl_auth p5_del_twice_2 DELETE "$BASE_URL/api/secrets/double_del_key"
+  assert_status "$PHASE_IDX" "5.6b Double DELETE secret returns 404" "$p5_del_twice_2_CODE" "404"
+
   # 5.7 GET /api/secrets no auth → 401
   do_curl p5_no_auth_list GET "$BASE_URL/api/secrets"
   assert_status "$PHASE_IDX" "5.7 GET secrets no auth status 401" "$p5_no_auth_list_CODE" "401"
@@ -684,14 +719,17 @@ phase_06_audit() {
   # 6.1 GET /api/audit as owner → 200, array with "session.create"
   do_curl_auth p6_audit GET "$BASE_URL/api/audit"
   assert_status "$PHASE_IDX" "6.1 GET /api/audit as owner status 200" "$p6_audit_CODE" "200"
-  local audit_contains
-  audit_contains=$(json_contains "$p6_audit_BODY" "session.create")
-  if [ "$audit_contains" = "true" ]; then
-    pass "$PHASE_IDX" "6.1 Audit log contains session.create"
+  local audit_len
+  audit_len=$(json_array_len "$p6_audit_BODY")
+  if [ "$audit_len" -ge 1 ]; then
+    pass "$PHASE_IDX" "6.1 Audit log has entries (len=$audit_len)"
   else
-    local audit_len
-    audit_len=$(json_array_len "$p6_audit_BODY")
-    pass "$PHASE_IDX" "6.1 Audit log returned array (len=$audit_len)"
+    fail "$PHASE_IDX" "6.1 Audit log has entries" "len >= 1" "len = $audit_len"
+  fi
+  if echo "$p6_audit_BODY" | grep -q "session.create"; then
+    pass "$PHASE_IDX" "6.1 Audit log contains session.create action"
+  else
+    fail "$PHASE_IDX" "6.1 Audit log contains session.create" "found in entries" "not found"
   fi
 
   # 6.2 GET /api/audit as User B → 200 (User B is owner of own org, sees own audit)
