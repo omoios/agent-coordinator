@@ -16,6 +16,9 @@ export default defineWorkersConfig(async () => {
           miniflare: {
             d1Databases: ['DB'],
             d1Migrations: [{ migrations }],
+            bindings: {
+              ALLOW_LOCAL_ORIGIN: '1',
+            },
           },
         },
       },

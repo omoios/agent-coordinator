@@ -22,6 +22,7 @@ type Bindings = {
   GITHUB_CLIENT_SECRET: string;
   SESSION_DO: DurableObjectNamespace;
   ENCRYPTION_KEY: string;
+  ALLOW_LOCAL_ORIGIN?: string;
 };
 
 type Variables = {
@@ -47,6 +48,7 @@ app.all("/api/auth/*", async (c) => {
     RESEND_API_KEY: c.env.RESEND_API_KEY,
     GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
   });
 
   return auth.handler(c.req.raw);
@@ -55,6 +57,67 @@ app.all("/api/auth/*", async (c) => {
 async function requireAuth(
   c: Context<{ Bindings: Bindings; Variables: Variables }>,
 ): Promise<Response | undefined> {
+  // Try API key first (x-api-key header). API keys carry a referenceId (userId)
+  // and optional metadata.organizationId so service callers can target a specific org.
+  const apiKeyHeader = c.req.header("x-api-key");
+  if (apiKeyHeader) {
+    try {
+      const auth = createAuth({
+        DB: c.env.DB,
+        BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
+        BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+        RESEND_API_KEY: c.env.RESEND_API_KEY,
+        GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+        GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+        ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+      });
+      const verify = (auth.api as unknown as {
+        verifyApiKey(p: { body: { key: string } }): Promise<{
+          valid: boolean;
+          error: { code: string; message?: string } | null;
+          key: { referenceId: string; metadata: Record<string, unknown> | string | null } | null;
+        }>;
+      }).verifyApiKey;
+      const result = await verify({ body: { key: apiKeyHeader } });
+      if (result?.valid && result.key) {
+        const userId = result.key.referenceId;
+        let metadata: Record<string, unknown> = {};
+        if (result.key.metadata) {
+          metadata = typeof result.key.metadata === "string"
+            ? JSON.parse(result.key.metadata)
+            : result.key.metadata;
+        }
+        const orgIdFromKey = typeof metadata.organizationId === "string"
+          ? metadata.organizationId
+          : undefined;
+
+        const db = createDb(c.env.DB);
+        let resolvedOrgId: string | undefined = orgIdFromKey;
+        if (resolvedOrgId) {
+          const m = await db.query.member.findFirst({
+            where: and(eq(member.userId, userId), eq(member.organizationId, resolvedOrgId)),
+          });
+          if (!m) {
+            return c.json({ error: "API key org membership revoked" }, 403);
+          }
+        } else {
+          const fallback = await db.query.member.findFirst({
+            where: eq(member.userId, userId),
+          });
+          if (!fallback) {
+            return c.json({ error: "API key has no associated organization" }, 403);
+          }
+          resolvedOrgId = fallback.organizationId;
+        }
+        c.set("userId", userId);
+        c.set("organizationId", resolvedOrgId);
+        return;
+      }
+    } catch {
+      // verifyApiKey threw — fall through to other auth methods
+    }
+  }
+
   // Try Bearer token first (faster, no external calls)
   const authorization = c.req.header("Authorization");
   if (authorization?.startsWith("Bearer ")) {
@@ -65,18 +128,13 @@ async function requireAuth(
         where: eq(sessionTable.token, tokenValue),
       });
       if (sessionRow && sessionRow.expiresAt > new Date()) {
-        const authSession = { user: { id: sessionRow.userId }, session: sessionRow };
-        c.set("userId", authSession.user.id);
-        const orgId = (authSession.session as { activeOrganizationId?: string | null }).activeOrganizationId;
-        if (orgId) {
-          try {
-            const ctx = await resolveContext(c.env, authSession.user.id, orgId);
-            c.set("organizationId", ctx.organizationId);
-            return;
-          } catch { /* fall through to full auth */ }
-        }
-        c.set("organizationId", orgId || "");
-        return;
+        const orgId = (sessionRow as { activeOrganizationId?: string | null }).activeOrganizationId;
+        try {
+          const ctx = await resolveContext(c.env, sessionRow.userId, orgId);
+          c.set("userId", ctx.userId);
+          c.set("organizationId", ctx.organizationId);
+          return;
+        } catch { /* fall through to full auth */ }
       }
     } catch {
       // Token lookup failed — fall through to full auth
@@ -90,6 +148,7 @@ async function requireAuth(
     RESEND_API_KEY: c.env.RESEND_API_KEY,
     GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
   });
   type AuthSessionData = {
     user: { id: string };
@@ -256,6 +315,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
     RESEND_API_KEY: c.env.RESEND_API_KEY,
     GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
   });
   type AuthSessionData = {
     user: { id: string };
@@ -525,6 +585,7 @@ app.get("/accept-invitation/:id", async (c) => {
     RESEND_API_KEY: c.env.RESEND_API_KEY,
     GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
   });
 
   const id = c.req.param("id");

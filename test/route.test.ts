@@ -148,6 +148,34 @@ CREATE TABLE IF NOT EXISTS \`tenant_secret\` (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_org_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`key\`);
 CREATE INDEX IF NOT EXISTS \`tenant_secret_organization_id_idx\` ON \`tenant_secret\` (\`organization_id\`);
+
+CREATE TABLE IF NOT EXISTS \`apikey\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`config_id\` text DEFAULT 'default' NOT NULL,
+  \`name\` text,
+  \`start\` text,
+  \`reference_id\` text NOT NULL,
+  \`prefix\` text,
+  \`key\` text NOT NULL,
+  \`refill_interval\` integer,
+  \`refill_amount\` integer,
+  \`last_refill_at\` integer,
+  \`enabled\` integer DEFAULT true,
+  \`rate_limit_enabled\` integer DEFAULT true,
+  \`rate_limit_time_window\` integer DEFAULT 86400000,
+  \`rate_limit_max\` integer DEFAULT 10,
+  \`request_count\` integer DEFAULT 0,
+  \`remaining\` integer,
+  \`last_request\` integer,
+  \`expires_at\` integer,
+  \`created_at\` integer NOT NULL,
+  \`updated_at\` integer NOT NULL,
+  \`permissions\` text,
+  \`metadata\` text
+);
+CREATE INDEX IF NOT EXISTS \`apikey_configId_idx\` ON \`apikey\` (\`config_id\`);
+CREATE INDEX IF NOT EXISTS \`apikey_referenceId_idx\` ON \`apikey\` (\`reference_id\`);
+CREATE INDEX IF NOT EXISTS \`apikey_key_idx\` ON \`apikey\` (\`key\`);
 `;
 
 describe('Auth and Session routes', () => {
@@ -1226,5 +1254,149 @@ describe('Secrets', () => {
       method: 'DELETE',
     });
     expect(res.status).toBe(401);
+  });
+});
+
+describe('API key auth', () => {
+  let apiKeyCookie: string;
+  let apiKeyUserId: string;
+  let apiKeyOrgId: string;
+
+  beforeAll(async () => {
+    const statements = SCHEMA_SQL.split(';')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    for (const sql of statements) {
+      await env.DB.prepare(`${sql};`).run();
+    }
+
+    const apiKeyUser = {
+      email: `test-apikey-${Date.now()}@example.com`,
+      password: 'testpass123',
+      name: 'API Key Tester',
+    };
+
+    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(apiKeyUser),
+    });
+    expect(signupRes.status).toBe(200);
+
+    let setCookie = signupRes.headers.get('Set-Cookie');
+    if (!setCookie && 'getSetCookie' in signupRes.headers) {
+      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
+    }
+    if (!setCookie) throw new Error('No cookie from API key user signup');
+    apiKeyCookie = setCookie;
+
+    const userRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?').bind(apiKeyUser.email).run();
+    apiKeyUserId = (userRes.results[0] as { id: string }).id;
+
+    const orgRes = await env.DB.prepare(
+      'SELECT organization_id FROM member WHERE user_id = ? LIMIT 1'
+    ).bind(apiKeyUserId).run();
+    apiKeyOrgId = (orgRes.results[0] as { organization_id: string }).organization_id;
+  });
+
+  it('POST /api/auth/api-key/create returns a key when authenticated', async () => {
+    const res = await SELF.fetch('http://localhost/api/auth/api-key/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: apiKeyCookie,
+        Origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        name: 'test-key-basic',
+        metadata: { organizationId: apiKeyOrgId },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { key: string; id: string };
+    expect(typeof body.key).toBe('string');
+    expect(body.key.length).toBeGreaterThan(20);
+  });
+
+  it('x-api-key authenticates GET /api/me and resolves org from metadata', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/auth/api-key/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: apiKeyCookie,
+        Origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        name: 'test-key-with-org',
+        metadata: { organizationId: apiKeyOrgId },
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const { key } = (await createRes.json()) as { key: string };
+
+    const meRes = await SELF.fetch('http://localhost/api/me', {
+      headers: { 'x-api-key': key },
+    });
+    expect(meRes.status).toBe(200);
+    const me = (await meRes.json()) as { userId: string; organizationId: string };
+    expect(me.userId).toBe(apiKeyUserId);
+    expect(me.organizationId).toBe(apiKeyOrgId);
+  });
+
+  it('x-api-key without metadata falls back to user first org', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/auth/api-key/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: apiKeyCookie,
+        Origin: 'http://localhost',
+      },
+      body: JSON.stringify({ name: 'test-key-no-meta' }),
+    });
+    expect(createRes.status).toBe(200);
+    const { key } = (await createRes.json()) as { key: string };
+
+    const meRes = await SELF.fetch('http://localhost/api/me', {
+      headers: { 'x-api-key': key },
+    });
+    expect(meRes.status).toBe(200);
+    const me = (await meRes.json()) as { userId: string; organizationId: string };
+    expect(me.userId).toBe(apiKeyUserId);
+    expect(me.organizationId).toBe(apiKeyOrgId);
+  });
+
+  it('invalid x-api-key returns 401', async () => {
+    const meRes = await SELF.fetch('http://localhost/api/me', {
+      headers: { 'x-api-key': 'not-a-real-key-value-xxxxxxxxxxxxxxxxxxxx' },
+    });
+    expect(meRes.status).toBe(401);
+  });
+
+  it('x-api-key authorizes POST /api/sessions and creates a session in the metadata org', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/auth/api-key/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: apiKeyCookie,
+        Origin: 'http://localhost',
+      },
+      body: JSON.stringify({
+        name: 'test-key-for-session',
+        metadata: { organizationId: apiKeyOrgId },
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const { key } = (await createRes.json()) as { key: string };
+
+    const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': key },
+      body: JSON.stringify({ title: 'Session via API key' }),
+    });
+    expect(sessionRes.status).toBe(201);
+    const session = (await sessionRes.json()) as { id: string; title: string };
+    expect(session.id).toBeDefined();
+    expect(session.title).toBe('Session via API key');
   });
 });

@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin, organization } from "better-auth/plugins";
+import { apiKey } from "@better-auth/api-key";
 import { createDb, authSchema } from "../db/schema";
 import { Resend } from "resend";
 
@@ -11,14 +12,18 @@ export function createAuth(env: {
   RESEND_API_KEY: string;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
+  ALLOW_LOCAL_ORIGIN?: string;
 }) {
   const db = createDb(env.DB);
 
   let auth: { api: Record<string, unknown> };
 
+  const trustedOrigins = env.ALLOW_LOCAL_ORIGIN === "1" ? ["http://localhost"] : [];
+
   auth = betterAuth({
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
+    trustedOrigins,
     database: drizzleAdapter(db, {
       provider: "sqlite",
       schema: authSchema,
@@ -47,6 +52,10 @@ export function createAuth(env: {
             console.error("Failed to send invitation email:", error);
           }
         },
+      }),
+      apiKey({
+        enableMetadata: true,
+        rateLimit: { enabled: false },
       }),
     ],
     emailAndPassword: {
