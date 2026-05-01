@@ -1400,3 +1400,135 @@ describe('API key auth', () => {
     expect(session.title).toBe('Session via API key');
   });
 });
+
+describe('Session config + start', () => {
+  let cookie: string;
+
+  beforeAll(async () => {
+    const statements = SCHEMA_SQL.split(';')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    for (const sql of statements) {
+      await env.DB.prepare(`${sql};`).run();
+    }
+
+    const u = {
+      email: `test-spawn-${Date.now()}@example.com`,
+      password: 'testpass123',
+      name: 'Spawn Tester',
+    };
+    const res = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(u),
+    });
+    expect(res.status).toBe(200);
+    let setCookie = res.headers.get('Set-Cookie');
+    if (!setCookie && 'getSetCookie' in res.headers) {
+      const cookies = (res.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
+    }
+    if (!setCookie) throw new Error('No cookie from spawn user signup');
+    cookie = setCookie;
+  });
+
+  it('POST /api/sessions accepts repo info and seeds DO config', async () => {
+    const res = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        title: 'Configured session',
+        repo_owner: 'autoworkz',
+        repo_name: 'agent-coordinator',
+        base_branch: 'main',
+        model: 'anthropic/claude-sonnet-4-6',
+      }),
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { id: string; title: string };
+    expect(body.id).toBeDefined();
+    expect(body.title).toBe('Configured session');
+  });
+
+  it('POST /api/sessions rejects partial repo info (owner only)', async () => {
+    const res = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Bad', repo_owner: 'a' }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('POST /api/sessions rejects partial repo info (name only)', async () => {
+    const res = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Bad', repo_name: 'a' }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('POST /api/sessions still works without repo info (no init triggered)', async () => {
+    const res = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Plain session' }),
+    });
+    expect(res.status).toBe(201);
+  });
+
+  it('POST /api/sessions/:id/start triggers spawn after init', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        title: 'For start',
+        repo_owner: 'autoworkz',
+        repo_name: 'agent-coordinator',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { id } = (await createRes.json()) as { id: string };
+
+    const startRes = await SELF.fetch(`http://localhost/api/sessions/${id}/start`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    });
+    expect(startRes.status).toBe(200);
+    const startBody = (await startRes.json()) as { success: boolean; status: string };
+    expect(startBody.success).toBe(true);
+    expect(startBody.status).toBe('spawning');
+  });
+
+  it('POST /api/sessions/:id/start returns 409 when session was created without repo info', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Uninitialized' }),
+    });
+    expect(createRes.status).toBe(201);
+    const { id } = (await createRes.json()) as { id: string };
+
+    const startRes = await SELF.fetch(`http://localhost/api/sessions/${id}/start`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    });
+    expect(startRes.status).toBe(409);
+  });
+
+  it('POST /api/sessions/:id/start without auth returns 401', async () => {
+    // Fabricate a real session row so resolveSessionAndDo finds it and
+    // requires auth (otherwise it'd treat as sandbox passthrough).
+    const createRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ title: 'Auth gate' }),
+    });
+    const { id } = (await createRes.json()) as { id: string };
+
+    const res = await SELF.fetch(`http://localhost/api/sessions/${id}/start`, {
+      method: 'POST',
+    });
+    expect(res.status).toBe(401);
+  });
+});

@@ -610,6 +610,12 @@ export class SessionDO implements DurableObject {
           if (segments.length === 1 && segments[0] === "stop") {
             return this.stopExecution();
           }
+          if (segments.length === 1 && segments[0] === "init") {
+            return this.handleSessionInit(request);
+          }
+          if (segments.length === 1 && segments[0] === "start") {
+            return this.handleStart();
+          }
           return new Response("Not found", { status: 404 });
         }
         default:
@@ -1426,6 +1432,87 @@ private async handleInit(request: Request): Promise<Response> {
       headers: { "Content-Type": "application/json" },
     });
   }
+}
+
+// Production session init — seeds the per-DO `session` row with config
+// the worker received in POST /api/sessions. Idempotent (INSERT OR REPLACE)
+// so repeat calls overwrite rather than collide.
+private async handleSessionInit(request: Request): Promise<Response> {
+  try {
+    const body = await request.json<{
+      session_id: string;
+      organization_id: string;
+      title?: string;
+      repo_owner?: string;
+      repo_name?: string;
+      base_branch?: string;
+      model?: string | null;
+      reasoning_effort?: string | null;
+    }>();
+
+    if (!body.session_id || !body.organization_id) {
+      return new Response(
+        JSON.stringify({ error: "session_id and organization_id are required" }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    this.sql.exec(
+      `INSERT OR REPLACE INTO session
+        (id, session_name, title, repo_owner, repo_name, base_branch,
+         organization_id, model, reasoning_effort, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'created')`,
+      body.session_id,
+      body.session_id,
+      body.title ?? null,
+      body.repo_owner ?? null,
+      body.repo_name ?? null,
+      body.base_branch ?? "main",
+      body.organization_id,
+      body.model ?? null,
+      body.reasoning_effort ?? null,
+    );
+
+    return new Response(JSON.stringify({ success: true, session_id: body.session_id }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return new Response(JSON.stringify({ error: message }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+}
+
+// HTTP-triggered sandbox spawn. Mirrors the WS `start` event but is
+// callable from server-to-server clients (e.g. an email-service) that
+// don't want to open a WebSocket just to send one frame.
+private async handleStart(): Promise<Response> {
+  const session = this.getSession();
+  if (!session) {
+    return new Response(
+      JSON.stringify({ error: "session not initialized — call /init first" }),
+      { status: 409, headers: { "Content-Type": "application/json" } },
+    );
+  }
+  if (!session.repo_owner || !session.repo_name) {
+    return new Response(
+      JSON.stringify({ error: "session missing repo_owner/repo_name" }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    );
+  }
+
+  // Fire-and-forget: spawnSandbox can take several seconds to call Modal.
+  // Returning early lets the caller proceed to POST /messages without timing
+  // out; sandbox readiness is observable via GET ?action=state.
+  this.spawnSandbox(this.env).catch((err) => {
+    console.error("handleStart.spawnSandbox failed:", err);
+  });
+
+  return new Response(JSON.stringify({ success: true, status: "spawning" }), {
+    headers: { "Content-Type": "application/json" },
+  });
 }
 }
 // ── Additional Types ─────────────────────────────────────────────────────────

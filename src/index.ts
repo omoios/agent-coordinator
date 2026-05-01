@@ -275,6 +275,15 @@ app.post("/api/sessions/:id/stop", async (c) => {
   return resolved.doStub.fetch(forwardReq);
 });
 
+app.post("/api/sessions/:id/start", async (c) => {
+  const sessionId = c.req.param("id");
+  const resolved = await resolveSessionAndDo(c, sessionId);
+  if (resolved.response) return resolved.response;
+  const url = new URL("http://do/start");
+  const forwardReq = new Request(url, c.req.raw);
+  return resolved.doStub.fetch(forwardReq);
+});
+
 app.post("/api/sessions/:id/messages", async (c) => {
   const sessionId = c.req.param("id");
   const resolved = await resolveSessionAndDo(c, sessionId);
@@ -380,15 +389,32 @@ app.post("/api/sessions", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
 
-  let body: { title?: string };
+  type SessionCreateBody = {
+    title?: string;
+    repo_owner?: string;
+    repo_name?: string;
+    base_branch?: string;
+    model?: string;
+    reasoning_effort?: string;
+  };
+
+  let body: SessionCreateBody;
   try {
-    body = await c.req.json<{ title?: string }>();
+    body = await c.req.json<SessionCreateBody>();
   } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
   if (!body.title || typeof body.title !== "string") {
     return c.json({ error: "title is required" }, 400);
+  }
+
+  // repo_owner + repo_name are optional at create time, but both must appear
+  // together — partial repo info would silently break sandbox spawn later.
+  const hasOwner = typeof body.repo_owner === "string" && body.repo_owner.length > 0;
+  const hasName = typeof body.repo_name === "string" && body.repo_name.length > 0;
+  if (hasOwner !== hasName) {
+    return c.json({ error: "repo_owner and repo_name must be provided together" }, 400);
   }
 
   try {
@@ -398,6 +424,33 @@ app.post("/api/sessions", async (c) => {
       { userId: c.get("userId"), organizationId: c.get("organizationId") },
       { title: body.title },
     );
+
+    // Seed the per-session DO with repo + agent config so spawnSandbox has
+    // what it needs when /start is later called.
+    if (hasOwner && hasName) {
+      const doStub = c.env.SESSION_DO.get(
+        c.env.SESSION_DO.idFromName(`${c.get("organizationId")}:${row.id}`),
+      );
+      const initRes = await doStub.fetch("http://do/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: row.id,
+          organization_id: c.get("organizationId"),
+          title: body.title,
+          repo_owner: body.repo_owner,
+          repo_name: body.repo_name,
+          base_branch: body.base_branch ?? "main",
+          model: body.model ?? null,
+          reasoning_effort: body.reasoning_effort ?? null,
+        }),
+      });
+      if (!initRes.ok) {
+        const detail = await initRes.text();
+        console.error("session.init error:", detail);
+        return c.json({ error: "Failed to initialize session" }, 500);
+      }
+    }
 
     try {
       const audit = createAuditLogger(db);
