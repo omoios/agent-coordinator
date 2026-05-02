@@ -316,7 +316,8 @@ app.get("/api/sessions/:id/ws", async (c) => {
     return doStub.fetch(c.req.raw);
   }
 
-  // 1. Resolve auth inline (NOT via requireAuth — it conflicts with WS upgrade)
+  // 1. Resolve auth inline (NOT via requireAuth — it conflicts with WS upgrade).
+  //    Precedence matches requireAuth: x-api-key → Bearer → cookie session.
   const auth = createAuth({
     DB: c.env.DB,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
@@ -326,52 +327,110 @@ app.get("/api/sessions/:id/ws", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
   });
-  type AuthSessionData = {
-    user: { id: string };
-    session: Record<string, unknown>;
-  };
-  let authSession: AuthSessionData | null = await auth.api.getSession({
-    headers: c.req.raw.headers,
-  });
-  if (!authSession) {
-    const authorization = c.req.header("Authorization");
-    if (authorization?.startsWith("Bearer ")) {
-      const tokenValue = authorization.slice(7);
-      const db = createDb(c.env.DB);
-      const sessionRow = await db.query.session.findFirst({
-        where: eq(sessionTable.token, tokenValue),
-      });
-      if (sessionRow && sessionRow.expiresAt > new Date()) {
-        authSession = { user: { id: sessionRow.userId }, session: sessionRow };
+
+  let resolvedUserId: string | undefined;
+  let resolvedOrgId: string | undefined;
+
+  // 1a. x-api-key (the streaming-CLI / service-caller path)
+  const apiKeyHeader = c.req.header("x-api-key");
+  if (apiKeyHeader) {
+    try {
+      const verify = (auth.api as unknown as {
+        verifyApiKey(p: { body: { key: string } }): Promise<{
+          valid: boolean;
+          error: { code: string; message?: string } | null;
+          key: { referenceId: string; metadata: Record<string, unknown> | string | null } | null;
+        }>;
+      }).verifyApiKey;
+      const result = await verify({ body: { key: apiKeyHeader } });
+      if (result?.valid && result.key) {
+        const userId = result.key.referenceId;
+        let metadata: Record<string, unknown> = {};
+        if (result.key.metadata) {
+          metadata = typeof result.key.metadata === "string"
+            ? JSON.parse(result.key.metadata)
+            : result.key.metadata;
+        }
+        const orgIdFromKey = typeof metadata.organizationId === "string"
+          ? metadata.organizationId
+          : undefined;
+
+        const db = createDb(c.env.DB);
+        let candidateOrgId: string | undefined = orgIdFromKey;
+        if (candidateOrgId) {
+          const m = await db.query.member.findFirst({
+            where: and(eq(member.userId, userId), eq(member.organizationId, candidateOrgId)),
+          });
+          if (!m) {
+            return c.json({ error: "API key org membership revoked" }, 403);
+          }
+        } else {
+          const fallback = await db.query.member.findFirst({
+            where: eq(member.userId, userId),
+          });
+          if (!fallback) {
+            return c.json({ error: "API key has no associated organization" }, 403);
+          }
+          candidateOrgId = fallback.organizationId;
+        }
+        resolvedUserId = userId;
+        resolvedOrgId = candidateOrgId;
       }
+    } catch {
+      // verifyApiKey threw — fall through to other auth methods
     }
   }
-  if (!authSession) return c.json({ error: "Unauthorized" }, 401);
 
-  // 2. Resolve organization context
-  const organizationId = (authSession.session as { activeOrganizationId?: string | null }).activeOrganizationId;
-  let resolvedOrgId: string;
-  try {
-    const ctx = await resolveContext(c.env, authSession.user.id, organizationId);
-    resolvedOrgId = ctx.organizationId;
-  } catch {
-    return c.json(
-      { error: "Organization context invalid. Membership may have been revoked." },
-      403,
-    );
+  // 1b. Bearer / cookie fallback when x-api-key didn't resolve.
+  if (!resolvedUserId) {
+    type AuthSessionData = {
+      user: { id: string };
+      session: Record<string, unknown>;
+    };
+    let authSession: AuthSessionData | null = await auth.api.getSession({
+      headers: c.req.raw.headers,
+    });
+    if (!authSession) {
+      const authorization = c.req.header("Authorization");
+      if (authorization?.startsWith("Bearer ")) {
+        const tokenValue = authorization.slice(7);
+        const db = createDb(c.env.DB);
+        const sessionRow = await db.query.session.findFirst({
+          where: eq(sessionTable.token, tokenValue),
+        });
+        if (sessionRow && sessionRow.expiresAt > new Date()) {
+          authSession = { user: { id: sessionRow.userId }, session: sessionRow };
+        }
+      }
+    }
+    if (!authSession) return c.json({ error: "Unauthorized" }, 401);
+
+    const organizationId = (authSession.session as { activeOrganizationId?: string | null }).activeOrganizationId;
+    try {
+      const ctx = await resolveContext(c.env, authSession.user.id, organizationId);
+      resolvedUserId = ctx.userId;
+      resolvedOrgId = ctx.organizationId;
+    } catch {
+      return c.json(
+        { error: "Organization context invalid. Membership may have been revoked." },
+        403,
+      );
+    }
   }
 
-  // 3. Verify session exists and belongs to org (defense in depth / cross-org protection)
+  if (!resolvedOrgId || !resolvedUserId) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  // 2. Verify session exists and belongs to org (defense in depth / cross-org protection).
   const db = createDb(c.env.DB);
   const repo = createSessionRepo(db);
   const sessionRow = await repo.getById(sessionId, resolvedOrgId);
   if (!sessionRow) return c.json({ error: "Session not found" }, 404);
 
-  // 4. Route to SessionDO
+  // 3. Route to SessionDO and forward (preserves WS upgrade header).
   const doId = `${resolvedOrgId}:${sessionId}`;
   const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
-
-  // 5. Forward request (preserves WS upgrade header)
   return doStub.fetch(c.req.raw);
 });
 
