@@ -1534,28 +1534,29 @@ describe('Session config + start', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Email-service integration smoke test.
+// SDK consumer integration — full walkthrough.
 //
-// This describe block walks through the exact sequence an external email
-// service (or any server-to-server caller) executes per inbound email. It's
-// written to read top-to-bottom as a runnable spec for the integration —
-// every step matches a real HTTP call your service will make.
+// agent-coordinator is a hosted agent runtime: think Claude Agent SDK or
+// OpenCode SDK in the cloud. This describe block walks through the exact
+// sequence a server-to-server SDK consumer executes per agent invocation.
+// It's written to read top-to-bottom as a runnable spec — every step matches
+// a real HTTP call.
 //
 // What this CAN verify in vitest:
-//   - api-key auth round-trips through every route the email service touches
-//   - session creation seeds the per-DO config (so spawn won't fail on missing repo)
+//   - api-key auth round-trips through every route the consumer touches
+//   - session creation seeds the per-DO config (so spawn won't fail later)
 //   - /start returns immediately with status: spawning (fire-and-forget)
-//   - prompts queue, persist, and emit user_message + prompt_queued events
+//   - prompts queue, persist, and emit user_message events
 //
 // What this can NOT verify here (Modal not configured in tests):
-//   - the actual sandbox spawning, agent reasoning, or final reply text.
+//   - the actual sandbox boot, agent reasoning, tool calls, or final output.
 //     Those events arrive on the same /messages/:id/events stream when run
 //     against a live deployment with MODAL_API_URL + MODAL_API_SECRET set.
 // ─────────────────────────────────────────────────────────────────────────────
-describe('Email service integration — full walkthrough', () => {
-  let serviceCookie: string;
-  let serviceUserId: string;
-  let serviceOrgId: string;
+describe('SDK consumer integration — full walkthrough', () => {
+  let consumerCookie: string;
+  let consumerUserId: string;
+  let consumerOrgId: string;
 
   beforeAll(async () => {
     const statements = SCHEMA_SQL.split(';')
@@ -1566,18 +1567,18 @@ describe('Email service integration — full walkthrough', () => {
     }
 
     // ── ONE-TIME SETUP ─────────────────────────────────────────────────────
-    // Sign up a "service" user. In production, this happens once via the
-    // dashboard; the email service never sees this credential — it only
-    // sees the api-key minted in the next step.
-    const serviceUser = {
-      email: `email-service-${Date.now()}@autoworkz.org`,
-      password: 'service-password-not-used-after-key-mint',
-      name: 'Email Service Bot',
+    // Sign up a "consumer" user. In production, this happens once via the
+    // dashboard; the consumer's runtime never sees this credential — it
+    // only sees the api-key minted in the next step.
+    const consumerUser = {
+      email: `sdk-consumer-${Date.now()}@autoworkz.org`,
+      password: 'consumer-password-not-used-after-key-mint',
+      name: 'SDK Consumer',
     };
     const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(serviceUser),
+      body: JSON.stringify(consumerUser),
     });
     expect(signupRes.status).toBe(200);
 
@@ -1586,40 +1587,40 @@ describe('Email service integration — full walkthrough', () => {
       const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
       setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
     }
-    if (!setCookie) throw new Error('Service user signup did not return a cookie');
-    serviceCookie = setCookie;
+    if (!setCookie) throw new Error('Consumer signup did not return a cookie');
+    consumerCookie = setCookie;
 
     const userRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?')
-      .bind(serviceUser.email).run();
-    serviceUserId = (userRes.results[0] as { id: string }).id;
+      .bind(consumerUser.email).run();
+    consumerUserId = (userRes.results[0] as { id: string }).id;
 
     const orgRes = await env.DB.prepare(
       'SELECT organization_id FROM member WHERE user_id = ? LIMIT 1',
-    ).bind(serviceUserId).run();
-    serviceOrgId = (orgRes.results[0] as { organization_id: string }).organization_id;
+    ).bind(consumerUserId).run();
+    consumerOrgId = (orgRes.results[0] as { organization_id: string }).organization_id;
   });
 
-  it('mints api key, creates session, starts sandbox, posts message, reads event stream', async () => {
-    // ── STEP 1: Mint a long-lived api key for the email service ────────────
+  it('mints api key, creates session, starts sandbox, posts prompt, reads event stream', async () => {
+    // ── STEP 1: Mint a long-lived api key ──────────────────────────────────
     // The metadata.organizationId pins this key to a specific org so the
-    // service can't accidentally read another tenant's data.
+    // consumer can't accidentally read another tenant's data.
     const mintRes = await SELF.fetch('http://localhost/api/auth/api-key/create', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: serviceCookie,
+        Cookie: consumerCookie,
         Origin: 'http://localhost',
       },
       body: JSON.stringify({
-        name: 'email-service-production',
-        metadata: { organizationId: serviceOrgId },
+        name: 'sdk-consumer-production',
+        metadata: { organizationId: consumerOrgId },
       }),
     });
     expect(mintRes.status).toBe(200);
     const { key: apiKey } = (await mintRes.json()) as { key: string };
     expect(apiKey.length).toBeGreaterThan(40);
-    // From here on, the email service uses ONLY the api key — no cookie,
-    // no human-user session.
+    // From here on, the consumer uses ONLY the api key — no cookie, no
+    // human-user session.
 
     // ── STEP 2: Sanity check — api key resolves to the right org ───────────
     const meRes = await SELF.fetch('http://localhost/api/me', {
@@ -1627,21 +1628,22 @@ describe('Email service integration — full walkthrough', () => {
     });
     expect(meRes.status).toBe(200);
     const me = (await meRes.json()) as { userId: string; organizationId: string };
-    expect(me.userId).toBe(serviceUserId);
-    expect(me.organizationId).toBe(serviceOrgId);
+    expect(me.userId).toBe(consumerUserId);
+    expect(me.organizationId).toBe(consumerOrgId);
 
-    // ── STEP 3: An email arrives → create a session for this conversation ──
-    // In production: derive sessionId from (org, sender, threadId) and reuse.
-    // For a brand-new conversation, POST a fresh session with repo + model.
-    const sender = 'kevin@example.com';
-    const incomingEmail = 'Hi! Can you summarize the latest sales data for me?';
-    const personProfile = { tier: 'enterprise', accountManager: 'A. Smith' };
+    // ── STEP 3: Open an agent session ──────────────────────────────────────
+    // A session is one persistent agent conversation — message history,
+    // tool-call history, and reasoning context all accumulate. Reuse the
+    // same sessionId across many prompts to keep the agent stateful.
+    const externalActorId = 'actor-001';
+    const userPrompt = 'Summarize what you know about Q3 sales performance.';
+    const actorContext = { tier: 'enterprise', region: 'NA' };
 
     const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
       body: JSON.stringify({
-        title: `Email thread — ${sender}`,
+        title: `Conversation with ${externalActorId}`,
         repo_owner: 'autoworkz',
         repo_name: 'agent-coordinator',
         base_branch: 'main',
@@ -1653,11 +1655,10 @@ describe('Email service integration — full walkthrough', () => {
     expect(sessionId).toBeDefined();
 
     // ── STEP 4: Trigger sandbox spawn (fire-and-forget) ────────────────────
-    // Returns immediately with status: spawning. The actual Modal VM
-    // initialization happens in the background; readiness is observable via
-    // GET ?action=state on the DO if you need to wait. For the email use
-    // case, posting the message right after is fine — the DO queues prompts
-    // until the sandbox is ready.
+    // Returns immediately with status: spawning. Modal VM initialization
+    // happens in the background; readiness is observable via
+    // GET ?action=state on the DO if you need to wait. Posting prompts
+    // before the sandbox is ready is safe — the DO queues them.
     const startRes = await SELF.fetch(`http://localhost/api/sessions/${sessionId}/start`, {
       method: 'POST',
       headers: { 'x-api-key': apiKey },
@@ -1666,24 +1667,23 @@ describe('Email service integration — full walkthrough', () => {
     const startBody = (await startRes.json()) as { success: boolean; status: string };
     expect(startBody.status).toBe('spawning');
 
-    // ── STEP 5: Hand the agent the email + sender context as a prompt ──────
+    // ── STEP 5: Send a prompt to the agent ─────────────────────────────────
     // Anything the agent needs that isn't reachable via injected tenant
-    // secrets goes here. The OpenCode harness inside the sandbox will
-    // pattern-match on this and call its tools (KB, CRM, web fetch, etc).
+    // secrets goes inline here. The OpenCode harness inside the sandbox
+    // pattern-matches on this and orchestrates tool calls (KB, web fetch,
+    // bash, file system, custom tools the consumer added in their repo).
     const promptRes = await SELF.fetch(
       `http://localhost/api/sessions/${sessionId}/messages`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
         body: JSON.stringify({
-          author_id: sender,
+          author_id: externalActorId,
           content: [
-            `Inbound email from ${sender}:`,
-            incomingEmail,
+            `Actor: ${externalActorId}`,
+            `Context: ${JSON.stringify(actorContext)}`,
             '',
-            `Sender profile (from CRM): ${JSON.stringify(personProfile)}`,
-            '',
-            'Compose a reply.',
+            `Prompt: ${userPrompt}`,
           ].join('\n'),
         }),
       },
@@ -1693,17 +1693,16 @@ describe('Email service integration — full walkthrough', () => {
     expect(messageId).toBeDefined();
 
     // ── STEP 6: Pull the event stream for the message ──────────────────────
-    // In production the email service polls (or subscribes via WS) until
-    // an event with type "execution_complete" arrives. Here we just verify
-    // the queue events landed — no actual sandbox to drive completion.
+    // In production the consumer polls (or subscribes via WS) until an
+    // execution_complete event arrives. Here we just verify the queue
+    // events landed — no real sandbox to drive completion.
     const eventsRes = await SELF.fetch(
       `http://localhost/api/sessions/${sessionId}/messages/${messageId}/events`,
       { headers: { 'x-api-key': apiKey } },
     );
     expect(eventsRes.status).toBe(200);
     const events = (await eventsRes.json()) as Array<{ type: string }>;
-    // The DO records user_message immediately on POST and prompt_queued on
-    // dispatch attempt — both are present even with no sandbox connected.
+    // The DO records user_message immediately on POST.
     expect(events.some((e) => e.type === 'user_message')).toBe(true);
 
     // ── STEP 7: Inspect the message itself (poll target in production) ─────
@@ -1719,12 +1718,12 @@ describe('Email service integration — full walkthrough', () => {
       status: string;
     };
     expect(msg.id).toBe(messageId);
-    expect(msg.author_id).toBe(sender);
+    expect(msg.author_id).toBe(externalActorId);
     // Without a real sandbox the message stays "pending" — in production
     // your poll loop would wait until status is "completed" or "failed".
     expect(['pending', 'processing']).toContain(msg.status);
 
-    // ── PRODUCTION ONLY (skipped here): drain events for final reply text ──
+    // ── PRODUCTION ONLY (skipped here): drain events for final output ──────
     // In a live deployment with Modal configured:
     //   for (;;) {
     //     const m = await getMsg(messageId);
@@ -1732,10 +1731,11 @@ describe('Email service integration — full walkthrough', () => {
     //     await sleep(1000);
     //   }
     //   const final = await getEvents(messageId);
-    //   const replyText = final
+    //   const outputText = final
     //     .filter(e => e.type === 'token')
     //     .map(e => e.data.text)
     //     .join('');
-    //   await emailLayer.send({ to: sender, body: replyText });
+    //   // → consumer does whatever it wants with outputText (reply, log,
+    //   //   forward to another system, etc.)
   });
 });
