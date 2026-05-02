@@ -234,6 +234,7 @@ async function fetchInstallationToken(
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${jwt}`,
         "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "agent-coordinator",
       },
     });
 
@@ -253,6 +254,7 @@ async function fetchInstallationToken(
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${jwt}`,
       "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "agent-coordinator",
     },
     body: JSON.stringify({
       repositories: [context.repo],
