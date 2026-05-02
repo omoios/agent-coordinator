@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { modalEndpointUrl } from "../lib/modal";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -194,7 +195,7 @@ async function triggerRepoImageBuild(
   ).run();
 
   // Call Modal API to build repo image
-  const response = await fetch(`${modalApiUrl}/api_build_repo_image`, {
+  const response = await fetch(modalEndpointUrl(modalApiUrl, "api_build_repo_image"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -392,7 +393,7 @@ async function deleteModalImage(env: Env, providerImageId: string): Promise<void
   const authToken = await generateModalToken(env);
 
   try {
-    const response = await fetch(`${modalApiUrl}/api_delete_image`, {
+    const response = await fetch(modalEndpointUrl(modalApiUrl, "api_delete_image"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

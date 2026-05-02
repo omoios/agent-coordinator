@@ -6,6 +6,7 @@ import {
   type GitHubAppCredentials,
   type TokenResolutionContext,
 } from "../lib/github-token-resolver";
+import { modalEndpointUrl } from "../lib/modal";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -1324,7 +1325,7 @@ export class SessionDO implements DurableObject {
 
     const authToken = await this.generateModalToken(env);
 
-    const response = await fetch(`${modalApiUrl}/api_create_sandbox`, {
+    const response = await fetch(modalEndpointUrl(modalApiUrl, "api_create_sandbox"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1358,7 +1359,7 @@ export class SessionDO implements DurableObject {
       const modalApiUrl = env.MODAL_API_URL;
       if (modalApiUrl && env.MODAL_API_SECRET) {
         const authToken = await this.generateModalToken(env);
-        await fetch(`${modalApiUrl}/api_stop_sandbox`, {
+        await fetch(modalEndpointUrl(modalApiUrl, "api_stop_sandbox"), {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
