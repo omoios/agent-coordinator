@@ -1191,17 +1191,18 @@ export class SessionDO implements DurableObject {
       // Merge: user secrets first, system vars override reserved keys
 
 
+      // Modal's pydantic schema for /api_create_sandbox expects snake_case keys.
       const createConfig = {
-        sessionId: session.session_name || session.id,
-        sandboxId: sbxId,
-        repoOwner: session.repo_owner,
-        repoName: session.repo_name,
+        session_id: session.session_name || session.id,
+        sandbox_id: sbxId,
+        repo_owner: session.repo_owner,
+        repo_name: session.repo_name,
         branch: session.base_branch,
-        controlPlaneUrl: env.CONTROL_PLANE_URL || "",
-        sandboxAuthToken: authTok,
+        control_plane_url: env.CONTROL_PLANE_URL || "",
+        sandbox_auth_token: authTok,
         provider: "anthropic",
         model: session.model,
-        cloneToken, // GitHub App installation token (server-side, cached with TTL)
+        clone_token: cloneToken, // GitHub App installation token (server-side, cached with TTL)
       };
 
       const result = await this.callModalCreateSandbox(createConfig, env);
