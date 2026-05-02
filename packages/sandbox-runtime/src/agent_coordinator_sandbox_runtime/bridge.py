@@ -141,6 +141,11 @@ class AgentBridge:
     GIT_CONFIG_TIMEOUT_SECONDS = 10.0
     MAX_PENDING_PART_EVENTS = 2000
     MAX_EVENT_BUFFER_SIZE = 1000
+    # Coalesce streaming token deltas so we send ~5 events/sec instead of
+    # one per delta. Each emitted token carries the full cumulative_text,
+    # so dropping intermediate emits is lossless — the next emit (or the
+    # final reconcile on session.idle) supersedes them.
+    TOKEN_DELTA_THROTTLE_MS = 200
     CRITICAL_EVENT_TYPES: ClassVar[set[str]] = {
         "execution_complete",
         "error",
@@ -897,6 +902,9 @@ class AgentBridge:
         async_url = f"{self.opencode_base_url}/session/{self.opencode_session_id}/prompt_async"
 
         cumulative_text: dict[str, str] = {}
+        # Last time (ms, monotonic) we yielded a streaming token event.
+        # Used to coalesce delta emits — see TOKEN_DELTA_THROTTLE_MS.
+        last_token_emit_ms = 0.0
         emitted_tool_states: set[str] = set()
         allowed_assistant_msg_ids: set[str] = set()
         pending_parts: dict[str, list[tuple[dict[str, Any], Any]]] = {}
@@ -1146,6 +1154,38 @@ class AgentBridge:
                                                 yield part_event
                                     elif oc_msg_id:
                                         buffer_part(oc_msg_id, part, delta)
+
+                                elif event_type == "message.part.delta":
+                                    # opencode emits per-token deltas during streaming.
+                                    # The `part` payload is sparse here (often no
+                                    # `id`, sometimes no `messageID`), but the
+                                    # `delta` string is reliable. We accumulate per
+                                    # messageID — message.part.updated and
+                                    # session.idle reconcile the final state, so
+                                    # interleaved sibling parts get cleaned up at
+                                    # the end. Emits are throttled to
+                                    # TOKEN_DELTA_THROTTLE_MS to avoid flooding
+                                    # the DO event log.
+                                    part = props.get("part", {})
+                                    delta = props.get("delta")
+                                    oc_msg_id = part.get("messageID", "") or ""
+
+                                    if isinstance(delta, str) and delta:
+                                        key = f"stream:{oc_msg_id or 'anon'}"
+                                        cumulative_text[key] = (
+                                            cumulative_text.get(key, "") + delta
+                                        )
+                                        now_ms = loop.time() * 1000
+                                        if (
+                                            now_ms - last_token_emit_ms
+                                            >= self.TOKEN_DELTA_THROTTLE_MS
+                                        ):
+                                            yield {
+                                                "type": "token",
+                                                "content": cumulative_text[key],
+                                                "messageId": message_id,
+                                            }
+                                            last_token_emit_ms = now_ms
 
                                 elif event_type == "session.idle":
                                     idle_session_id = props.get("sessionID")
