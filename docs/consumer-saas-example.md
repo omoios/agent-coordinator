@@ -1,14 +1,20 @@
-# Email-Agent SaaS — Multi-Tenant Design
+# Consumer SaaS Reference Design — multi-tenant email agent
 
-> **Scope.** This document describes the design of a *separate* multi-tenant SaaS
-> application — an email-agent product — that consumes agent-coordinator as its
-> agent runtime. agent-coordinator is the backend; everything described under
-> "Email-Agent App" is a different codebase that sits on top of it.
+> **Purpose.** agent-coordinator is a hosted agent SDK — Claude Agent SDK /
+> OpenCode SDK in the cloud. This document is a **reference design for a
+> downstream SaaS** that consumes agent-coordinator. It serves two needs:
 >
-> The agent-coordinator side is mostly already built: api-key auth, sessions,
-> messages, events, tenant secrets, sandbox spawn over HTTP. Only two small
-> additions are needed (mailbox + agent_config registries) to support this
-> design cleanly.
+> 1. A worked example for whoever is going to build a consumer app on top
+>    of this SDK (the email-agent product is the running example, but the
+>    pattern is general).
+> 2. An **SDK fitness checklist** — does agent-coordinator's current API
+>    surface support what a real consumer needs? See the status table
+>    below; anything in the "To add" column is a gap to close *before*
+>    the consumer SaaS can be built cleanly.
+>
+> The consumer SaaS itself lives in a different codebase. Nothing in this
+> document should be implemented inside agent-coordinator unless it
+> appears in the "To add" column.
 
 ## Status of the agent-coordinator side
 
