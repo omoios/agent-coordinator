@@ -38,7 +38,6 @@
     "BETTER_AUTH_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk",
     "GITHUB_APP_ID": "3542682",
-    "ENCRYPTION_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "CONTROL_PLANE_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "MODAL_API_URL": "https://kivo360--open-inspect-api-create-sandbox.modal.run"
   }

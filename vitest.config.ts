@@ -18,6 +18,7 @@ export default defineWorkersConfig(async () => {
             d1Migrations: [{ migrations }],
             bindings: {
               ALLOW_LOCAL_ORIGIN: '1',
+              ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
             },
           },
         },
