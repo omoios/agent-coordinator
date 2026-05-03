@@ -12,19 +12,18 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@agent-coordinator/sdk": "file:../sdk",
     "@assistant-ui/react-ink": "^0.0.13",
     "@assistant-ui/react-ink-markdown": "^0.0.12",
     "assistant-cloud": "^0.1.27",
     "ink": "^7.0.1",
     "ink-spinner": "^5.0.0",
     "meow": "^13.2.0",
-    "react": "^19.2.5",
-    "ws": "^8.20.0"
+    "react": "^19.2.5"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/react": "^19.2.14",
-    "@types/ws": "^8.18.1",
     "tsx": "^4.16.2",
     "typescript": "^5.5.3"
   }

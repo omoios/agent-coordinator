@@ -61,17 +61,18 @@ if (command === "ask") {
 } else if (command === "chat") {
   render(<Chat client={client} cfg={cfg} reuseSessionId={cli.flags.session} />);
 } else if (command === "sessions") {
-  client.listSessions().then(
-    (rows) => {
-      if (rows.length === 0) {
+  client.sessions.list().then(
+    (sessions) => {
+      if (sessions.length === 0) {
         console.log("(no sessions)");
         return;
       }
-      for (const r of rows) {
-        console.log(`${r.id}  ${r.status.padEnd(10)}  ${r.title}`);
+      for (const s of sessions) {
+        const status = (s.row.status ?? "").padEnd(10);
+        console.log(`${s.id}  ${status}  ${s.row.title ?? ""}`);
       }
     },
-    (err) => {
+    (err: Error) => {
       console.error(err.message);
       process.exit(1);
     },
