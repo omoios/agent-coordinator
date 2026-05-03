@@ -34,7 +34,7 @@ TTYD_SHA256 = "8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55"
 
 # Cache buster - change this to force Modal image rebuild
 # v69: bridge handles message.part.delta without allowlist gate
-CACHE_BUSTER = "v74-bridge-streaming"
+CACHE_BUSTER = "v75-bridge-skip-reasoning"
 
 # Base image with all development tools
 base_image = (
