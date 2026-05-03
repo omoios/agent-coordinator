@@ -10,14 +10,14 @@ export interface ToolCallPart {
   status?: string;
 }
 
-interface RenderResult {
+export interface RenderResult {
   /** Always-visible one-line summary, prefixed with the tool icon by ToolCard. */
   summary: string;
   /** Block shown only when the user expands. */
   detail?: React.ReactNode;
 }
 
-type ToolRenderer = (tc: ToolCallPart, args: Record<string, unknown>) => RenderResult;
+export type ToolRenderer = (tc: ToolCallPart, args: Record<string, unknown>) => RenderResult;
 
 function safeParse(text: string | undefined): Record<string, unknown> {
   if (!text) return {};
@@ -47,7 +47,7 @@ function truncate(s: string, max: number): string {
   return s.length > max ? s.slice(0, max - 1) + "…" : s;
 }
 
-const renderers: Record<string, ToolRenderer> = {
+export const renderers: Record<string, ToolRenderer> = {
   read: (tc, args) => {
     const file = asString(args.filePath ?? args.path ?? args.file);
     const lines = lineCount(tc.result);
@@ -133,7 +133,7 @@ const renderers: Record<string, ToolRenderer> = {
   },
 };
 
-function fallbackRenderer(tc: ToolCallPart, args: Record<string, unknown>): RenderResult {
+export function fallbackRenderer(tc: ToolCallPart, args: Record<string, unknown>): RenderResult {
   const argSummary = Object.keys(args).length
     ? truncate(JSON.stringify(args), 80)
     : (tc.argsText ? truncate(tc.argsText, 80) : "");
