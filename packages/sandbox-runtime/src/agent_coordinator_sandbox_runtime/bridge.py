@@ -588,9 +588,82 @@ class AgentBridge:
             if ack_id and ack_id in self._pending_acks:
                 del self._pending_acks[ack_id]
                 self.log.debug("bridge.ack_received", ack_id=ack_id)
+        elif cmd_type == "file_put":
+            await self._handle_file_put(cmd)
         else:
             self.log.debug("bridge.unknown_command", cmd_type=cmd_type)
         return None
+
+    async def _handle_file_put(self, cmd: dict[str, Any]) -> None:
+        """Write a file into the sandbox workspace from a control-plane command.
+
+        Wire shape from DO:
+            { type: "file_put", requestId, path, content, encoding? }
+        Reply:
+            { type: "file_put_ack", requestId, success, error?, path?, bytes? }
+
+        Path is constrained to /workspace/ — any attempt to escape the
+        workspace (absolute paths elsewhere, ../ traversal) gets rejected.
+        """
+        import base64
+        from pathlib import Path
+
+        request_id = cmd.get("requestId") or cmd.get("request_id") or ""
+        raw_path = cmd.get("path") or ""
+        content = cmd.get("content")
+        encoding = (cmd.get("encoding") or "utf-8").lower()
+
+        async def reply(success: bool, error: str | None = None, bytes_written: int = 0) -> None:
+            payload: dict[str, Any] = {
+                "type": "file_put_ack",
+                "requestId": request_id,
+                "success": success,
+                "path": raw_path,
+            }
+            if error is not None:
+                payload["error"] = error
+            if bytes_written:
+                payload["bytes"] = bytes_written
+            await self._send_event(payload)
+
+        if not request_id:
+            self.log.warn("bridge.file_put.missing_request_id")
+            return
+        if not isinstance(raw_path, str) or not raw_path:
+            await reply(False, "path is required")
+            return
+        if not isinstance(content, str):
+            await reply(False, "content must be a string")
+            return
+
+        try:
+            target = Path(raw_path).resolve()
+            workspace = Path("/workspace").resolve()
+            try:
+                target.relative_to(workspace)
+            except ValueError:
+                await reply(False, "path must be under /workspace/")
+                return
+
+            if encoding == "base64":
+                data = base64.b64decode(content, validate=True)
+            elif encoding in ("utf-8", "utf8", ""):
+                data = content.encode("utf-8")
+            else:
+                await reply(False, f"unsupported encoding: {encoding}")
+                return
+
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            self.log.info(
+                "bridge.file_put.ok",
+                path=str(target),
+                bytes=len(data),
+            )
+            await reply(True, bytes_written=len(data))
+        except Exception as e:
+            self.log.warn("bridge.file_put.error", path=raw_path, exc=str(e))
+            await reply(False, error=str(e))
 
     async def _handle_prompt(self, cmd: dict[str, Any]) -> None:
         """Handle prompt command - send to OpenCode and stream response."""

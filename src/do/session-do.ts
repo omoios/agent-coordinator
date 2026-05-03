@@ -274,6 +274,12 @@ export class SessionDO implements DurableObject {
 
   private pendingAcks = new Map<string, Record<string, unknown>>();
 
+  // Outstanding file_put requests waiting for bridge ACK. Keyed by requestId.
+  private pendingFileOps = new Map<
+    string,
+    { resolve: (v: FilePutResult) => void; timer: number }
+  >();
+
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     this.lastActivity = Date.now();
     const tags = this.ctx.getTags(ws);
@@ -282,6 +288,24 @@ export class SessionDO implements DurableObject {
       const event = JSON.parse(message as string) as Record<string, unknown>;
 
       this.updateSandboxHeartbeat();
+
+      // Bridge → DO ack for a file_put we sent earlier. Resolve the
+      // pending HTTP request that's waiting on it.
+      if (event.type === "file_put_ack") {
+        const requestId = String(event.requestId ?? "");
+        const pending = this.pendingFileOps.get(requestId);
+        if (pending) {
+          this.pendingFileOps.delete(requestId);
+          clearTimeout(pending.timer);
+          pending.resolve({
+            success: event.success === true,
+            error: typeof event.error === "string" ? event.error : undefined,
+            bytes: typeof event.bytes === "number" ? event.bytes : undefined,
+            path: typeof event.path === "string" ? event.path : undefined,
+          });
+        }
+        return;
+      }
 
       await this.processSandboxEvent(event, ws);
     } else {
@@ -610,6 +634,9 @@ export class SessionDO implements DurableObject {
           }
           if (segments.length === 1 && segments[0] === "stop") {
             return this.stopExecution();
+          }
+          if (segments.length === 1 && segments[0] === "files") {
+            return this.handleFilePut(request);
           }
           if (segments.length === 1 && segments[0] === "init") {
             return this.handleSessionInit(request);
@@ -1487,6 +1514,87 @@ private async handleSessionInit(request: Request): Promise<Response> {
   }
 }
 
+// Drop a file into the running sandbox's /workspace tree.
+// Body: { path: string, content: string, encoding?: "utf-8" | "base64" }
+// Behavior: locates the connected sandbox WS, sends a file_put command
+// with a requestId, and waits for the bridge's file_put_ack.
+private async handleFilePut(request: Request): Promise<Response> {
+  let body: {
+    path?: string;
+    content?: string;
+    encoding?: "utf-8" | "base64";
+  };
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  if (!body.path || typeof body.path !== "string") {
+    return new Response(JSON.stringify({ error: "path is required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (typeof body.content !== "string") {
+    return new Response(JSON.stringify({ error: "content must be a string" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  // 5 MB inline cap. Larger uploads should chunk or use object storage.
+  if (body.content.length > 5 * 1024 * 1024) {
+    return new Response(JSON.stringify({ error: "content too large (>5MB)" }), {
+      status: 413,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const sandboxSockets = this.ctx.getWebSockets("sandbox");
+  if (sandboxSockets.length === 0) {
+    return new Response(
+      JSON.stringify({ error: "sandbox not connected" }),
+      { status: 409, headers: { "Content-Type": "application/json" } },
+    );
+  }
+  const ws = sandboxSockets[0];
+
+  const requestId = crypto.randomUUID();
+  const FILE_PUT_TIMEOUT_MS = 30_000;
+  const result = await new Promise<FilePutResult>((resolve) => {
+    const timer = setTimeout(() => {
+      this.pendingFileOps.delete(requestId);
+      resolve({ success: false, error: "bridge ack timed out" });
+    }, FILE_PUT_TIMEOUT_MS) as unknown as number;
+    this.pendingFileOps.set(requestId, { resolve, timer });
+
+    try {
+      ws.send(JSON.stringify({
+        type: "file_put",
+        requestId,
+        path: body.path,
+        content: body.content,
+        encoding: body.encoding ?? "utf-8",
+      }));
+    } catch (e) {
+      clearTimeout(timer);
+      this.pendingFileOps.delete(requestId);
+      resolve({
+        success: false,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  });
+
+  return new Response(JSON.stringify(result), {
+    status: result.success ? 200 : 502,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 // HTTP-triggered sandbox spawn. Mirrors the WS `start` event but is
 // callable from server-to-server clients (e.g. an email-service) that
 // don't want to open a WebSocket just to send one frame.
@@ -1518,6 +1626,13 @@ private async handleStart(): Promise<Response> {
 }
 }
 // ── Additional Types ─────────────────────────────────────────────────────────
+interface FilePutResult {
+  success: boolean;
+  error?: string;
+  bytes?: number;
+  path?: string;
+}
+
 interface SessionInfo {
   id: string;
   session_name: string | null;

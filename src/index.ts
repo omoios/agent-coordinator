@@ -293,6 +293,19 @@ app.post("/api/sessions/:id/messages", async (c) => {
   return resolved.doStub.fetch(forwardReq);
 });
 
+// Drop a file into the running sandbox's /workspace tree.
+// Body: { path, content, encoding? }. Path must resolve under /workspace/.
+// Returns 200 with { success: true, bytes, path } on success, 502 on bridge
+// failure, 409 if no sandbox is currently connected.
+app.post("/api/sessions/:id/files", async (c) => {
+  const sessionId = c.req.param("id");
+  const resolved = await resolveSessionAndDo(c, sessionId);
+  if (resolved.response) return resolved.response;
+  const url = new URL("http://do/files");
+  const forwardReq = new Request(url, c.req.raw);
+  return resolved.doStub.fetch(forwardReq);
+});
+
 app.get("/api/sessions/:id/ws", async (c) => {
   const sessionId = c.req.param("id");
 

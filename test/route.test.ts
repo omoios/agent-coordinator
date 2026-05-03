@@ -1531,6 +1531,59 @@ describe('Session config + start', () => {
     });
     expect(res.status).toBe(401);
   });
+
+  it('POST /api/sessions/:id/files returns 409 when no sandbox is connected', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        title: 'File-put gate',
+        repo_owner: 'autoworkz',
+        repo_name: 'agent-coordinator',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { id } = (await createRes.json()) as { id: string };
+
+    const res = await SELF.fetch(`http://localhost/api/sessions/${id}/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ path: '/workspace/foo.txt', content: 'hi' }),
+    });
+    // No sandbox WS is connected to the DO during a vitest run, so the
+    // DO must respond 409 — the path that exercises the "sandbox not
+    // connected" guard before any bridge interaction.
+    expect(res.status).toBe(409);
+  });
+
+  it('POST /api/sessions/:id/files validates the body', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        title: 'File-put validation',
+        repo_owner: 'autoworkz',
+        repo_name: 'agent-coordinator',
+      }),
+    });
+    const { id } = (await createRes.json()) as { id: string };
+
+    // Missing path
+    const noPath = await SELF.fetch(`http://localhost/api/sessions/${id}/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ content: 'hi' }),
+    });
+    expect(noPath.status).toBe(400);
+
+    // Missing content
+    const noContent = await SELF.fetch(`http://localhost/api/sessions/${id}/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ path: '/workspace/foo.txt' }),
+    });
+    expect(noContent.status).toBe(400);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
