@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useApp } from "ink";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Box, Text, useApp, useInput } from "ink";
 import {
   AssistantRuntimeProvider,
   useLocalRuntime,
@@ -11,6 +11,8 @@ import {
 import { MarkdownText } from "@assistant-ui/react-ink-markdown";
 import { createAdapter } from "./adapter.js";
 import type { Client, Config } from "./api.js";
+
+const ReasoningExpandedContext = createContext(false);
 
 interface Props {
   client: Client;
@@ -65,6 +67,14 @@ function ChatBody({
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const submittedRef = useRef(false);
   const sawRunningRef = useRef(false);
+  const [reasoningExpanded, setReasoningExpanded] = useState(false);
+
+  // Ctrl+R toggles the reasoning fold on every completed assistant message.
+  useInput((input, key) => {
+    if (key.ctrl && (input === "r" || input === "R")) {
+      setReasoningExpanded((v) => !v);
+    }
+  });
 
   // Auto-submit the one-shot prompt once the runtime is ready.
   useEffect(() => {
@@ -89,50 +99,55 @@ function ChatBody({
   const modelLabel = cfg.model.split("/").pop() ?? cfg.model;
 
   return (
-    <Box flexDirection="column" padding={1}>
-      <Text bold color="cyan">
-        agentctl{oneShotPrompt ? "" : " · chat"}
-      </Text>
-      <Text dimColor>
-        {modelLabel} · {cfg.repo}
-        {activeSessionId ? `  · session ${activeSessionId.slice(0, 8)}…` : ""}
-      </Text>
+    <ReasoningExpandedContext.Provider value={reasoningExpanded}>
+      <Box flexDirection="column" padding={1}>
+        <Text bold color="cyan">
+          agentctl{oneShotPrompt ? "" : " · chat"}
+        </Text>
+        <Text dimColor>
+          {modelLabel} · {cfg.repo}
+          {activeSessionId ? `  · session ${activeSessionId.slice(0, 8)}…` : ""}
+          {!oneShotPrompt ? `  · Ctrl+R to ${reasoningExpanded ? "fold" : "show"} reasoning` : ""}
+        </Text>
 
-      <Box marginTop={1} flexDirection="column">
-        <ThreadPrimitive.Root>
-          <ThreadPrimitive.Empty>
+        <Box marginTop={1} flexDirection="column">
+          <ThreadPrimitive.Root>
+            <ThreadPrimitive.Empty>
+              {!oneShotPrompt && (
+                <Text dimColor>Type a message and press Enter. Ctrl-C to quit.</Text>
+              )}
+            </ThreadPrimitive.Empty>
+
+            <ThreadPrimitive.Messages>{() => <MessageRow />}</ThreadPrimitive.Messages>
+
+            <RunningIndicator />
+
             {!oneShotPrompt && (
-              <Text dimColor>Type a message and press Enter. Ctrl-C to quit.</Text>
+              <Box
+                marginTop={1}
+                borderStyle="round"
+                borderColor="gray"
+                paddingX={1}
+              >
+                <Text color="gray">{"› "}</Text>
+                <ComposerPrimitive.Input
+                  submitOnEnter
+                  placeholder="Ask…"
+                  autoFocus
+                />
+              </Box>
             )}
-          </ThreadPrimitive.Empty>
-
-          <ThreadPrimitive.Messages>{() => <MessageRow />}</ThreadPrimitive.Messages>
-
-          <RunningIndicator />
-
-          {!oneShotPrompt && (
-            <Box
-              marginTop={1}
-              borderStyle="round"
-              borderColor="gray"
-              paddingX={1}
-            >
-              <Text color="gray">{"› "}</Text>
-              <ComposerPrimitive.Input
-                submitOnEnter
-                placeholder="Ask…"
-                autoFocus
-              />
-            </Box>
-          )}
-        </ThreadPrimitive.Root>
+          </ThreadPrimitive.Root>
+        </Box>
       </Box>
-    </Box>
+    </ReasoningExpandedContext.Provider>
   );
 }
 
 function MessageRow() {
   const message = useAuiState((s) => s.message);
+  const isThreadRunning = useAuiState((s) => s.thread.isRunning);
+  const reasoningExpanded = useContext(ReasoningExpandedContext);
   if (!message) return null;
 
   const parts = message.content as readonly { type?: string; text?: string }[];
@@ -156,20 +171,40 @@ function MessageRow() {
     );
   }
 
-  // Reasoning renders as a single dim line that updates as tokens arrive.
-  // Trimmed to the most recent ~120 chars so it never smears past one row.
-  const reasoningTail = reasoning ? lastLine(reasoning, 120) : "";
+  // Heuristic: a message with no text yet but reasoning is in-flight.
+  // Once text starts appearing the reasoning is "settled" (final cumulative
+  // value) — but we only collapse it by default after the run is fully done.
+  const isStreamingThis = isThreadRunning && !text;
+  const showLiveTail = isStreamingThis && reasoning;
+  const reasoningLineCount = reasoning ? reasoning.split(/\r?\n/).length : 0;
 
   return (
     <Box flexDirection="column" marginBottom={1}>
       <Text bold color="blue">
         agent ▸
       </Text>
-      {reasoningTail ? (
+
+      {showLiveTail ? (
         <Text dimColor wrap="truncate-end">
-          {`thinking · ${reasoningTail}`}
+          {`thinking · ${lastLine(reasoning, 120)}`}
         </Text>
+      ) : reasoning ? (
+        reasoningExpanded ? (
+          <Box flexDirection="column" marginBottom={1}>
+            <Text dimColor>
+              {`▾ reasoning · ${reasoningLineCount} line${reasoningLineCount === 1 ? "" : "s"} · ${reasoning.length} chars`}
+            </Text>
+            <Box marginLeft={2}>
+              <Text dimColor>{reasoning}</Text>
+            </Box>
+          </Box>
+        ) : (
+          <Text dimColor>
+            {`▸ reasoning · ${reasoningLineCount} line${reasoningLineCount === 1 ? "" : "s"} · ${reasoning.length} chars`}
+          </Text>
+        )
       ) : null}
+
       {text ? <MarkdownText text={text} /> : null}
     </Box>
   );

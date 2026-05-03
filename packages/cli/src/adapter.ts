@@ -226,13 +226,10 @@ export function createAdapter(client: Client, opts: AdapterOptions): ChatModelAd
                   typeof evt.error === "string" ? evt.error : "execution failed",
                 );
               }
-              // Once text is fully reconciled by message.part.updated, drop
-              // the reasoning preamble — it's no longer useful and clutters
-              // the final transcript.
-              if (accumulated && reasoning) {
-                reasoning = "";
-                yield yieldState();
-              } else if (!accumulated && !reasoning) {
+              // Preserve reasoning so the user can scroll back / toggle to
+              // see the chain-of-thought after the answer lands. Chat.tsx
+              // collapses it by default and exposes Ctrl+R to expand.
+              if (!accumulated && !reasoning) {
                 yield { content: [{ type: "text", text: "" }] };
               }
               return;
