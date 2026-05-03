@@ -188,14 +188,18 @@ export function createAdapter(client: Client, opts: AdapterOptions): ChatModelAd
             if (evt.messageId && evt.messageId !== queued.id) continue;
 
             if (evt.type === "token") {
-              const piece =
+              // The bridge sends the full cumulative text on each token
+              // event (it accumulates deltas server-side and emits the
+              // running total). Replace, don't append, or we'd see
+              // "TheThe user wantsThe user wants to..." style doubling.
+              const next =
                 typeof evt.content === "string"
                   ? evt.content
                   : typeof evt.text === "string"
                     ? evt.text
                     : "";
-              if (piece) {
-                accumulated += piece;
+              if (next && next !== accumulated) {
+                accumulated = next;
                 yield { content: [{ type: "text", text: accumulated }] };
               }
             } else if (evt.type === "execution_complete") {
