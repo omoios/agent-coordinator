@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Box, Text, useApp, useInput } from "ink";
+import { Box, Text, useApp, useInput, useStdin } from "ink";
 import {
   AssistantRuntimeProvider,
   useLocalRuntime,
@@ -68,13 +68,7 @@ function ChatBody({
   const submittedRef = useRef(false);
   const sawRunningRef = useRef(false);
   const [reasoningExpanded, setReasoningExpanded] = useState(false);
-
-  // Ctrl+R toggles the reasoning fold on every completed assistant message.
-  useInput((input, key) => {
-    if (key.ctrl && (input === "r" || input === "R")) {
-      setReasoningExpanded((v) => !v);
-    }
-  });
+  const { isRawModeSupported } = useStdin();
 
   // Auto-submit the one-shot prompt once the runtime is ready.
   useEffect(() => {
@@ -100,6 +94,9 @@ function ChatBody({
 
   return (
     <ReasoningExpandedContext.Provider value={reasoningExpanded}>
+      {isRawModeSupported ? (
+        <ReasoningHotkey onToggle={() => setReasoningExpanded((v) => !v)} />
+      ) : null}
       <Box flexDirection="column" padding={1}>
         <Text bold color="cyan">
           agentctl{oneShotPrompt ? "" : " · chat"}
@@ -144,21 +141,42 @@ function ChatBody({
   );
 }
 
+interface ToolCallPart {
+  type: "agentctl-tool";
+  toolCallId: string;
+  toolName?: string;
+  argsText?: string;
+  result?: string;
+  status?: string;
+}
+
+function ReasoningHotkey({ onToggle }: { onToggle: () => void }) {
+  useInput((input, key) => {
+    if (key.ctrl && (input === "r" || input === "R")) {
+      onToggle();
+    }
+  });
+  return null;
+}
+
 function MessageRow() {
   const message = useAuiState((s) => s.message);
   const isThreadRunning = useAuiState((s) => s.thread.isRunning);
   const reasoningExpanded = useContext(ReasoningExpandedContext);
   if (!message) return null;
 
-  const parts = message.content as readonly { type?: string; text?: string }[];
+  const parts = message.content as readonly Record<string, unknown>[];
   const text = parts
     .filter((p) => p.type === "text" && typeof p.text === "string")
-    .map((p) => p.text!)
+    .map((p) => p.text as string)
     .join("");
   const reasoning = parts
     .filter((p) => p.type === "reasoning" && typeof p.text === "string")
-    .map((p) => p.text!)
+    .map((p) => p.text as string)
     .join("");
+  const toolCalls = parts.filter(
+    (p): p is ToolCallPart & Record<string, unknown> => p.type === "agentctl-tool",
+  );
 
   if (message.role === "user") {
     return (
@@ -205,9 +223,52 @@ function MessageRow() {
         )
       ) : null}
 
+      {toolCalls.length > 0 ? (
+        <Box flexDirection="column" marginTop={1} marginBottom={1}>
+          {toolCalls.map((tc) => (
+            <ToolCard key={tc.toolCallId} tc={tc} />
+          ))}
+        </Box>
+      ) : null}
+
       {text ? <MarkdownText text={text} /> : null}
     </Box>
   );
+}
+
+function ToolCard({ tc }: { tc: ToolCallPart }) {
+  const done = tc.status === "output-available" || (tc.result && tc.result.length > 0);
+  const statusGlyph = done ? "✓" : "…";
+  const statusColor = done ? "green" : "yellow";
+  const argsPreview = tc.argsText ? truncate(tc.argsText, 100) : "";
+  const outputPreview = tc.result ? truncate(tc.result, 200) : "";
+
+  return (
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor="gray"
+      paddingX={1}
+      marginBottom={1}
+    >
+      <Box>
+        <Text bold color="magenta">{`🔧 ${tc.toolName ?? "tool"}`}</Text>
+        <Text>  </Text>
+        <Text color={statusColor}>{statusGlyph} {tc.status || (done ? "complete" : "running")}</Text>
+      </Box>
+      {argsPreview ? (
+        <Text dimColor wrap="truncate-end">{`args: ${argsPreview}`}</Text>
+      ) : null}
+      {outputPreview ? (
+        <Text dimColor wrap="truncate-end">{`out:  ${outputPreview}`}</Text>
+      ) : null}
+    </Box>
+  );
+}
+
+function truncate(s: string, max: number): string {
+  const oneLine = s.replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? oneLine.slice(0, max - 1) + "…" : oneLine;
 }
 
 function lastLine(text: string, maxChars: number): string {

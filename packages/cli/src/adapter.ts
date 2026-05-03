@@ -61,6 +61,14 @@ type ControlMessage =
   | SandboxEnvelope
   | { type: string; [k: string]: unknown };
 
+interface ToolCallState {
+  callId: string;
+  tool: string;
+  args: unknown;
+  status: string;
+  output: string;
+}
+
 /** Promise-based queue that lets ws.on("message") feed an async generator. */
 class EventQueue {
   private queue: ControlMessage[] = [];
@@ -167,14 +175,31 @@ export function createAdapter(client: Client, opts: AdapterOptions): ChatModelAd
 
       let accumulated = "";
       let reasoning = "";
+      const toolCalls = new Map<string, ToolCallState>();
+      const toolCallOrder: string[] = []; // preserve emit order
       const deadline = Date.now() + turnTimeoutMs;
 
       const yieldState = () => {
-        const parts: Array<{ type: "text" | "reasoning"; text: string }> = [];
+        const parts: Array<Record<string, unknown>> = [];
         if (reasoning) parts.push({ type: "reasoning", text: reasoning });
+        // Use a custom part type ("agentctl-tool") instead of assistant-ui's
+        // built-in "tool-call". assistant-ui auto-renders tool-call parts via
+        // its primitives — bypassing it lets us draw the card ourselves.
+        for (const id of toolCallOrder) {
+          const tc = toolCalls.get(id);
+          if (!tc) continue;
+          parts.push({
+            type: "agentctl-tool",
+            toolCallId: tc.callId,
+            toolName: tc.tool,
+            argsText: typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args ?? {}),
+            result: tc.output || "",
+            status: tc.status,
+          });
+        }
         if (accumulated) parts.push({ type: "text", text: accumulated });
         if (!parts.length) parts.push({ type: "text", text: "" });
-        return { content: parts };
+        return { content: parts as never };
       };
 
       try {
@@ -220,6 +245,21 @@ export function createAdapter(client: Client, opts: AdapterOptions): ChatModelAd
                 reasoning = next;
                 yield yieldState();
               }
+            } else if (evt.type === "tool_call") {
+              const e = evt as Record<string, unknown>;
+              const callId = typeof e.callId === "string" ? e.callId : "";
+              if (!callId) continue;
+              const prev = toolCalls.get(callId);
+              const next: ToolCallState = {
+                callId,
+                tool: typeof e.tool === "string" ? e.tool : (prev?.tool ?? ""),
+                args: e.args ?? prev?.args ?? {},
+                status: typeof e.status === "string" ? e.status : (prev?.status ?? ""),
+                output: typeof e.output === "string" ? e.output : (prev?.output ?? ""),
+              };
+              if (!prev) toolCallOrder.push(callId);
+              toolCalls.set(callId, next);
+              yield yieldState();
             } else if (evt.type === "execution_complete") {
               if (evt.success === false) {
                 throw new Error(
