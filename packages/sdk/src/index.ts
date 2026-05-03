@@ -1,0 +1,39 @@
+export { AgentCoordinator } from "./client.js";
+export type { ClientOptions } from "./client.js";
+
+export { Session, SessionsResource } from "./sessions.js";
+export { FilesResource } from "./files.js";
+export { SecretsResource } from "./secrets.js";
+export { AuthResource, ApiKeysResource } from "./auth.js";
+export type {
+  CreateApiKeyInput,
+  CreateApiKeyResult,
+} from "./auth.js";
+export type { FilePutOptions, FilePutResult } from "./files.js";
+
+export {
+  AgentCoordinatorError,
+  Unauthorized,
+  NotFound,
+  SandboxNotConnected,
+  RunTimeout,
+  BridgeError,
+} from "./errors.js";
+
+export type {
+  Me,
+  SessionRow,
+  MessageRow,
+  SecretSummary,
+  RepoSpec,
+  CreateSessionInput,
+  PostMessageInput,
+  StreamOptions,
+  StreamEvent,
+  StreamTokenEvent,
+  StreamReasoningEvent,
+  StreamToolCallEvent,
+  StreamStepEvent,
+  StreamErrorEvent,
+  StreamDoneEvent,
+} from "./types.js";
