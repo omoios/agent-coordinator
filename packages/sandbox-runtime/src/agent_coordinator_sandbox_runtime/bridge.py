@@ -905,12 +905,12 @@ class AgentBridge:
         # Last time (ms, monotonic) we yielded a streaming token event.
         # Used to coalesce delta emits — see TOKEN_DELTA_THROTTLE_MS.
         last_token_emit_ms = 0.0
-        # Track which part the most recent `message.part.updated` named for
-        # each opencode message id. Lets us classify a `message.part.delta`
-        # (which carries no part.id / part.type of its own) so we can skip
-        # reasoning chunks and only stream the user-visible text part.
-        current_part_type_by_msg: dict[str, str] = {}
-        current_part_id_by_msg: dict[str, str] = {}
+        # Tracked from each `message.part.updated`. Delta events carry an
+        # empty `part.id` and often an empty `part.messageID`, so we can't
+        # key by message — but there's only one in-flight assistant
+        # response per prompt, so a single mutable pair is enough.
+        current_part_type = ""
+        current_part_id = ""
         emitted_tool_states: set[str] = set()
         allowed_assistant_msg_ids: set[str] = set()
         pending_parts: dict[str, list[tuple[dict[str, Any], Any]]] = {}
@@ -1132,14 +1132,15 @@ class AgentBridge:
                                     oc_msg_id = part.get("messageID", "")
                                     part_session_id = part.get("sessionID", "")
 
-                                    # Remember the active part for this message
-                                    # so we can classify subsequent deltas.
+                                    # Remember the active part globally so we can
+                                    # classify subsequent message.part.delta
+                                    # events (which lack id/type fields).
                                     _pt = part.get("type", "")
                                     _pid = part.get("id", "")
-                                    if oc_msg_id and _pt:
-                                        current_part_type_by_msg[oc_msg_id] = _pt
+                                    if _pt:
+                                        current_part_type = _pt
                                         if _pid:
-                                            current_part_id_by_msg[oc_msg_id] = _pid
+                                            current_part_id = _pid
 
                                     # Discover child sessions from task tool metadata (covers task_id resume)
                                     if (
@@ -1171,47 +1172,44 @@ class AgentBridge:
                                         buffer_part(oc_msg_id, part, delta)
 
                                 elif event_type == "message.part.delta":
-                                    # opencode emits per-token deltas during streaming.
-                                    # The `part` payload here is sparse (no id /
-                                    # type), but the `delta` string is reliable.
-                                    # message.part.updated fires for each part
-                                    # transition BEFORE its deltas — so the
-                                    # current_part_type_by_msg map is already set
-                                    # by the time deltas land. Skip reasoning /
-                                    # step-start / tool parts; only stream the
-                                    # user-visible "text" part.
-                                    part = props.get("part", {})
+                                    # opencode emits per-token deltas during
+                                    # streaming. message.part.updated fires for
+                                    # each part transition before its deltas, so
+                                    # current_part_type is already correct by the
+                                    # time deltas land. Split the streaming wire
+                                    # into two event types so the consumer can
+                                    # decide what to render:
+                                    #   - "token"     → user-visible text
+                                    #   - "reasoning" → chain-of-thought
+                                    # Other part types (step-start, tool, …) are
+                                    # ignored; their state flows through
+                                    # message.part.updated instead.
                                     delta = props.get("delta")
-                                    oc_msg_id = part.get("messageID", "") or ""
 
-                                    if not (isinstance(delta, str) and delta):
-                                        pass  # nothing to stream
-                                    elif current_part_type_by_msg.get(oc_msg_id) != "text":
-                                        # Either reasoning, step-start, tool, or
-                                        # we haven't seen any updated yet.
-                                        # Drop — message.part.updated /
-                                        # session.idle will reconcile the final
-                                        # text via _fetch_final_message_state.
-                                        pass
-                                    else:
-                                        active_part_id = (
-                                            current_part_id_by_msg.get(oc_msg_id, oc_msg_id)
-                                        )
-                                        key = f"stream:{active_part_id}"
-                                        cumulative_text[key] = (
-                                            cumulative_text.get(key, "") + delta
-                                        )
-                                        now_ms = loop.time() * 1000
-                                        if (
-                                            now_ms - last_token_emit_ms
-                                            >= self.TOKEN_DELTA_THROTTLE_MS
-                                        ):
-                                            yield {
-                                                "type": "token",
-                                                "content": cumulative_text[key],
-                                                "messageId": message_id,
-                                            }
-                                            last_token_emit_ms = now_ms
+                                    if isinstance(delta, str) and delta:
+                                        if current_part_type == "text":
+                                            wire_type: str | None = "token"
+                                        elif current_part_type == "reasoning":
+                                            wire_type = "reasoning"
+                                        else:
+                                            wire_type = None
+
+                                        if wire_type is not None:
+                                            key = f"{wire_type}:{current_part_id or 'anon'}"
+                                            cumulative_text[key] = (
+                                                cumulative_text.get(key, "") + delta
+                                            )
+                                            now_ms = loop.time() * 1000
+                                            if (
+                                                now_ms - last_token_emit_ms
+                                                >= self.TOKEN_DELTA_THROTTLE_MS
+                                            ):
+                                                yield {
+                                                    "type": wire_type,
+                                                    "content": cumulative_text[key],
+                                                    "messageId": message_id,
+                                                }
+                                                last_token_emit_ms = now_ms
 
                                 elif event_type == "session.idle":
                                     idle_session_id = props.get("sessionID")

@@ -134,12 +134,15 @@ function ChatBody({
 function MessageRow() {
   const message = useAuiState((s) => s.message);
   if (!message) return null;
-  const text = (message.content as readonly unknown[])
-    .filter((p): p is { type: "text"; text: string } => {
-      const obj = p as { type?: unknown; text?: unknown };
-      return obj.type === "text" && typeof obj.text === "string";
-    })
-    .map((p) => p.text)
+
+  const parts = message.content as readonly { type?: string; text?: string }[];
+  const text = parts
+    .filter((p) => p.type === "text" && typeof p.text === "string")
+    .map((p) => p.text!)
+    .join("");
+  const reasoning = parts
+    .filter((p) => p.type === "reasoning" && typeof p.text === "string")
+    .map((p) => p.text!)
     .join("");
 
   if (message.role === "user") {
@@ -152,14 +155,30 @@ function MessageRow() {
       </Box>
     );
   }
+
+  // Reasoning renders as a single dim line that updates as tokens arrive.
+  // Trimmed to the most recent ~120 chars so it never smears past one row.
+  const reasoningTail = reasoning ? lastLine(reasoning, 120) : "";
+
   return (
     <Box flexDirection="column" marginBottom={1}>
       <Text bold color="blue">
         agent ▸
       </Text>
-      <MarkdownText text={text} />
+      {reasoningTail ? (
+        <Text dimColor wrap="truncate-end">
+          {`thinking · ${reasoningTail}`}
+        </Text>
+      ) : null}
+      {text ? <MarkdownText text={text} /> : null}
     </Box>
   );
+}
+
+function lastLine(text: string, maxChars: number): string {
+  // Take whatever's after the last newline, then cap to maxChars.
+  const tail = text.split(/\r?\n/).filter(Boolean).pop() ?? "";
+  return tail.length > maxChars ? tail.slice(-maxChars) : tail;
 }
 
 function RunningIndicator() {

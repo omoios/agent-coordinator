@@ -166,7 +166,16 @@ export function createAdapter(client: Client, opts: AdapterOptions): ChatModelAd
       abortSignal.addEventListener("abort", onAbort, { once: true });
 
       let accumulated = "";
+      let reasoning = "";
       const deadline = Date.now() + turnTimeoutMs;
+
+      const yieldState = () => {
+        const parts: Array<{ type: "text" | "reasoning"; text: string }> = [];
+        if (reasoning) parts.push({ type: "reasoning", text: reasoning });
+        if (accumulated) parts.push({ type: "text", text: accumulated });
+        if (!parts.length) parts.push({ type: "text", text: "" });
+        return { content: parts };
+      };
 
       try {
         while (Date.now() < deadline) {
@@ -188,10 +197,8 @@ export function createAdapter(client: Client, opts: AdapterOptions): ChatModelAd
             if (evt.messageId && evt.messageId !== queued.id) continue;
 
             if (evt.type === "token") {
-              // The bridge sends the full cumulative text on each token
-              // event (it accumulates deltas server-side and emits the
-              // running total). Replace, don't append, or we'd see
-              // "TheThe user wantsThe user wants to..." style doubling.
+              // Bridge sends FULL cumulative text on each event. Replace,
+              // don't append, or we'd double-concat ("TheThe user…").
               const next =
                 typeof evt.content === "string"
                   ? evt.content
@@ -200,7 +207,18 @@ export function createAdapter(client: Client, opts: AdapterOptions): ChatModelAd
                     : "";
               if (next && next !== accumulated) {
                 accumulated = next;
-                yield { content: [{ type: "text", text: accumulated }] };
+                yield yieldState();
+              }
+            } else if (evt.type === "reasoning") {
+              const next =
+                typeof evt.content === "string"
+                  ? evt.content
+                  : typeof evt.text === "string"
+                    ? evt.text
+                    : "";
+              if (next && next !== reasoning) {
+                reasoning = next;
+                yield yieldState();
               }
             } else if (evt.type === "execution_complete") {
               if (evt.success === false) {
@@ -208,7 +226,13 @@ export function createAdapter(client: Client, opts: AdapterOptions): ChatModelAd
                   typeof evt.error === "string" ? evt.error : "execution failed",
                 );
               }
-              if (accumulated === "") {
+              // Once text is fully reconciled by message.part.updated, drop
+              // the reasoning preamble — it's no longer useful and clutters
+              // the final transcript.
+              if (accumulated && reasoning) {
+                reasoning = "";
+                yield yieldState();
+              } else if (!accumulated && !reasoning) {
                 yield { content: [{ type: "text", text: "" }] };
               }
               return;
