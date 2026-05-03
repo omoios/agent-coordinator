@@ -11,8 +11,10 @@ import {
 import { MarkdownText } from "@assistant-ui/react-ink-markdown";
 import { createAdapter } from "./adapter.js";
 import type { Client, Config } from "./api.js";
+import { ToolCard, type ToolCallPart } from "./ToolCard.js";
 
 const ReasoningExpandedContext = createContext(false);
+const ToolsExpandedContext = createContext(false);
 
 interface Props {
   client: Client;
@@ -68,6 +70,7 @@ function ChatBody({
   const submittedRef = useRef(false);
   const sawRunningRef = useRef(false);
   const [reasoningExpanded, setReasoningExpanded] = useState(false);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
   const { isRawModeSupported } = useStdin();
 
   // Auto-submit the one-shot prompt once the runtime is ready.
@@ -94,8 +97,12 @@ function ChatBody({
 
   return (
     <ReasoningExpandedContext.Provider value={reasoningExpanded}>
+     <ToolsExpandedContext.Provider value={toolsExpanded}>
       {isRawModeSupported ? (
-        <ReasoningHotkey onToggle={() => setReasoningExpanded((v) => !v)} />
+        <Hotkeys
+          onToggleReasoning={() => setReasoningExpanded((v) => !v)}
+          onToggleTools={() => setToolsExpanded((v) => !v)}
+        />
       ) : null}
       <Box flexDirection="column" padding={1}>
         <Text bold color="cyan">
@@ -104,7 +111,7 @@ function ChatBody({
         <Text dimColor>
           {modelLabel} · {cfg.repo}
           {activeSessionId ? `  · session ${activeSessionId.slice(0, 8)}…` : ""}
-          {!oneShotPrompt ? `  · Ctrl+R to ${reasoningExpanded ? "fold" : "show"} reasoning` : ""}
+          {!oneShotPrompt ? `  · Ctrl+R: ${reasoningExpanded ? "fold" : "show"} reasoning  · Ctrl+T: ${toolsExpanded ? "fold" : "show"} tool details` : ""}
         </Text>
 
         <Box marginTop={1} flexDirection="column">
@@ -137,23 +144,23 @@ function ChatBody({
           </ThreadPrimitive.Root>
         </Box>
       </Box>
+     </ToolsExpandedContext.Provider>
     </ReasoningExpandedContext.Provider>
   );
 }
 
-interface ToolCallPart {
-  type: "agentctl-tool";
-  toolCallId: string;
-  toolName?: string;
-  argsText?: string;
-  result?: string;
-  status?: string;
-}
-
-function ReasoningHotkey({ onToggle }: { onToggle: () => void }) {
+function Hotkeys({
+  onToggleReasoning,
+  onToggleTools,
+}: {
+  onToggleReasoning: () => void;
+  onToggleTools: () => void;
+}) {
   useInput((input, key) => {
     if (key.ctrl && (input === "r" || input === "R")) {
-      onToggle();
+      onToggleReasoning();
+    } else if (key.ctrl && (input === "t" || input === "T")) {
+      onToggleTools();
     }
   });
   return null;
@@ -224,11 +231,7 @@ function MessageRow() {
       ) : null}
 
       {toolCalls.length > 0 ? (
-        <Box flexDirection="column" marginTop={1} marginBottom={1}>
-          {toolCalls.map((tc) => (
-            <ToolCard key={tc.toolCallId} tc={tc} />
-          ))}
-        </Box>
+        <ToolCallList toolCalls={toolCalls} />
       ) : null}
 
       {text ? <MarkdownText text={text} /> : null}
@@ -236,39 +239,15 @@ function MessageRow() {
   );
 }
 
-function ToolCard({ tc }: { tc: ToolCallPart }) {
-  const done = tc.status === "output-available" || (tc.result && tc.result.length > 0);
-  const statusGlyph = done ? "✓" : "…";
-  const statusColor = done ? "green" : "yellow";
-  const argsPreview = tc.argsText ? truncate(tc.argsText, 100) : "";
-  const outputPreview = tc.result ? truncate(tc.result, 200) : "";
-
+function ToolCallList({ toolCalls }: { toolCalls: readonly ToolCallPart[] }) {
+  const expanded = useContext(ToolsExpandedContext);
   return (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor="gray"
-      paddingX={1}
-      marginBottom={1}
-    >
-      <Box>
-        <Text bold color="magenta">{`🔧 ${tc.toolName ?? "tool"}`}</Text>
-        <Text>  </Text>
-        <Text color={statusColor}>{statusGlyph} {tc.status || (done ? "complete" : "running")}</Text>
-      </Box>
-      {argsPreview ? (
-        <Text dimColor wrap="truncate-end">{`args: ${argsPreview}`}</Text>
-      ) : null}
-      {outputPreview ? (
-        <Text dimColor wrap="truncate-end">{`out:  ${outputPreview}`}</Text>
-      ) : null}
+    <Box flexDirection="column" marginTop={1} marginBottom={1}>
+      {toolCalls.map((tc) => (
+        <ToolCard key={tc.toolCallId} tc={tc} expanded={expanded} />
+      ))}
     </Box>
   );
-}
-
-function truncate(s: string, max: number): string {
-  const oneLine = s.replace(/\s+/g, " ").trim();
-  return oneLine.length > max ? oneLine.slice(0, max - 1) + "…" : oneLine;
 }
 
 function lastLine(text: string, maxChars: number): string {
