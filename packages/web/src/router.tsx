@@ -11,6 +11,7 @@ import { SessionsLayout } from "./routes/SessionsLayout.js";
 import { SessionView } from "./routes/SessionView.js";
 import { NewSession } from "./routes/NewSession.js";
 import { EmptyState } from "./routes/EmptyState.js";
+import { Secrets } from "./routes/Secrets.js";
 
 const rootRoute = createRootRoute({
   component: () => <Outlet />,
@@ -53,9 +54,20 @@ const sessionViewRoute = createRoute({
   component: SessionView,
 });
 
+const secretsRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: "/secrets",
+  component: Secrets,
+});
+
 const routeTree = rootRoute.addChildren([
   settingsRoute,
-  appLayoutRoute.addChildren([indexRoute, newSessionRoute, sessionViewRoute]),
+  appLayoutRoute.addChildren([
+    indexRoute,
+    newSessionRoute,
+    sessionViewRoute,
+    secretsRoute,
+  ]),
 ]);
 
 export const router = createRouter({

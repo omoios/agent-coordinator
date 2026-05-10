@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
@@ -9,8 +9,10 @@ import {
 } from "@assistant-ui/react";
 import { createAdapter } from "@agent-coordinator/assistant-adapter";
 import { useClient } from "../hooks/useClient.js";
+import { useSession } from "../hooks/useSession.js";
 import { useAppStore } from "../store.js";
 import { MessageRenderer } from "./MessageRenderer.js";
+import { FileDropZone, type UploadedFile } from "./FileDropZone.js";
 
 export function ChatScreen({ sessionId }: { sessionId: string }) {
   const client = useClient();
@@ -61,29 +63,77 @@ function ChatScreenInner({
     [client, sessionId, repo, branch, model],
   );
   const runtime = useLocalRuntime(adapter);
+  const [uploads, setUploads] = useState<UploadedFile[]>([]);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root className="flex h-full flex-col">
-        <ThreadHeader sessionId={sessionId} repo={repo} model={model} />
-        <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto">
-          <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-6">
-            <ThreadPrimitive.Empty>
-              <p className="mt-12 text-center text-sm text-zinc-500">
-                Send a message to begin.
-              </p>
-            </ThreadPrimitive.Empty>
-            <ThreadPrimitive.Messages
-              components={{
-                UserMessage: UserBubble,
-                AssistantMessage: AssistantBubble,
-              }}
+      <FileDropZone
+        sessionId={sessionId}
+        onUploaded={(f) => setUploads((u) => [...u, f])}
+      >
+        <ThreadPrimitive.Root className="flex h-full flex-col">
+          <ThreadHeader sessionId={sessionId} repo={repo} model={model} />
+          <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto">
+            <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-6">
+              <ThreadPrimitive.Empty>
+                <p className="mt-12 text-center text-sm text-zinc-500">
+                  Send a message to begin. Drop files anywhere to upload to{" "}
+                  <code className="text-zinc-400">/workspace/</code>.
+                </p>
+              </ThreadPrimitive.Empty>
+              <ThreadPrimitive.Messages
+                components={{
+                  UserMessage: UserBubble,
+                  AssistantMessage: AssistantBubble,
+                }}
+              />
+            </div>
+          </ThreadPrimitive.Viewport>
+          {uploads.length > 0 && (
+            <UploadStrip
+              uploads={uploads}
+              onClear={() => setUploads([])}
             />
-          </div>
-        </ThreadPrimitive.Viewport>
-        <Composer />
-      </ThreadPrimitive.Root>
+          )}
+          <Composer />
+        </ThreadPrimitive.Root>
+      </FileDropZone>
     </AssistantRuntimeProvider>
+  );
+}
+
+function UploadStrip({
+  uploads,
+  onClear,
+}: {
+  uploads: UploadedFile[];
+  onClear: () => void;
+}) {
+  return (
+    <div className="border-t border-zinc-900 bg-zinc-950 px-6 py-2">
+      <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-2">
+        {uploads.map((f) => (
+          <span
+            key={f.path}
+            className={`rounded border px-2 py-1 text-[11px] font-mono ${
+              f.success
+                ? "border-emerald-900 bg-emerald-950/40 text-emerald-300"
+                : "border-red-900 bg-red-950/40 text-red-300"
+            }`}
+            title={f.error ?? `${f.bytes ?? 0}B`}
+          >
+            📎 {f.path}
+            {f.success ? "" : ` — ${f.error ?? "failed"}`}
+          </span>
+        ))}
+        <button
+          onClick={onClear}
+          className="ml-auto text-[10px] text-zinc-500 hover:text-zinc-300"
+        >
+          clear
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -96,10 +146,30 @@ function ThreadHeader({
   repo: string;
   model: string;
 }) {
+  const row = useSession(sessionId);
   const shortModel = model.split("/").slice(-1)[0];
+  const status = row?.status ?? "…";
+  const title = row?.title;
+  const statusColor =
+    status === "active"
+      ? "bg-emerald-500"
+      : status === "spawning" || status === "starting"
+        ? "bg-amber-400 animate-pulse"
+        : status === "failed" || status === "error"
+          ? "bg-red-500"
+          : "bg-zinc-600";
   return (
     <header className="flex items-center justify-between border-b border-zinc-900 px-6 py-3 text-xs">
-      <div className="flex items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <span
+          className={`inline-block h-2 w-2 shrink-0 rounded-full ${statusColor}`}
+          title={`status: ${status}`}
+        />
+        {title && (
+          <span className="truncate text-sm font-medium text-zinc-100">
+            {title}
+          </span>
+        )}
         <span className="font-mono text-zinc-500">{sessionId.slice(0, 8)}</span>
         <span className="text-zinc-600">·</span>
         <span className="text-zinc-300">{repo}</span>

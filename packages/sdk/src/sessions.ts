@@ -70,6 +70,17 @@ export class SessionsResource {
   async delete(id: string): Promise<void> {
     await this.client._call(`/api/sessions/${id}`, { method: "DELETE" });
   }
+
+  /** Patch session metadata (title, status). Returns the updated row. */
+  async update(
+    id: string,
+    body: { title?: string; status?: string },
+  ): Promise<SessionRow> {
+    return this.client._call<SessionRow>(`/api/sessions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
 }
 
 export class Session {

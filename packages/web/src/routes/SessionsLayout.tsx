@@ -1,5 +1,6 @@
 import { Outlet } from "@tanstack/react-router";
 import { Sidebar } from "../components/Sidebar.js";
+import { CommandPalette } from "../components/CommandPalette.js";
 
 export function SessionsLayout() {
   return (
@@ -8,6 +9,7 @@ export function SessionsLayout() {
       <main className="flex flex-1 flex-col overflow-hidden border-l border-zinc-900">
         <Outlet />
       </main>
+      <CommandPalette />
     </div>
   );
 }

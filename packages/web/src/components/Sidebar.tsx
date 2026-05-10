@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { Link, useLocation } from "@tanstack/react-router";
+import { useState } from "react";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import type { SessionRow } from "@agent-coordinator/sdk";
 import { useClient } from "../hooks/useClient.js";
+import { useSessions } from "../hooks/useSessions.js";
 
 interface SessionGroup {
   label: string;
@@ -33,39 +34,8 @@ function groupSessions(rows: SessionRow[]): SessionGroup[] {
 }
 
 export function Sidebar() {
-  const client = useClient();
-  const [rows, setRows] = useState<SessionRow[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { rows, loading, error } = useSessions();
   const location = useLocation();
-
-  useEffect(() => {
-    if (!client) return;
-    let cancelled = false;
-    async function load() {
-      try {
-        const sessions = await client!.sessions.list();
-        if (cancelled) return;
-        setRows(sessions.map((s) => s.row as SessionRow));
-        setError(null);
-      } catch (err) {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    void load();
-    const t = setInterval(load, 30_000);
-    const onFocus = () => void load();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      cancelled = true;
-      clearInterval(t);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [client]);
-
   const groups = groupSessions(rows);
   const activeId = location.pathname.match(/^\/sessions\/([^/]+)/)?.[1];
 
@@ -75,12 +45,14 @@ export function Sidebar() {
         <span className="text-sm font-semibold tracking-tight">
           agent-coordinator
         </span>
-        <Link
-          to="/settings"
-          className="text-xs text-zinc-500 hover:text-zinc-300"
-        >
-          ⚙
-        </Link>
+        <div className="flex items-center gap-2 text-xs text-zinc-500">
+          <Link to="/secrets" title="Secrets" className="hover:text-zinc-300">
+            ⊞
+          </Link>
+          <Link to="/settings" title="Settings" className="hover:text-zinc-300">
+            ⚙
+          </Link>
+        </div>
       </div>
 
       <Link
@@ -94,9 +66,7 @@ export function Sidebar() {
         {loading && rows.length === 0 && (
           <p className="px-1 text-xs text-zinc-500">Loading…</p>
         )}
-        {error && (
-          <p className="px-1 text-xs text-red-400">{error}</p>
-        )}
+        {error && <p className="px-1 text-xs text-red-400">{error}</p>}
         {groups.map((g) => (
           <div key={g.label} className="mt-3 first:mt-0">
             <p className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
@@ -104,23 +74,132 @@ export function Sidebar() {
             </p>
             <div className="flex flex-col gap-0.5">
               {g.rows.map((r) => (
-                <Link
+                <SidebarRow
                   key={r.id}
-                  to="/sessions/$id"
-                  params={{ id: r.id }}
-                  className={`truncate rounded px-2 py-1.5 text-sm ${
-                    activeId === r.id
-                      ? "bg-zinc-800 text-zinc-100"
-                      : "text-zinc-300 hover:bg-zinc-900/60"
-                  }`}
-                >
-                  {r.title || "untitled"}
-                </Link>
+                  row={r}
+                  active={activeId === r.id}
+                />
               ))}
             </div>
           </div>
         ))}
       </div>
+
+      <div className="border-t border-zinc-900 pt-2">
+        <p className="px-1 text-[10px] text-zinc-600">
+          ⌘K · open command palette
+        </p>
+      </div>
     </aside>
+  );
+}
+
+function SidebarRow({ row, active }: { row: SessionRow; active: boolean }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState(row.title);
+  const client = useClient();
+  const { refresh } = useSessions();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  async function commitRename() {
+    if (!client) return;
+    const next = draft.trim();
+    setRenaming(false);
+    if (!next || next === row.title) return;
+    try {
+      await client.sessions.update(row.id, { title: next });
+      await refresh();
+    } catch {
+      // Best-effort — the next refresh will reconcile if it failed.
+      await refresh();
+    }
+  }
+
+  async function doDelete() {
+    if (!client) return;
+    if (!confirm(`Delete session "${row.title}"?`)) return;
+    try {
+      await client.sessions.delete(row.id);
+      // If the deleted session is currently open, navigate home.
+      if (location.pathname.includes(row.id)) {
+        navigate({ to: "/" });
+      }
+      await refresh();
+    } catch {
+      await refresh();
+    }
+  }
+
+  if (renaming) {
+    return (
+      <input
+        autoFocus
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commitRename}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commitRename();
+          else if (e.key === "Escape") {
+            setDraft(row.title);
+            setRenaming(false);
+          }
+        }}
+        className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-100 outline-none"
+      />
+    );
+  }
+
+  return (
+    <div
+      className="group relative"
+      onMouseLeave={() => setMenuOpen(false)}
+    >
+      <Link
+        to="/sessions/$id"
+        params={{ id: row.id }}
+        className={`flex items-center gap-1 truncate rounded px-2 py-1.5 text-sm ${
+          active ? "bg-zinc-800 text-zinc-100" : "text-zinc-300 hover:bg-zinc-900/60"
+        }`}
+      >
+        <span className="flex-1 truncate">{row.title || "untitled"}</span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setMenuOpen((v) => !v);
+          }}
+          className="hidden text-zinc-500 hover:text-zinc-200 group-hover:inline"
+          aria-label="Session menu"
+        >
+          ⋯
+        </button>
+      </Link>
+      {menuOpen && (
+        <div className="absolute right-0 top-full z-10 mt-1 w-32 overflow-hidden rounded border border-zinc-700 bg-zinc-900 text-sm shadow-lg">
+          <button
+            className="block w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800"
+            onClick={() => {
+              setDraft(row.title);
+              setMenuOpen(false);
+              setRenaming(true);
+            }}
+          >
+            Rename
+          </button>
+          <button
+            className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-zinc-800"
+            onClick={() => {
+              setMenuOpen(false);
+              void doDelete();
+            }}
+          >
+            Delete
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
