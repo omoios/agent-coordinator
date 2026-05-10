@@ -14,7 +14,9 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@agent-coordinator/assistant-adapter": "file:../assistant-adapter",
     "@agent-coordinator/sdk": "file:../sdk",
+    "@agent-coordinator/tool-renderers": "file:../tool-renderers",
     "@assistant-ui/react-ink": "^0.0.13",
     "@assistant-ui/react-ink-markdown": "^0.0.12",
     "assistant-cloud": "^0.1.27",

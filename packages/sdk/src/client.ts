@@ -1,5 +1,5 @@
 import { fromResponse } from "./errors.js";
-import type { Me } from "./types.js";
+import type { Me, StreamEvent } from "./types.js";
 import { SessionsResource } from "./sessions.js";
 import { SecretsResource } from "./secrets.js";
 import { AuthResource } from "./auth.js";
@@ -15,6 +15,27 @@ export interface ClientOptions {
   fetch?: typeof fetch;
 }
 
+/**
+ * Internal runPrompt contract. Each platform entry (node / browser)
+ * supplies its own implementation. Consumers should not construct this
+ * directly — `new AgentCoordinator(...)` from the package root binds it.
+ *
+ * @internal
+ */
+export type RunPromptFn = (
+  client: AgentCoordinator,
+  sessionId: string,
+  prompt: string,
+  authorId: string,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+) => AsyncGenerator<StreamEvent, void, void>;
+
+/** @internal — options passed to the base class by platform entries. */
+export interface PlatformClientOptions extends ClientOptions {
+  _runPrompt: RunPromptFn;
+}
+
 export class AgentCoordinator {
   readonly url: string;
   readonly apiKey: string;
@@ -24,14 +45,22 @@ export class AgentCoordinator {
 
   /** @internal — exposed for resources to share the configured fetch. */
   readonly _fetch: typeof fetch;
+  /** @internal — platform-specific WS streaming impl, injected by the entry. */
+  readonly _runPrompt: RunPromptFn;
 
-  constructor(opts: ClientOptions) {
+  constructor(opts: PlatformClientOptions) {
     if (!opts.apiKey) {
       throw new Error("AgentCoordinator: apiKey is required");
+    }
+    if (typeof opts._runPrompt !== "function") {
+      throw new Error(
+        "AgentCoordinator: missing _runPrompt — import from '@agent-coordinator/sdk', not internal paths",
+      );
     }
     this.apiKey = opts.apiKey;
     this.url = (opts.url ?? DEFAULT_URL).replace(/\/+$/, "");
     this._fetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
+    this._runPrompt = opts._runPrompt;
 
     this.sessions = new SessionsResource(this);
     this.secrets = new SecretsResource(this);

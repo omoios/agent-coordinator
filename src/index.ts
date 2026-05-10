@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { cors } from "hono/cors";
 import { eq, and, desc } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
 import { resolveContext } from "./lib/resolve-context";
@@ -23,6 +24,8 @@ type Bindings = {
   SESSION_DO: DurableObjectNamespace;
   ENCRYPTION_KEY: string;
   ALLOW_LOCAL_ORIGIN?: string;
+  /** Comma-separated list of origins allowed by the browser-facing CORS layer. */
+  ALLOWED_ORIGINS?: string;
 };
 
 type Variables = {
@@ -31,6 +34,24 @@ type Variables = {
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+// Browser CORS — opt-in by listing origins in ALLOWED_ORIGINS. Server-to-
+// server callers (no Origin header) are unaffected. The default falls back
+// to the Vite dev server so local development works out of the box.
+app.use("*", async (c, next) => {
+  const allowed = (c.env.ALLOWED_ORIGINS ?? "http://localhost:5173")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return cors({
+    origin: (origin) => (allowed.includes(origin) ? origin : null),
+    allowHeaders: ["Content-Type", "x-api-key", "Authorization"],
+    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    exposeHeaders: ["Set-Cookie"],
+    credentials: true,
+    maxAge: 600,
+  })(c, next);
+});
 
 app.get("/", (c) => {
   return c.text("agent-coordinator");
@@ -199,6 +220,61 @@ app.get("/api/me", async (c) => {
   });
 });
 
+// Mint an api-key for the authenticated principal. Convenience endpoint
+// so callers that hold a Bearer/cookie/x-api-key (anything requireAuth
+// accepts) can hand themselves a long-lived api-key without doing the
+// `/api/auth/api-key/create` cookie dance. Calls Better Auth's internal
+// createApiKey server-side, scoped to the resolved user + org.
+app.post("/api/me/api-key", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+
+  const userId = c.get("userId");
+  const organizationId = c.get("organizationId");
+
+  type CreateApiKeyBody = {
+    body: {
+      name?: string;
+      userId: string;
+      metadata?: Record<string, unknown>;
+      expiresIn?: number | null;
+    };
+  };
+  type CreateApiKeyResult = { id: string; key: string; name?: string | null };
+
+  const body = await c.req.json<{ name?: string; expiresIn?: number | null }>().catch(() => ({}));
+  const auth = createAuth({
+    DB: c.env.DB,
+    BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+    RESEND_API_KEY: c.env.RESEND_API_KEY,
+    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+  });
+
+  try {
+    const create = (auth.api as unknown as { createApiKey: (p: CreateApiKeyBody) => Promise<CreateApiKeyResult> }).createApiKey;
+    const result = await create({
+      body: {
+        name: body.name ?? "self-minted",
+        userId,
+        metadata: { organizationId },
+        expiresIn: body.expiresIn ?? null,
+      },
+    });
+    return c.json({
+      id: result.id,
+      key: result.key,
+      name: result.name ?? null,
+      organizationId,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return c.json({ error: `Failed to mint api-key: ${message}` }, 500);
+  }
+});
+
 // ── DO Route Helper — resolves session + optionally checks auth ─────────────────
 // If the session exists in D1 (real session), requireAuth and verify org.
 // If the session doesn't exist (sandbox), allow passthrough (DO handles auth).
@@ -344,8 +420,10 @@ app.get("/api/sessions/:id/ws", async (c) => {
   let resolvedUserId: string | undefined;
   let resolvedOrgId: string | undefined;
 
-  // 1a. x-api-key (the streaming-CLI / service-caller path)
-  const apiKeyHeader = c.req.header("x-api-key");
+  // 1a. x-api-key (the streaming-CLI / service-caller path). Browsers
+  //     can't set custom headers on the WS upgrade, so we also accept the
+  //     key as a `?key=` query parameter. Header wins when both are present.
+  const apiKeyHeader = c.req.header("x-api-key") ?? c.req.query("key");
   if (apiKeyHeader) {
     try {
       const verify = (auth.api as unknown as {

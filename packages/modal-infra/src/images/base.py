@@ -19,8 +19,10 @@ import modal
 import sandbox_runtime
 SANDBOX_RUNTIME_DIR = Path(sandbox_runtime.__file__).parent
 
-# OpenCode version to install
-OPENCODE_VERSION = "latest"
+# OpenCode version to install. Pinned because newer releases have shipped
+# SSE protocol changes that the bridge's _stream_opencode_response_sse
+# doesn't yet handle — chasing @latest silently breaks streaming.
+OPENCODE_VERSION = "1.14.35"
 
 # code-server version to install (pinned for reproducible images)
 CODE_SERVER_VERSION = "4.109.5"
@@ -34,7 +36,7 @@ TTYD_SHA256 = "8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55"
 
 # Cache buster - change this to force Modal image rebuild
 # v69: bridge handles message.part.delta without allowlist gate
-CACHE_BUSTER = "v78-bridge-file-put"
+CACHE_BUSTER = "v81-pin-opencode-1.14.35-reasoning-reconcile"
 
 # Base image with all development tools
 base_image = (
@@ -107,7 +109,7 @@ base_image = (
     # CACHE_BUSTER is embedded in a no-op echo so Modal invalidates this layer on bump.
     .run_commands(
         f"echo 'cache: {CACHE_BUSTER}' > /dev/null",
-        "npm install -g opencode-ai@latest",
+        f"npm install -g opencode-ai@{OPENCODE_VERSION}",
         "opencode --version || echo 'OpenCode installed'",
         # Install @opencode-ai/plugin globally for custom tools
         # This ensures tools can import the plugin without needing to run bun add

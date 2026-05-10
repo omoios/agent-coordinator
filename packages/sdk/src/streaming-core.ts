@@ -1,15 +1,8 @@
-// WebSocket streaming layer.
-//
-// The worker exposes /api/sessions/:id/ws (WS upgrade). The DO broadcasts
-// every event the bridge sends, wrapped in a `sandbox_event` envelope.
-// We translate those raw events into a typed AsyncIterable<StreamEvent>:
-//   - bridge sends FULL cumulative text per part on each token/reasoning event,
-//     so the SDK derives `delta` by diffing against the previous accumulated.
-//   - tool_call events fire repeatedly as a call's status progresses; we
-//     forward each transition unchanged so the consumer can render progress.
-//   - on `execution_complete`, we yield one `done` event and close the WS.
+// WebSocket-agnostic streaming protocol. The browser and node entries
+// both bind their respective WS implementation onto the small Socket
+// shape below; everything else (queue, deltas, deadlines, typed events)
+// lives here so the two entries stay one-liners.
 
-import WebSocket from "ws";
 import type { AgentCoordinator } from "./client.js";
 import { BridgeError, RunTimeout } from "./errors.js";
 import type {
@@ -47,16 +40,37 @@ type WireMessage =
   | { type: "sandbox_error"; error: string }
   | { type: string; [k: string]: unknown };
 
-function wsUrl(base: string, sessionId: string): string {
+/** Minimum WS contract the core needs — both browser and node adapters fit. */
+export interface SDKSocket {
+  close(): void;
+}
+
+/** Handler bundle the factory wires onto its WS impl. */
+export interface SDKSocketHandlers {
+  onOpen(): void;
+  onMessage(raw: string): void;
+  onClose(): void;
+  onError(err: unknown): void;
+}
+
+/** Open a websocket adapter for the given URL + api-key. */
+export type WSFactory = (
+  url: string,
+  apiKey: string,
+  handlers: SDKSocketHandlers,
+) => SDKSocket;
+
+export function wsUrl(base: string, sessionId: string): string {
   const u = base.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
   return `${u}/api/sessions/${sessionId}/ws`;
 }
 
 /**
- * Async generator that opens a WS to the given session, posts the prompt,
- * and yields typed StreamEvents until execution_complete or error.
+ * Run a prompt against an open WS adapter. Yields typed StreamEvents
+ * until execution_complete, error, abort, or timeout.
  */
-export async function* runPrompt(
+export async function* runPromptCore(
+  factory: WSFactory,
   client: AgentCoordinator,
   sessionId: string,
   prompt: string,
@@ -64,29 +78,46 @@ export async function* runPrompt(
   signal: AbortSignal | undefined,
   timeoutMs: number,
 ): AsyncGenerator<StreamEvent, void, void> {
-  const ws = new WebSocket(wsUrl(client.url, sessionId), {
-    headers: { "x-api-key": client.apiKey },
-  });
-
   const queue = new EventQueue<WireMessage>();
-  ws.on("message", (raw) => {
-    try {
-      queue.push(JSON.parse(raw.toString()) as WireMessage);
-    } catch {
-      // ignore malformed payloads
-    }
+  let openResolve: (() => void) | null = null;
+  let openReject: ((err: unknown) => void) | null = null;
+  let opened = false;
+
+  const sock = factory(wsUrl(client.url, sessionId), client.apiKey, {
+    onOpen: () => {
+      opened = true;
+      const r = openResolve;
+      openResolve = null;
+      openReject = null;
+      r?.();
+    },
+    onMessage: (raw) => {
+      try {
+        queue.push(JSON.parse(raw) as WireMessage);
+      } catch {
+        // malformed payload — drop
+      }
+    },
+    onClose: () => queue.close(),
+    onError: (err) => {
+      if (!opened && openReject) {
+        const j = openReject;
+        openResolve = null;
+        openReject = null;
+        j(err ?? new Error("websocket error"));
+      }
+      queue.close();
+    },
   });
-  ws.on("close", () => queue.close());
-  ws.on("error", () => queue.close());
 
   await new Promise<void>((resolve, reject) => {
-    ws.once("open", () => resolve());
-    ws.once("error", reject);
+    openResolve = resolve;
+    openReject = reject;
   });
 
   const onAbort = () => {
     try {
-      ws.close();
+      sock.close();
     } catch {
       /* ignore */
     }
@@ -104,7 +135,7 @@ export async function* runPrompt(
     );
   } catch (e) {
     try {
-      ws.close();
+      sock.close();
     } catch {
       /* ignore */
     }
@@ -119,16 +150,19 @@ export async function* runPrompt(
     while (Date.now() < deadline) {
       if (signal?.aborted) return;
       const msg = await queue.next(deadline - Date.now());
-      if (msg === null) break; // queue closed or timeout window elapsed
+      if (msg === null) break;
 
       if (msg.type !== "sandbox_event") continue;
       const evt = (msg as SandboxEnvelope).event;
       if (evt.messageId && evt.messageId !== queued.id) continue;
 
       if (evt.type === "token") {
-        const next = typeof evt.content === "string" ? evt.content
-                  : typeof evt.text === "string" ? evt.text
-                  : "";
+        const next =
+          typeof evt.content === "string"
+            ? evt.content
+            : typeof evt.text === "string"
+              ? evt.text
+              : "";
         if (next && next !== accumulatedText) {
           const delta = next.startsWith(accumulatedText)
             ? next.slice(accumulatedText.length)
@@ -142,9 +176,12 @@ export async function* runPrompt(
           };
         }
       } else if (evt.type === "reasoning") {
-        const next = typeof evt.content === "string" ? evt.content
-                  : typeof evt.text === "string" ? evt.text
-                  : "";
+        const next =
+          typeof evt.content === "string"
+            ? evt.content
+            : typeof evt.text === "string"
+              ? evt.text
+              : "";
         if (next && next !== accumulatedReasoning) {
           const delta = next.startsWith(accumulatedReasoning)
             ? next.slice(accumulatedReasoning.length)
@@ -204,14 +241,14 @@ export async function* runPrompt(
   } finally {
     signal?.removeEventListener("abort", onAbort);
     try {
-      ws.close();
+      sock.close();
     } catch {
       /* ignore */
     }
   }
 }
 
-/** Promise-resolving FIFO queue for bridging ws.on("message") to async iteration. */
+/** Promise-resolving FIFO queue for bridging onMessage to async iteration. */
 class EventQueue<T> {
   private items: T[] = [];
   private waiters: Array<(v: T | null) => void> = [];
@@ -230,7 +267,6 @@ class EventQueue<T> {
     this.waiters = [];
   }
 
-  /** Pop the next item or null on timeout / queue close. */
   next(timeoutMs: number): Promise<T | null> {
     if (this.items.length > 0) return Promise.resolve(this.items.shift()!);
     if (this.closed) return Promise.resolve(null);

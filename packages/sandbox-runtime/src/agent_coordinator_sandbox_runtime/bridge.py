@@ -1504,6 +1504,31 @@ class AgentBridge:
                                 "content": text,
                                 "messageId": message_id,
                             }
+                    elif part_type == "reasoning":
+                        # Mirror the text reconciliation for reasoning parts.
+                        # The streaming throttle (TOKEN_DELTA_THROTTLE_MS)
+                        # shares its emit clock between token and reasoning
+                        # parts, so short reasoning runs can get clipped to
+                        # whatever the first throttle window captured. The
+                        # cumulative text lives in cumulative_text keyed by
+                        # `reasoning:<part_id>` (set in the delta handler);
+                        # opencode's part state is authoritative for the
+                        # final value.
+                        text = part.get("text", "")
+                        key = f"reasoning:{part_id}"
+                        previously_sent = cumulative_text.get(key, "")
+                        if len(text) > len(previously_sent):
+                            self.log.debug(
+                                "bridge.final_reasoning_update",
+                                prev_len=len(previously_sent),
+                                new_len=len(text),
+                            )
+                            cumulative_text[key] = text
+                            yield {
+                                "type": "reasoning",
+                                "content": text,
+                                "messageId": message_id,
+                            }
 
         except Exception as e:
             self.log.error("bridge.final_state_error", exc=e)

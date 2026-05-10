@@ -1,5 +1,4 @@
 import type { AgentCoordinator } from "./client.js";
-import { runPrompt } from "./streaming.js";
 import { FilesResource } from "./files.js";
 import type {
   CreateSessionInput,
@@ -122,7 +121,7 @@ export class Session {
    * reasoning, tool calls, step boundaries, done).
    */
   stream(prompt: string, opts: StreamOptions = {}): AsyncGenerator<StreamEvent, void, void> {
-    return runPrompt(
+    return this.client._runPrompt(
       this.client,
       this.id,
       prompt,

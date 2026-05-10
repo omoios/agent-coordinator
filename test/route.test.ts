@@ -1792,3 +1792,50 @@ describe('SDK consumer integration — full walkthrough', () => {
     //   //   forward to another system, etc.)
   });
 });
+
+describe('CORS · browser preflight', () => {
+  it('OPTIONS preflight from allowed Origin returns CORS headers', async () => {
+    const res = await SELF.fetch('http://localhost/api/me', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://localhost:5173',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'x-api-key',
+      },
+    });
+    // Hono cors() returns 204 on preflight success.
+    expect([200, 204]).toContain(res.status);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+    const allowHeaders = (res.headers.get('Access-Control-Allow-Headers') ?? '').toLowerCase();
+    expect(allowHeaders).toContain('x-api-key');
+  });
+
+  it('OPTIONS preflight from disallowed Origin omits Allow-Origin', async () => {
+    const res = await SELF.fetch('http://localhost/api/me', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://evil.example',
+        'Access-Control-Request-Method': 'GET',
+      },
+    });
+    // Either no Allow-Origin header at all, or one that doesn't echo the evil origin.
+    const allowOrigin = res.headers.get('Access-Control-Allow-Origin');
+    expect(allowOrigin === null || allowOrigin !== 'http://evil.example').toBe(true);
+  });
+
+  it('GET from allowed Origin sets Access-Control-Allow-Origin on the response', async () => {
+    const res = await SELF.fetch('http://localhost/health', {
+      headers: { Origin: 'http://localhost:5173' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+  });
+
+  it('server-to-server (no Origin header) is unaffected', async () => {
+    const res = await SELF.fetch('http://localhost/health');
+    expect(res.status).toBe(200);
+    // No Origin → no CORS response headers, but no rejection either.
+    const body = await res.json();
+    expect(body).toEqual({ status: 'ok' });
+  });
+});
