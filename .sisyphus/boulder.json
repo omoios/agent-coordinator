@@ -7,7 +7,9 @@
     "ses_185182694ffeNB7KLleyNl1TW8",
     "ses_185038b78ffeRBnUQ7DWK67062",
     "ses_185038b39ffeDUiQGd0upd7mI1",
-    "ses_185038bb3ffeWp5LO1AkB5M92h"
+    "ses_185038bb3ffeWp5LO1AkB5M92h",
+    "ses_184f80ad6ffeK3BdvncGfoBtPO",
+    "ses_184f80b41ffefu1knSRjTn0Ljj"
   ],
   "plan_name": "separate-chat-page-bootstrap",
   "agent": "atlas",
@@ -29,6 +31,15 @@
       "agent": "Sisyphus-Junior",
       "category": "unspecified-high",
       "updated_at": "2026-05-30T22:30:47.790Z"
+    },
+    "todo:6": {
+      "task_key": "todo:6",
+      "task_label": "6",
+      "task_title": "Assemble the single-page chat surface",
+      "session_id": "ses_184f80b41ffefu1knSRjTn0Ljj",
+      "agent": "Sisyphus-Junior",
+      "category": "visual-engineering",
+      "updated_at": "2026-05-30T22:41:08.563Z"
     }
   }
 }

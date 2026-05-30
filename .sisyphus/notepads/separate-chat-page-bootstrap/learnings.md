@@ -68,3 +68,29 @@
 ## File naming
 - Repo uses kebab-case for component files: `code-block.tsx`, `markdown-renderer.tsx`
 - Imports from downstream tasks should use `../components/markdown-renderer` (matches filename)
+
+## Task: Mocked non-chat action affordances
+
+### Component patterns
+- `mocked-tool-result.tsx` — 3 variants (diff, table, weather) behind a single `MockedToolResult` façade with `variant` prop
+- Diff variant reuses expand/collapse pattern from ToolCard.tsx
+- Mock data exported as named constants (`MOCK_DIFF`, `MOCK_TABLE`, `MOCK_WEATHER`) for test assertions
+- `file-attachment-strip.tsx` — memory-only, uses `initialAttachments` prop for testability, exposes `MockAttachment` type
+- `inline-actions.tsx` — toast system uses `useState` + `setTimeout` cleanup; `actions` prop allows custom action sets in tests
+
+### Testing patterns
+- Fake timers needed for inline-actions toast auto-dismiss (`vi.useFakeTimers()` + `vi.advanceTimersByTime(2000)`)
+- `fireEvent.click` on toast buttons works without user-event
+- `formatBytes` tested implicitly through rendered text (no separate unit test needed)
+
+### Biome/lint notes
+- `organizeImports` wants alphabetical: `useCallback` before `useState`
+- `noStaticElementInteractions` fires on drop-zone divs — intentional, same as reference FileDropZone.tsx in web package
+
+## Task 6: Chat page assembly
+
+- `MessagePrimitive.Parts` supports two exclusive modes: `components` map OR children render prop `({ part }) => ReactNode`. When using children, `components` must be omitted (enforced by TypeScript discriminated union).
+- `ThreadPrimitive.ScrollToBottom` is a `<button>` element — always provide children content or it renders invisible.
+- Custom adapter part types (e.g. `"agentctl-tool"`) pass through the runtime as-is at runtime despite TypeScript's `EnrichedPartState` union; `as unknown as AnyPart` double-cast is the correct pattern.
+- `ThreadPrimitive.If running={false}` wraps the Send button; `ThreadPrimitive.If running` wraps Cancel — mutual exclusion handled by the primitive.
+- The pages directory in void-pages mode uses React hooks in named functions (not anonymous default exports) to satisfy React's rules of hooks.
