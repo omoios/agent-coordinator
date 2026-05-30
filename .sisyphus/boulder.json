@@ -4,7 +4,10 @@
   "session_ids": [
     "ses_185514e99ffe3bJRqTXC4w0wAw",
     "ses_185182651ffed5EjmzlxquxAZh",
-    "ses_185182694ffeNB7KLleyNl1TW8"
+    "ses_185182694ffeNB7KLleyNl1TW8",
+    "ses_185038b78ffeRBnUQ7DWK67062",
+    "ses_185038b39ffeDUiQGd0upd7mI1",
+    "ses_185038bb3ffeWp5LO1AkB5M92h"
   ],
   "plan_name": "separate-chat-page-bootstrap",
   "agent": "atlas",
@@ -17,6 +20,15 @@
       "agent": "Sisyphus-Junior",
       "category": "quick",
       "updated_at": "2026-05-30T22:12:26.389Z"
+    },
+    "todo:3": {
+      "task_key": "todo:3",
+      "task_label": "3",
+      "task_title": "Build deterministic mock chat runtime",
+      "session_id": "ses_185038bb3ffeWp5LO1AkB5M92h",
+      "agent": "Sisyphus-Junior",
+      "category": "unspecified-high",
+      "updated_at": "2026-05-30T22:30:47.790Z"
     }
   }
 }

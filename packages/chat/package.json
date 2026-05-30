@@ -13,6 +13,8 @@
     "@agent-coordinator/assistant-adapter": "file:../assistant-adapter",
     "@agent-coordinator/sdk": "file:../sdk",
     "@agent-coordinator/tool-renderers": "file:../tool-renderers",
+    "@assistant-ui/react": "^0.12.28",
+    "@deltakit/markdown": "^0.4.0",
     "@void/md": "0.9.0",
     "@void/react": "0.9.0",
     "react": "^19.0.0",
