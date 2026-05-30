@@ -1,0 +1,9 @@
+{
+  "target": "cloudflare",
+  "inference": {
+    "appType": "spa"
+  },
+  "worker": {
+    "compatibility_date": "2025-12-01"
+  }
+}

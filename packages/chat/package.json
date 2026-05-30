@@ -1,0 +1,35 @@
+{
+  "name": "@agent-coordinator/chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agent-coordinator/assistant-adapter": "file:../assistant-adapter",
+    "@agent-coordinator/sdk": "file:../sdk",
+    "@agent-coordinator/tool-renderers": "file:../tool-renderers",
+    "@void/md": "0.9.0",
+    "@void/react": "0.9.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "void": "0.9.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.0",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.0",
+    "happy-dom": "^20.9.0",
+    "tailwindcss": "^4.3.0",
+    "typescript": "^5.5.3",
+    "vite": "^8.0.0",
+    "vitest": "^3.1.3"
+  }
+}

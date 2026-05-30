@@ -5,6 +5,7 @@ export default defineWorkersConfig(async () => {
 
   return {
     test: {
+      exclude: ['packages/chat/**'],
       pool: '@cloudflare/vitest-pool-workers',
       poolOptions: {
         workers: {

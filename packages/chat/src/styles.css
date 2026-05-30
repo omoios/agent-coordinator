@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@theme {
+  --color-accent: oklch(0.78 0.16 250);
+  --color-accent-soft: oklch(0.78 0.12 250 / 0.15);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
