@@ -9,7 +9,9 @@
     "ses_185038b39ffeDUiQGd0upd7mI1",
     "ses_185038bb3ffeWp5LO1AkB5M92h",
     "ses_184f80ad6ffeK3BdvncGfoBtPO",
-    "ses_184f80b41ffefu1knSRjTn0Ljj"
+    "ses_184f80b41ffefu1knSRjTn0Ljj",
+    "ses_184f21560ffe1T5VrFt3W7QMIy",
+    "ses_184f21512ffeC61EheBblA8vkh"
   ],
   "plan_name": "separate-chat-page-bootstrap",
   "agent": "atlas",
@@ -40,6 +42,15 @@
       "agent": "Sisyphus-Junior",
       "category": "visual-engineering",
       "updated_at": "2026-05-30T22:41:08.563Z"
+    },
+    "todo:8": {
+      "task_key": "todo:8",
+      "task_label": "8",
+      "task_title": "Replace mock chat transport with real SDK-backed chat streaming",
+      "session_id": "ses_184f21560ffe1T5VrFt3W7QMIy",
+      "agent": "Sisyphus-Junior",
+      "category": "unspecified-high",
+      "updated_at": "2026-05-30T22:47:02.967Z"
     }
   }
 }

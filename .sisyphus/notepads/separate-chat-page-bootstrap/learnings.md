@@ -94,3 +94,12 @@
 - Custom adapter part types (e.g. `"agentctl-tool"`) pass through the runtime as-is at runtime despite TypeScript's `EnrichedPartState` union; `as unknown as AnyPart` double-cast is the correct pattern.
 - `ThreadPrimitive.If running={false}` wraps the Send button; `ThreadPrimitive.If running` wraps Cancel — mutual exclusion handled by the primitive.
 - The pages directory in void-pages mode uses React hooks in named functions (not anonymous default exports) to satisfy React's rules of hooks.
+
+## Task 9: Package ergonomics and guardrails
+
+- `config.ts` already existed with `getChatConfig()` + `setChatMode()` + `RealModeConfig` — just needed a `getChatMode()` convenience export
+- `VITE_CHAT_MODE` env var is the mechanism; mock is default (no env var), real requires `VITE_CHAT_MODE=real`
+- `getChatMode()` uses `import.meta.env.VITE_CHAT_MODE` which is baked at Vite build time — mode switch requires dev server restart
+- `vitest` caches modules across `await import()` calls; `vi.stubEnv` + fresh `import` works for testing env-var-dependent config
+- `getChatMode()` returns `"mock"` for any `VITE_CHAT_MODE` value other than `"real"` — fail-closed, not fail-open
+- `mode-guard.test.ts` verifies: default mock, explicit real, mock runs without backend, mock adapter doesn't export SDK symbols, config caching
