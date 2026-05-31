@@ -27,6 +27,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { request as httpReq } from "node:http";
 
 // ── Mapping table ────────────────────────────────────────────────────────────
 const ENV_TO_PROVIDER = [
@@ -98,17 +99,24 @@ function main() {
 Usage:
   write-auth                     rebuild auth.json (merge)
   write-auth --dry-run           preview changes (no write)
+  write-auth --smoke <model>     rebuild + send test prompt (e.g. anthropic/claude-sonnet-4-6)
   write-auth --help              show help
 
 Scans env vars and writes matching entries to ~/.local/share/opencode/auth.json.
 Existing entries are preserved; matching entries are overwritten with current
 env values. File is written with 0600 permissions via atomic rename.
 
+With --smoke, after writing auth.json, sends a test prompt to the specified
+model via OpenCode's local HTTP API. Reports pass/fail with timing.
+
 Supported vars:
 ${ENV_TO_PROVIDER.map((e) => `  \$${e.var}  →  ${e.provider}`).join("\n")}
 `);
-    process.exit(0);
+    return;
   }
+
+  const smokeIdx = args.indexOf("--smoke");
+  const smokeModel = smokeIdx !== -1 && args[smokeIdx + 1] ? args[smokeIdx + 1] : null;
 
   const dryRun = args.includes("--dry-run");
   const filePath = authJsonPath();
@@ -150,6 +158,61 @@ ${ENV_TO_PROVIDER.map((e) => `  \$${e.var}  →  ${e.provider}`).join("\n")}
   console.log(`write-auth: ${count} provider(s) written to ${filePath}`);
   if (changedCount > 0) {
     console.log(`write-auth: ${changedCount} entry/entries updated`);
+  }
+
+  // ── Smoke test: send a test prompt via OpenCode local API ─────────
+  if (smokeModel) {
+    const [providerId, ...rest] = smokeModel.split("/");
+    const modelId = rest.join("/");
+    if (!providerId || !modelId) {
+      console.error(`write-auth: invalid model "${smokeModel}" — use "provider/model" format`);
+      process.exit(1);
+    }
+
+    const providerEntry = resolved[providerId];
+    if (!providerEntry) {
+      console.error(`write-auth: provider "${providerId}" has no credentials in auth.json`);
+      console.error(`  Store the API key via env var (e.g. ${providerId.toUpperCase().replace(/-/g, "_")}_API_KEY) and re-run`);
+      process.exit(1);
+    }
+
+    const ocPort = process.env.OPENCODE_PORT || "4096";
+    const body = JSON.stringify({
+      parts: [{ type: "text", text: "Reply with one word: pong" }],
+      model: { providerID: providerId, modelID: modelId },
+    });
+
+    const start = Date.now();
+    httpReq(
+      `http://localhost:${ocPort}/session/global/prompt_async`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      },
+      (res) => {
+        let data = "";
+        res.on("data", (c) => { data += c; });
+        res.on("end", () => {
+          const elapsed = Date.now() - start;
+          try {
+            const j = JSON.parse(data);
+            const ok = j.success !== false;
+            const text = (j.parts || []).map((p) => p.text || "").join("").trim();
+            console.log(`write-auth: smoke test ${ok ? "✓ PASS" : "✗ FAIL"} (${elapsed}ms)`);
+            if (text) console.log(`  Response: ${text.slice(0, 200)}`);
+            process.exit(ok ? 0 : 1);
+          } catch {
+            console.log(`write-auth: smoke test ? UNKNOWN (${elapsed}ms)`);
+            console.log(`  Raw: ${data.slice(0, 200)}`);
+            process.exit(1);
+          }
+        });
+      },
+    ).on("error", (err) => {
+      console.error(`write-auth: smoke test ✗ FAIL — ${err.message}`);
+      process.exit(1);
+    }).end(body);
+    return; // keep process alive for HTTP response
   }
 }
 
