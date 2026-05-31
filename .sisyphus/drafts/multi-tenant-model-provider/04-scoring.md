@@ -211,7 +211,7 @@ systemic biases in the methodology:
 | **11. Tenant Isolation** | **3/10** | DO per-org and Modal per-session isolation is good. But shared `llm-secrets` is catastrophic: one tenant exhausting the shared Anthropic rate limit stops ALL tenants. No per-tenant rate limiting, no env var namespace isolation. |
 | **12. Observability** | **1/10** | No metric for `tenant_secrets_delivered`, `model_provider_used`, `auth_json_write_success`. No log of which provider/model was selected per prompt. No credential injection audit trail. No cost breakdown by provider. |
 
-#---
+---
 
 ## Debunk — Concerns That Are Less Severe Than They Appear
 
