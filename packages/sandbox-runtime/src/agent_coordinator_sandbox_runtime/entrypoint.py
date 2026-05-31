@@ -660,9 +660,11 @@ class SandboxSupervisor:
             # Already qualified — use as-is.
             canonical_model = session_model
         elif session_model:
-            # Bare model name — qualify with provider (or fall back).
-            prefix = session_provider or "anthropic"
-            canonical_model = f"{prefix}/{session_model}"
+            # Bare model name without provider prefix — log and skip.
+            # All modern callers should provide "provider/model-id".
+            # OpenCode will use its built-in default as fallback.
+            self.log.warn("opencode.bare_model", model=session_model)
+            canonical_model = None
         else:
             # No model configured at all.
             canonical_model = None
