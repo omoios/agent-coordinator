@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import time
 from pathlib import Path
 
@@ -715,6 +716,22 @@ class SandboxSupervisor:
                 self.log.info("openai_oauth.plugin_deployed")
         elif oauth_token:
             self.log.info("openai_oauth.skip", reason="model is not OpenAI/Codex")
+
+        # Rewrite auth.json from environment variables so the API keys
+        # that reached this sandbox (via Modal secrets or user_env_vars)
+        # are available to OpenCode's credential store.
+        try:
+            result = subprocess.run(
+                ["write-auth"], capture_output=True, text=True, timeout=10,
+            )
+            if result.returncode == 0:
+                self.log.info("auth.rewritten", output=result.stdout.strip())
+            else:
+                self.log.warn("auth.rewrite_error", stderr=result.stderr.strip())
+        except FileNotFoundError:
+            self.log.info("auth.write_auth_not_found")
+        except Exception as exc:
+            self.log.warn("auth.rewrite_exception", exc=exc)
 
         env = {
             **os.environ,
