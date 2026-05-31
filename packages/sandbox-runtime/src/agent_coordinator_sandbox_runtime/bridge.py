@@ -679,10 +679,16 @@ class AgentBridge:
         start_time = time.time()
         outcome = "success"
 
+        # Extract provider from model for multi-tenant observability
+        provider_id = None
+        if model and "/" in model:
+            provider_id = model.split("/", 1)[0]
+
         self.log.info(
             "prompt.start",
             message_id=message_id,
             model=model,
+            provider=provider_id,
             reasoning_effort=reasoning_effort,
         )
 
@@ -738,6 +744,7 @@ class AgentBridge:
                 "prompt.run",
                 message_id=message_id,
                 model=model,
+                provider=provider_id,
                 reasoning_effort=reasoning_effort,
                 outcome=outcome,
                 duration_ms=duration_ms,

@@ -1300,21 +1300,47 @@ export class SessionDO implements DurableObject {
         PYTHONUNBUFFERED: "1",
       };
 
+      // Log tenant secret injection for observability (key names only, never values)
+      const secretKeys = Object.keys(tenantSecrets);
+      if (secretKeys.length > 0) {
+        this.log.info("secrets.injected", {
+          count: secretKeys.length,
+          keys: secretKeys,
+          sandbox_id: sbxId,
+          organization_id: session.organization_id,
+        });
+        // Check for potential credential conflicts with the shared Modal
+        // llm-secrets secret (ANTHROPIC_API_KEY, OPENAI_API_KEY). When a tenant
+        // stores their own key under the same name, the Modal infrastructure-level
+        // secret injection may override the tenant's user_env_var value silently.
+        const sharedKeys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
+        for (const shared of sharedKeys) {
+          if (tenantSecrets[shared]) {
+            this.log.warn("secrets.conflict_with_shared", {
+              key: shared,
+              sandbox_id: sbxId,
+              message: `Tenant ${shared} may be overridden by shared Modal llm-secrets`,
+            });
+          }
+        }
+      }
+
       // Merge tenant secrets into a user_env_vars payload filtered through
       // reserved-key protection (user secrets cannot shadow system keys).
       const mergedUserEnvVars = this.buildSandboxEnvVars(tenantSecrets, {});
 
-      // Derive provider from the canonical model string when available.
-      // model is expected in "provider/model-id" format (e.g.
-      // "fireworks-ai/accounts/fireworks/routers/kimi-k2p5-turbo").
-      // If model is absent or bare (no slash), provider is passed as-is
-      // and downstream layers will fill reasonable defaults.
+      // Log provider derivation for multi-tenant observability
       const canonicalModel = session.model;
       const derivedProvider =
         canonicalModel && canonicalModel.includes("/")
           ? canonicalModel.split("/")[0]
           : null;
-
+      this.log.info("model.provider_selected", {
+        model: canonicalModel,
+        provider: derivedProvider,
+        sandbox_id: sbxId,
+        organization_id: session.organization_id,
+      });
       // Modal's pydantic schema for /api_create_sandbox expects snake_case keys.
       const createConfig = {
         session_id: session.session_name || session.id,
