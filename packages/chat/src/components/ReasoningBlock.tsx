@@ -15,14 +15,15 @@ export function ReasoningBlock({ text }: { text: string }) {
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="flex items-center gap-2 text-xs text-zinc-400 hover:text-zinc-200"
+        className="flex items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
       >
-        <span className="text-zinc-500">{expanded ? "▾" : "▸"}</span>
-        <span className="font-medium uppercase tracking-wider">Reasoning</span>
-        <span className="text-zinc-500">{stats}</span>
+        <span className="text-primary/80">◇</span>
+        <span className="font-medium">Reasoning</span>
+        <span className="text-muted-foreground/70">{stats}</span>
+        <span className="text-muted-foreground/70">{expanded ? "▾" : "▸"}</span>
       </button>
       {expanded && (
-        <pre className="mt-2 max-h-72 overflow-y-auto whitespace-pre-wrap rounded border border-zinc-800 bg-zinc-900/50 p-3 text-xs text-zinc-300">
+        <pre className="recessed-well mt-2 max-h-72 overflow-y-auto whitespace-pre-wrap p-3 text-xs text-muted-foreground">
           {text}
         </pre>
       )}

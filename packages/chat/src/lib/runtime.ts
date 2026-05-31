@@ -1,10 +1,3 @@
-// Runtime factory — dispatches to mock or real adapter based on config.
-//
-// Usage:
-//   import { createChatRuntime } from "./lib/runtime.js";
-//   const adapter = createChatRuntime(); // reads mode from config
-//   const runtime = useLocalRuntime(adapter);
-
 import type { ChatModelAdapter } from "@assistant-ui/react";
 import { getChatConfig } from "./config.js";
 import { createMockRuntime, type MockAdapterOptions } from "./mock-adapter.js";
@@ -18,10 +11,8 @@ export function createChatRuntime(
   opts: CreateChatRuntimeOptions = {},
 ): ChatModelAdapter {
   const config = getChatConfig();
-
   if (config.mode === "real") {
     return createRealRuntime(config.real);
   }
-
   return createMockRuntime(opts.mock);
 }

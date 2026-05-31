@@ -1,18 +1,20 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
-import { CodeBlock } from "../code-block";
+import { CodeBlock, InlineCode } from "../code-block";
 import { MarkdownRenderer, StreamingMarkdownRenderer } from "../markdown-renderer";
 
-describe("CodeBlock", () => {
+describe("InlineCode", () => {
   it("renders inline code without the copy button", () => {
-    render(<CodeBlock inline>const x = 1</CodeBlock>);
+    render(<InlineCode>const x = 1</InlineCode>);
     expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
     expect(screen.getByText("const x = 1")).toBeInTheDocument();
   });
+});
 
+describe("CodeBlock", () => {
   it("shows language badge and copy button for block code", () => {
-    render(<CodeBlock language="typescript">const x = 1;</CodeBlock>);
+    render(<CodeBlock className="language-typescript">const x = 1;</CodeBlock>);
     expect(screen.getByText("typescript")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /copy/i })).toBeInTheDocument();
   });
@@ -21,7 +23,7 @@ describe("CodeBlock", () => {
     const user = userEvent.setup();
     const copyFn = vi.fn().mockResolvedValue(undefined);
     render(
-      <CodeBlock language="python" copyFn={copyFn}>
+      <CodeBlock className="language-python" copyFn={copyFn}>
         print("hello")
       </CodeBlock>,
     );
@@ -33,7 +35,7 @@ describe("CodeBlock", () => {
     const user = userEvent.setup();
     const copyFn = vi.fn().mockResolvedValue(undefined);
     render(
-      <CodeBlock language="js" copyFn={copyFn}>
+      <CodeBlock className="language-js" copyFn={copyFn}>
         console.log()
       </CodeBlock>,
     );
@@ -55,15 +57,21 @@ describe("MarkdownRenderer", () => {
 
   it("renders bold inline formatting", () => {
     render(<MarkdownRenderer content="This is **bold** text" />);
+    // streamdown renders emphasis as a styled span tagged with
+    // data-streamdown="strong" rather than a semantic <strong> element.
     const bold = screen.getByText("bold");
-    expect(bold.tagName).toBe("STRONG");
+    expect(bold.getAttribute("data-streamdown")).toBe("strong");
   });
 
-  it("renders a fenced code block with language", () => {
+  it("routes fenced code blocks through the Pierre-backed CodeBlock", () => {
     const md = "```ts\nconst x = 1;\n```";
     render(<MarkdownRenderer content={md} />);
+    // The language badge proves our `components.code` override was invoked
+    // (streamdown delegated the fence to CodeBlock rather than its own renderer).
     expect(screen.getByText("ts")).toBeInTheDocument();
-    expect(screen.getByText(/const x = 1/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /copy/i }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -81,15 +89,13 @@ describe("StreamingMarkdownRenderer", () => {
   });
 
   it("renders progressive content updates without throwing", () => {
-    const { rerender } = render(
-      <StreamingMarkdownRenderer content="Hello" />,
-    );
+    const { rerender } = render(<StreamingMarkdownRenderer content="Hello" />);
     expect(() =>
       rerender(<StreamingMarkdownRenderer content="Hello **world**" />),
     ).not.toThrow();
     expect(() =>
       rerender(
-        <StreamingMarkdownRenderer content="Hello **world**\n\nNew paragraph" />,
+        <StreamingMarkdownRenderer content={"Hello **world**\n\nNew paragraph"} />,
       ),
     ).not.toThrow();
   });

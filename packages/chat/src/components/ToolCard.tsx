@@ -1,7 +1,3 @@
-// React wrapper around @agent-coordinator/tool-renderers. The shared package
-// decides the summary line and typed detail; this file picks Tailwind primitives
-// to paint that detail.
-
 import { useState } from "react";
 import {
   fallbackRenderer,
@@ -13,6 +9,8 @@ import type {
   ToolCallPart,
   ToolDetail,
 } from "@agent-coordinator/tool-renderers";
+import { FileReadCard } from "./FileReadCard.js";
+import { FileEditCard } from "./FileEditCard.js";
 
 interface Props {
   toolCallId: string;
@@ -24,8 +22,8 @@ interface Props {
 
 const STATUS_COLOR: Record<string, string> = {
   green: "text-emerald-400",
-  red: "text-red-400",
-  cyan: "text-cyan-400",
+  red: "text-destructive",
+  cyan: "text-primary",
   yellow: "text-amber-400",
 };
 
@@ -39,15 +37,50 @@ export function ToolCard(props: Props) {
     result: props.result,
     status: props.status,
   };
-  const args = safeParse(tc.argsText);
-  const renderer = renderers[tc.toolName ?? ""] ?? fallbackRenderer;
+  const args = safeParse(tc.argsText) as Record<string, unknown>;
+  const toolName = tc.toolName ?? "";
+
+  if (toolName === "read" || toolName === "Read") {
+    const filePath = (args["file_path"] ?? args["file"] ?? args["path"] ?? props.argsText ?? "") as string;
+    const content = props.result ?? "";
+    const startLine = typeof args["offset"] === "number" ? args["offset"] : undefined;
+    return (
+      <FileReadCard
+        filePath={filePath}
+        content={content}
+        startLine={startLine}
+      />
+    );
+  }
+
+  if (toolName === "edit" || toolName === "Edit") {
+    const filePath = (args["file_path"] ?? args["file"] ?? args["path"] ?? "") as string;
+    const oldStr = (args["old_string"] ?? args["oldStr"] ?? args["old"] ?? "") as string;
+    const newStr = (args["new_string"] ?? args["newStr"] ?? args["new"] ?? "") as string;
+    const oldLines = String(oldStr).split(/\r?\n/);
+    const newLines = String(newStr).split(/\r?\n/);
+    const hunks: { type: "added" | "removed" | "context"; content: string }[] = [
+      ...oldLines.map((l) => ({ type: "removed" as const, content: l })),
+      ...newLines.map((l) => ({ type: "added" as const, content: l })),
+    ];
+    return (
+      <FileEditCard
+        filePath={filePath}
+        addedCount={newLines.filter(Boolean).length}
+        removedCount={oldLines.filter(Boolean).length}
+        hunks={hunks}
+      />
+    );
+  }
+
+  const renderer = renderers[toolName] ?? fallbackRenderer;
   const { summary, detail } = renderer(tc, args);
   const { glyph, color } = statusVisual(tc.status, !!tc.result);
-  const colorClass = STATUS_COLOR[color] ?? "text-zinc-400";
+  const colorClass = STATUS_COLOR[color] ?? "text-muted-foreground";
   const canExpand = !!detail;
 
   return (
-    <div className="my-1.5 rounded-lg border border-zinc-800 bg-zinc-900/40">
+    <div className="surface my-1.5 overflow-hidden">
       <button
         type="button"
         onClick={() => canExpand && setExpanded((v) => !v)}
@@ -55,16 +88,16 @@ export function ToolCard(props: Props) {
         className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs disabled:cursor-default"
       >
         <span className={`font-mono ${colorClass}`}>{glyph}</span>
-        <span className="text-zinc-500">🔧</span>
-        <span className="flex-1 truncate font-mono text-zinc-300">
+        <span className="text-muted-foreground">🔧</span>
+        <span className="flex-1 truncate font-mono text-foreground">
           {summary}
         </span>
         {canExpand && (
-          <span className="text-zinc-500">{expanded ? "▾" : "▸"}</span>
+          <span className="text-muted-foreground">{expanded ? "▾" : "▸"}</span>
         )}
       </button>
       {expanded && detail && (
-        <div className="border-t border-zinc-800 px-3 py-2">
+        <div className="border-t border-border/60 px-3 py-2">
           <DetailView detail={detail} />
         </div>
       )}
@@ -75,7 +108,7 @@ export function ToolCard(props: Props) {
 function DetailView({ detail }: { detail: NonNullable<ToolDetail> }) {
   if (detail.kind === "content") {
     return (
-      <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap text-xs text-zinc-400">
+      <pre className="recessed-well max-h-72 overflow-y-auto whitespace-pre-wrap p-2.5 text-xs text-muted-foreground">
         {truncate(detail.text)}
       </pre>
     );
@@ -89,13 +122,13 @@ function DetailView({ detail }: { detail: NonNullable<ToolDetail> }) {
 function DiffView({ oldStr, newStr }: { oldStr: string; newStr: string }) {
   return (
     <pre className="max-h-72 overflow-y-auto text-xs leading-relaxed">
-      {oldStr.split(/\r?\n/).map((l, i) => (
-        <div key={`o${i}`} className="text-red-400">
+      {oldStr.split(/\r?\n/).map((l) => (
+        <div key={`o-${l}`} className="text-destructive">
           {`- ${l}`}
         </div>
       ))}
-      {newStr.split(/\r?\n/).map((l, i) => (
-        <div key={`n${i}`} className="text-emerald-400">
+      {newStr.split(/\r?\n/).map((l) => (
+        <div key={`n-${l}`} className="text-emerald-400">
           {`+ ${l}`}
         </div>
       ))}

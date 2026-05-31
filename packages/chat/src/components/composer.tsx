@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ComposerPrimitive, ThreadPrimitive } from "@assistant-ui/react";
+import { AuiIf, ComposerPrimitive } from "@assistant-ui/react";
 
 export function Composer(): ReactNode {
   return (
@@ -11,7 +11,7 @@ export function Composer(): ReactNode {
             placeholder="Send a message…"
             className="max-h-40 min-h-[2.25rem] flex-1 resize-none bg-transparent text-sm text-neutral-100 outline-none placeholder:text-neutral-500"
           />
-          <ThreadPrimitive.If running>
+          <AuiIf condition={({ thread }) => thread.isRunning}>
             <ComposerPrimitive.Cancel asChild>
               <button
                 type="button"
@@ -20,8 +20,8 @@ export function Composer(): ReactNode {
                 Cancel
               </button>
             </ComposerPrimitive.Cancel>
-          </ThreadPrimitive.If>
-          <ThreadPrimitive.If running={false}>
+          </AuiIf>
+          <AuiIf condition={({ thread }) => !thread.isRunning}>
             <ComposerPrimitive.Send asChild>
               <button
                 type="button"
@@ -30,7 +30,7 @@ export function Composer(): ReactNode {
                 Send
               </button>
             </ComposerPrimitive.Send>
-          </ThreadPrimitive.If>
+          </AuiIf>
         </ComposerPrimitive.Root>
       </div>
     </div>

@@ -29,15 +29,14 @@ export function UserBubble(): ReactNode {
 }
 
 export function AssistantBubble(): ReactNode {
+  // Assistant messages have no bubble — content renders flush across the full
+  // column width so cards/prose sit directly on the page and align consistently.
+  // Only user messages get a bubble.
   return (
-    <div className="mr-auto max-w-[80%]">
-      <div className="rounded-2xl bg-neutral-800/60 px-4 py-3 text-sm text-neutral-100">
-        <MessagePrimitive.Parts>
-          {({ part }) => (
-            <MessageRenderer part={part as unknown as AnyPart} />
-          )}
-        </MessagePrimitive.Parts>
-      </div>
+    <div className="w-full text-sm text-neutral-100">
+      <MessagePrimitive.Parts>
+        {({ part }) => <MessageRenderer part={part as unknown as AnyPart} />}
+      </MessagePrimitive.Parts>
     </div>
   );
 }

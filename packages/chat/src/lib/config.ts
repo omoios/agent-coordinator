@@ -4,7 +4,14 @@
 // Default is mock mode. Real mode requires explicit opt-in via the
 // VITE_CHAT_MODE env var or a runtime call to `setChatMode("real")`.
 
-export type ChatMode = "mock" | "real";
+export type ChatMode = "mock" | "real" | "demo";
+
+export interface DemoModeConfig {
+  /** Delay between parts within a message (ms). Default 100. */
+  partDelayMs?: number;
+  /** Delay between messages — simulates "user thinking" (ms). Default 1500. */
+  messageDelayMs?: number;
+}
 
 export interface RealModeConfig {
   /** API key for @agent-coordinator/sdk. Required in real mode. */
@@ -30,17 +37,30 @@ export interface RealModeConfig {
 export interface ChatConfig {
   mode: ChatMode;
   real: RealModeConfig;
+  demo: DemoModeConfig;
 }
 
 // Read initial mode from Vite env at build time; fallback to "mock".
 const initialMode: ChatMode =
-  (import.meta.env.VITE_CHAT_MODE as ChatMode) === "real" ? "real" : "mock";
+  (import.meta.env.VITE_CHAT_MODE as ChatMode) === "real"
+    ? "real"
+    : import.meta.env.VITE_DEMO_MODE === "true"
+      ? "demo"
+      : "mock";
 
 let currentConfig: ChatConfig = {
   mode: initialMode,
   real: {
     apiKey: import.meta.env.VITE_API_KEY ?? "",
     baseUrl: import.meta.env.VITE_BASE_URL ?? undefined,
+  },
+  demo: {
+    partDelayMs: import.meta.env.VITE_DEMO_PART_DELAY_MS
+      ? Number(import.meta.env.VITE_DEMO_PART_DELAY_MS)
+      : undefined,
+    messageDelayMs: import.meta.env.VITE_DEMO_MESSAGE_DELAY_MS
+      ? Number(import.meta.env.VITE_DEMO_MESSAGE_DELAY_MS)
+      : undefined,
   },
 };
 
@@ -50,15 +70,21 @@ export function getChatConfig(): Readonly<ChatConfig> {
 }
 
 /** Switch mode at runtime. Real mode requires a valid `apiKey` in `real`. */
-export function setChatMode(mode: ChatMode, real?: Partial<RealModeConfig>): void {
+export function setChatMode(mode: ChatMode, real?: Partial<RealModeConfig>, demo?: Partial<DemoModeConfig>): void {
   currentConfig = {
     mode,
     real: { ...currentConfig.real, ...real },
+    demo: { ...currentConfig.demo, ...demo },
   };
 }
 
 /** Return just the current chat mode string ("mock" or "real"). */
 export function getChatMode(): ChatMode {
   if ((import.meta.env.VITE_CHAT_MODE as string) === "real") return "real";
+  if (import.meta.env.VITE_DEMO_MODE === "true") return "demo";
   return currentConfig.mode;
+}
+
+export function getDemoMode(): boolean {
+  return getChatMode() === "demo";
 }
