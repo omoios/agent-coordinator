@@ -25,7 +25,7 @@ working-tree changes. Each gap is marked with its resolution status:
 | 1 | [Surface Mapping](01-surface-mapping.md) | All 10 layers mapped with file paths, line numbers, data shapes |
 | 2 | [Flow Analysis](02-flow-analysis.md) | End-to-end traces of every code path |
 | 3 | [Gap Analysis](03-gap-analysis.md) | All 13 verified gaps with severity, root cause, fix direction |
-| 4 | [Scoring](04-scoring.md) | 7 criteria scored against current code (6.3/10 → target 9.5+) |
+| 4 | [Scoring](04-scoring.md) | 7+5 criteria, original score (7.0/10) vs adversarial score (4.43/10), target 9.5+ |
 | 5 | [Design & Roadmap](05-design-and-roadmap.md) | Design decisions, wave plan, estimated effort |
 | 6 | [Authorization Boundaries](06-authorization.md) | Threat model, current protections, remaining gaps |
 

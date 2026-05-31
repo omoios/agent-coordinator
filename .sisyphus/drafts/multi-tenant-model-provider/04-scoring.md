@@ -142,7 +142,7 @@ so the chain is broken at the last step.
 
 ---
 
-## Overall Score (Current)
+## Overall Score (Original)
 
 | Criterion | Score | Weight | Weighted |
 |-----------|-------|--------|----------|
@@ -153,9 +153,94 @@ so the chain is broken at the last step.
 | 5. Error Handling & Diagnostics | 4.3 | 10% | 0.43 |
 | 6. Security & Authorization | 6.3 | 10% | 0.63 |
 | 7. Testability & Validation | 0.6 | 10% | 0.06 |
-| **Overall** | | **100%** | **7.37/10** |
+| **Overall** | | **100%** | **7.00/10** |
+
+---
+
+## Adversarial Review — Corrected Scoring
+
+An adversarial audit found the original scoring is **optimistic** due to three
+systemic biases in the methodology:
+1. **Single-layer thinking**: Each check passes at its own layer but cross-layer
+   effects create failures that no individual check catches.
+2. **Partial fixes scored as complete**: Removing code defaults scores high,
+   but infrastructure defaults (Modal secrets, bridge logic) remain Anthropic-privileged.
+3. **Weighting inverted**: Easy-to-fix gaps get 20% weight; hardest ones
+   (error handling, security) get 10%.
+
+### Corrected Scores
+
+| Criterion | Original | Adversarial | Delta | Why |
+|-----------|----------|-------------|-------|-----|
+| 1. Model Fidelity | 9.0 | **6.0** | -3.0 | String reaches OpenCode but model-API compatibility is unverified. OpenCode may not handle the `modelID` correctly for non-Anthropic providers. |
+| 2. Provider Neutrality | 7.7 | **4.0** | -3.7 | Code defaults removed, but infra is still Anthropic-privileged: bridge options (thinking/reasoning) only fire for `"anthropic"`/`"openai"`, Modal `llm-secrets` is shared, warm path has no model. |
+| 3. Tenant Secret Delivery | 8.2 | **5.0** | -3.2 | Delivery works for happy path but has no rotation handling, no stale-key cleanup, no size limits, no key-name validation. Snapshot persistence means rotated keys survive forever. |
+| 4. OAuth/Codex Isolation | 9.0 | **7.0** | -2.0 | Gate is correct but env var is still exposed in sandbox, timing between `_setup_openai_oauth()` and `write-auth` is fragile, plugin artifact lingers on filesystem. |
+| 5. Error Handling | 4.3 | **2.0** | -2.3 | Systematic silent failures at every layer: secret decryption fails → empty result (logged nowhere), key collision → silent overwrite, missing API key → opaque OpenCode error. |
+| 6. Security & Authorization | 6.3 | **4.0** | -2.3 | Shared `llm-secrets` is a single-tenant-failure-to-all-tenants vector. No audit log of credential injection. Snapshot persistence indefinite. Blocklist-only env var protection. |
+| 7. Testability | 0.6 | **0.6** | 0.0 | Correct as stated — virtually no validation capability. |
+
+### New Criteria (Missed in Original Scoring)
+
+| Criterion | Score | Justification |
+|-----------|-------|---------------|
+| **8. Cost Efficiency** | **2/10** | No per-provider cost tracking. `addSessionCost()` tracks single `total_cost` aggregate with no breakdown. No billing integration. Platform may subsidize some providers while others are BYOK. |
+| **9. Operational Complexity** | **7/10** | Adding a new API-key provider is straightforward (mapping entry in `write-auth.js`). But: providers with special behavior (Anthropic thinking) require bridge changes; removing providers has no cleanup process. |
+| **10. Recovery Time** | **4/10** | No automatic provider fallback — if a provider returns 401/403, every prompt retries the same failing key. Rate-limited provider requires waiting for window to clear. Circuit breaker only protects spawn failures, not provider API failures. |
+| **11. Tenant Isolation** | **3/10** | DO per-org and Modal per-session isolation is good. But shared `llm-secrets` is catastrophic: one tenant exhausting the shared Anthropic rate limit stops ALL tenants. No per-tenant rate limiting, no env var namespace isolation. |
+| **12. Observability** | **1/10** | No metric for `tenant_secrets_delivered`, `model_provider_used`, `auth_json_write_success`. No log of which provider/model was selected per prompt. No credential injection audit trail. No cost breakdown by provider. |
+
+### Revised Overall Score
+
+| Criterion | Adversarial Score | Weight | Weighted |
+|-----------|-------------------|--------|----------|
+| 1. Model Fidelity | 6.0 | 15% | 0.90 |
+| 2. Provider Neutrality | 4.0 | 15% | 0.60 |
+| 3. Tenant Secret Delivery | 5.0 | 15% | 0.75 |
+| 4. OAuth/Codex Isolation | 7.0 | 10% | 0.70 |
+| 5. Error Handling | 2.0 | 10% | 0.20 |
+| 6. Security & Authorization | 4.0 | 10% | 0.40 |
+| 7. Testability | 0.6 | 5% | 0.03 |
+| 8. Cost Efficiency | 2.0 | 5% | 0.10 |
+| 9. Operational Complexity | 7.0 | 5% | 0.35 |
+| 10. Recovery Time | 4.0 | 5% | 0.20 |
+| 11. Tenant Isolation | 3.0 | 5% | 0.15 |
+| 12. Observability | 1.0 | 5% | 0.05 |
+| **Adversarial Overall** | | **100%** | **4.43/10** |
+
+### Key Insight
+
+The original score (7.00/10) vs adversarial score (4.43/10) diverges by **2.57
+points**. This divergence itself is a metric: it measures how much the scoring
+methodology's assumptions affect the result. A high divergence means the scoring
+is sensitive to methodology — the system is harder to evaluate than it first
+appears.
+
+### What Would Actually Cause Production Incidents
+
+1. **Shared `llm-secrets` gets rate-limited** → all tenants stop working simultaneously
+2. **Tenant's API key silently conflicts with shared key** → tenant's key is ignored,
+   platform is billed for tenant's usage
+3. **Secret decryption silently fails** → sandbox starts with zero credentials →
+   OpenCode errors are opaque → hours of debugging
+4. **write-auth race with OpenCode startup** → auth.json not yet written when
+   OpenCode makes its first API call
+5. **Snapshot restores stale credentials** → rotated keys persist indefinitely
 
 ## Target Score: 9.5+
+
+The adversarial review doesn't change what needs to be built — it changes the
+priority order. The original roadmap's Wave 1 (write-auth) and Wave 2 (smoke
+test) remain correct. But the adversarial review adds:
+
+| New Priority | Fix | Affected Criteria |
+|-------------|-----|-------------------|
+| **P0** | Stop sharing `llm-secrets` across tenants. Remove from `manager.py:301`, rely on `user_env_vars`. | Isolation, Security, Cost |
+| **P1** | Add credential conflict detection at sandbox spawn (log when tenant key shadows shared key). | Error Handling, Observability |
+| **P1** | Add `write-auth --cleanup` to remove stale entries not present in env. | Secret Delivery |
+| **P2** | Add per-provider cost tracking to `addSessionCost()`. | Cost Efficiency |
+| **P2** | Add provider-agnostic bridge options (not just Anthropic/OpenAI). | Provider Neutrality |
+| **P3** | Add automatic provider fallback on 401/403. | Recovery Time |
 
 To reach 9.5+ we need:
 
