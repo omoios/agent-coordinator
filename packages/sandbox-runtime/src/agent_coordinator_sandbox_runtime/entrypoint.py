@@ -654,7 +654,6 @@ class SandboxSupervisor:
         # model is expected in "provider/model-id" format (e.g.
         # "fireworks-ai/accounts/fireworks/routers/kimi-k2p5-turbo").
         # If model is absent, OpenCode will use its own default.
-        session_provider = self.session_config.get("provider")
         session_model = self.session_config.get("model")
 
         if session_model and "/" in session_model:
