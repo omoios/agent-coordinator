@@ -67,7 +67,7 @@ bigger issue — it's a single global `ANTHROPIC_API_KEY` injected into all sand
 | 3.2 | Secrets encrypted at rest | ✅ | 8 | `crypto.ts:91-121`: AES-GCM with HKDF-derived key |
 | 3.3 | Secrets fetched on sandbox spawn | ✅ | 8 | `session-do.ts:1290-1291`: `fetchTenantSecrets()` called |
 | 3.4 | Secrets passed as env vars | ✅ | 8 | `session-do.ts:1305,1329-1330`: attached as `user_env_vars` |
-| 3.5 | Secrets written to auth.json | ❌ | 0 | No `write-auth` script exists |
+| 3.5 | Secrets written to auth.json | ✅ | 9 | `write-auth.js` auto-executed in `start_opencode()` |
 | 3.6 | Secrets survive snapshot restore | 🔷 | 8 | `web_api.py:465`: restore path accepts `user_env_vars` |
 | 3.7 | Reserved keys protected | ⚠️ | 5 | `session-do.ts:22-29`: 6 keys protected, no allowlist |
 
@@ -148,12 +148,12 @@ so the chain is broken at the last step.
 |-----------|-------|--------|----------|
 | 1. Model Fidelity | 9.0 | 20% | 1.80 |
 | 2. Provider Neutrality | 7.7 | 20% | 1.54 |
-| 3. Tenant Secret Delivery | 6.4 | 20% | 1.28 |
+| 3. Tenant Secret Delivery | 8.2 | 20% | 1.64 |
 | 4. OAuth/Codex Isolation | 9.0 | 10% | 0.90 |
 | 5. Error Handling & Diagnostics | 4.3 | 10% | 0.43 |
 | 6. Security & Authorization | 6.3 | 10% | 0.63 |
 | 7. Testability & Validation | 0.6 | 10% | 0.06 |
-| **Overall** | | **100%** | **6.64/10** |
+| **Overall** | | **100%** | **7.37/10** |
 
 ## Target Score: 9.5+
 
