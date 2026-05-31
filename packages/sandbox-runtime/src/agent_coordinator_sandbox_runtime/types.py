@@ -129,6 +129,6 @@ class SessionConfig(BaseModel):
     branch: str | None = None
     base_sha: str | None = None
     opencode_session_id: str | None = None
-    provider: str = "anthropic"
-    model: str = "claude-sonnet-4-6"
+    provider: str | None = None       # canonical: extracted from model upstream
+    model: str | None = None          # canonical: "provider/model-id" or null
     mcp_servers: list[McpServerConfig] | None = None

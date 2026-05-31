@@ -162,8 +162,8 @@ async def api_create_sandbox(
             repo_name=request.get("repo_name"),
             branch=request.get("branch"),
             opencode_session_id=request.get("opencode_session_id"),
-            provider=request.get("provider", "anthropic"),
-            model=request.get("model", "claude-sonnet-4-6"),
+            provider=request.get("provider"),   # canonical: extracted from model upstream
+            model=request.get("model"),          # canonical: "provider/model-id" or null
             mcp_servers=request.get("mcp_servers"),
         )
 
@@ -181,6 +181,7 @@ async def api_create_sandbox(
             repo_image_sha=request.get("repo_image_sha") or None,
             code_server_enabled=bool(request.get("code_server_enabled", False)),
             settings=request.get("sandbox_settings") or None,
+            trace_id=x_trace_id,
         )
 
         handle = await manager.create_sandbox(config)

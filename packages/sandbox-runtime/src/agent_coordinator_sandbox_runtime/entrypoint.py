@@ -85,14 +85,16 @@ class SandboxSupervisor:
         self.repo_path = self.workspace_path / self.repo_name
         self.session_id_file = Path("/tmp/opencode-session-id")
 
+        # Whole-stack tracing: TRACE_ID is injected by the control plane via Modal
+        # (manager.create_sandbox) so the sandbox logs under the spawn's trace_id.
+        self.trace_id = os.environ.get("TRACE_ID", "")
+
         # Logger
         session_id = self.session_config.get("session_id", "")
-        self.log = get_logger(
-            "supervisor",
-            service="sandbox",
-            sandbox_id=self.sandbox_id,
-            session_id=session_id,
-        )
+        logger_ctx = {"sandbox_id": self.sandbox_id, "session_id": session_id}
+        if self.trace_id:
+            logger_ctx["trace_id"] = self.trace_id
+        self.log = get_logger("supervisor", service="sandbox", **logger_ctx)
 
     @property
     def base_branch(self) -> str:
@@ -645,16 +647,31 @@ class SandboxSupervisor:
 
     async def start_opencode(self) -> None:
         """Start OpenCode server with configuration."""
-        self._setup_openai_oauth()
         self.log.info("opencode.start")
 
-        # Build OpenCode config from session settings
-        provider = self.session_config.get("provider", "anthropic")
-        model = self.session_config.get("model", "claude-sonnet-4-6")
+        # Resolve canonical model reference.
+        # model is expected in "provider/model-id" format (e.g.
+        # "fireworks-ai/accounts/fireworks/routers/kimi-k2p5-turbo").
+        # If model is absent, OpenCode will use its own default.
+        session_provider = self.session_config.get("provider")
+        session_model = self.session_config.get("model")
+
+        if session_model and "/" in session_model:
+            # Already qualified — use as-is.
+            canonical_model = session_model
+        elif session_model:
+            # Bare model name — qualify with provider (or fall back).
+            prefix = session_provider or "anthropic"
+            canonical_model = f"{prefix}/{session_model}"
+        else:
+            # No model configured at all.
+            canonical_model = None
+
         opencode_config: dict = {
-            "model": f"{provider}/{model}",
             "permission": {"*": {"*": "allow"}},
         }
+        if canonical_model:
+            opencode_config["model"] = canonical_model
 
         # Inject MCP servers
         mcp_servers = self._resolve_mcp_servers()
@@ -674,14 +691,28 @@ class SandboxSupervisor:
         self._install_skills(workdir)
         self._install_bin_scripts()
 
-        # Deploy codex auth proxy plugin if OpenAI OAuth is configured
-        opencode_dir = workdir / ".opencode"
-        plugin_source = Path("/app/agent_coordinator_sandbox_runtime/plugins/codex-auth-plugin.js")
-        if plugin_source.exists() and os.environ.get("OPENAI_OAUTH_REFRESH_TOKEN"):
-            plugin_dir = opencode_dir / "plugins"
-            plugin_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy(plugin_source, plugin_dir / "codex-auth-plugin.js")
-            self.log.info("openai_oauth.plugin_deployed")
+        # ── OpenAI OAuth & Codex plugin ──────────────────────────────────────
+        # Only deploy when the session *explicitly* targets OpenAI / Codex
+        # models, not merely because an OAuth refresh token happens to exist.
+        uses_openai = (
+            canonical_model is not None and canonical_model.startswith("openai/")
+        )
+        oauth_token = os.environ.get("OPENAI_OAUTH_REFRESH_TOKEN")
+
+        if uses_openai and oauth_token:
+            self._setup_openai_oauth()
+
+            opencode_dir = workdir / ".opencode"
+            plugin_source = Path(
+                "/app/agent_coordinator_sandbox_runtime/plugins/codex-auth-plugin.js"
+            )
+            if plugin_source.exists():
+                plugin_dir = opencode_dir / "plugins"
+                plugin_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy(plugin_source, plugin_dir / "codex-auth-plugin.js")
+                self.log.info("openai_oauth.plugin_deployed")
+        elif oauth_token:
+            self.log.info("openai_oauth.skip", reason="model is not OpenAI/Codex")
 
         env = {
             **os.environ,

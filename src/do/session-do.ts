@@ -7,6 +7,8 @@ import {
   type TokenResolutionContext,
 } from "../lib/github-token-resolver";
 import { modalEndpointUrl } from "../lib/modal";
+import { correlationHeaderRecord, type CorrelationContext } from "../lib/correlation";
+import { createLogger, type Logger } from "../lib/logger";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -200,11 +202,45 @@ export class SessionDO implements DurableObject {
 
   async fetch(request: Request): Promise<Response> {
     this.lastActivity = Date.now();
+    this.captureCorrelation(request);
 
     if (request.headers.get("upgrade") === "websocket") {
       return await this.handleWebSocketUpgrade(request);
     }
     return this.handleHttpRequest(request);
+  }
+
+  /** Capture inbound trace correlation so outbound Modal calls can join the trace. */
+  private captureCorrelation(request: Request): void {
+    const sessionId = request.headers.get("x-session-id");
+    const sandboxId = request.headers.get("x-sandbox-id");
+    if (sessionId) this.sessionId = sessionId;
+    if (sandboxId) this.sandboxId = sandboxId;
+
+    const traceId = request.headers.get("x-trace-id");
+    if (!traceId) return;
+    this.correlation = {
+      trace_id: traceId,
+      request_id: request.headers.get("x-request-id") ?? "",
+      session_id: sessionId ?? undefined,
+      sandbox_id: sandboxId ?? undefined,
+    };
+  }
+
+  /** Build `x-*` correlation headers for an outbound Modal call. */
+  private modalCorrelationHeaders(extra: {
+    session_id?: string;
+    sandbox_id?: string;
+  }): Record<string, string> {
+    const base: CorrelationContext = this.correlation ?? {
+      trace_id: crypto.randomUUID(),
+      request_id: "",
+    };
+    return correlationHeaderRecord({
+      ...base,
+      ...(extra.session_id ? { session_id: extra.session_id } : {}),
+      ...(extra.sandbox_id ? { sandbox_id: extra.sandbox_id } : {}),
+    });
   }
 
   // ── WebSocket upgrade ─────────────────────────────────────────────────────
@@ -248,6 +284,8 @@ export class SessionDO implements DurableObject {
 
       this.ctx.acceptWebSocket(server, ["sandbox", sandboxId, wsId]);
       this.scheduleAlarm(Date.now() + CONNECTING_TIMEOUT_MS);
+      this.sandboxId = sandboxId;
+      this.log.info("sandbox.connected", { ws_id: wsId });
       this.processMessageQueue();
     } else {
       this.ctx.acceptWebSocket(server, ["client", wsId]);
@@ -273,6 +311,32 @@ export class SessionDO implements DurableObject {
   ]);
 
   private pendingAcks = new Map<string, Record<string, unknown>>();
+
+  // Most recent inbound trace correlation, captured from forwarded requests so
+  // outbound Modal calls can carry the same trace_id (whole-stack tracing).
+  private correlation?: CorrelationContext;
+
+  // Durable identity for structured logs, learned from forwarded headers / state.
+  private sessionId?: string;
+  private sandboxId?: string;
+  private baseLog = createLogger("session-do");
+
+  /** Identity + current-trace context stamped on every structured log line. */
+  private traceContext(): Record<string, unknown> {
+    const ctx: Record<string, unknown> = {};
+    if (this.sessionId) ctx.session_id = this.sessionId;
+    if (this.sandboxId) ctx.sandbox_id = this.sandboxId;
+    if (this.correlation) {
+      ctx.trace_id = this.correlation.trace_id;
+      ctx.request_id = this.correlation.request_id;
+    }
+    return ctx;
+  }
+
+  /** Structured logger bound to this session's identity and the active trace. */
+  private get log(): Logger {
+    return this.baseLog.child(this.traceContext());
+  }
 
   // Outstanding file_put requests waiting for bridge ACK. Keyed by requestId.
   private pendingFileOps = new Map<
@@ -331,7 +395,7 @@ export class SessionDO implements DurableObject {
           ws.send(JSON.stringify({ type: "status", status: "spawning" }));
           // Fire and forget — don't await so WS handler returns immediately
           this.spawnSandbox(this.env).catch((err) => {
-            console.error("spawnSandbox failed:", err);
+            this.log.error("sandbox.spawn.error", { error: err });
             ws.send(JSON.stringify({ type: "error", error: String(err) }));
           });
           break;
@@ -350,6 +414,7 @@ export class SessionDO implements DurableObject {
             authorId,
             content,
           );
+          this.log.info("message.enqueue", { message_id: msgId, author_id: authorId, source: "ws" });
           this.persistEvent({
             type: "user_message",
             messageId: msgId,
@@ -398,7 +463,15 @@ export class SessionDO implements DurableObject {
         break;
 
       case "token":
-        // Text delta — already persisted + broadcast above
+        // Assistant text delta — already persisted + broadcast above
+        break;
+
+      case "reasoning":
+        // Chain-of-thought delta from the bridge (message.part.delta →
+        // "reasoning"). Handled identically to "token": the generic
+        // persistEvent + broadcastToClients above forward it to clients.
+        // Explicit case kept in parity with the bridge wire contract
+        // (see packages/sandbox-runtime/.../bridge.py and its DEVIATIONS.md).
         break;
 
       case "tool_call": {
@@ -435,6 +508,10 @@ export class SessionDO implements DurableObject {
         break;
 
       case "execution_complete": {
+        this.log.info("execution.complete", {
+          message_id: (event.messageId as string) ?? null,
+          success: event.success !== false,
+        });
         this.clearProcessingMessage();
         // Broadcast that processing is complete so connected clients know
         this.broadcastToClients({
@@ -768,6 +845,7 @@ export class SessionDO implements DurableObject {
       body.author_id,
       body.content,
     );
+    this.log.info("message.enqueue", { message_id: id, author_id: body.author_id, source: "http" });
 
     this.cleanupOldMessages();
 
@@ -886,6 +964,7 @@ export class SessionDO implements DurableObject {
       messageId,
       authorId,
     });
+    this.log.info("message.dispatch", { message_id: messageId, author_id: authorId });
 
     // Broadcast processing status
     this.broadcastToClients({
@@ -1131,7 +1210,7 @@ export class SessionDO implements DurableObject {
       return await secretRepo.getAllDecrypted(ctx, env.ENCRYPTION_KEY);
     } catch (error) {
       // Log error but don't fail spawn - secrets are optional enhancement
-      console.error("Failed to fetch tenant secrets:", error);
+      this.log.error("secrets.fetch.error", { error });
       return {};
     }
   }
@@ -1167,6 +1246,12 @@ export class SessionDO implements DurableObject {
       const authTok = crypto.randomUUID() + crypto.randomUUID();
       const authHash = await this.sha256(authTok);
       const sbxId = `sandbox-${session.repo_owner}-${session.repo_name}-${now}`;
+      this.sandboxId = sbxId;
+      if (!this.sessionId) this.sessionId = session.id;
+      this.log.info("sandbox.spawn.start", {
+        repo_owner: session.repo_owner,
+        repo_name: session.repo_name,
+      });
 
       this.sql.exec(
         `UPDATE sandbox_state SET
@@ -1199,7 +1284,7 @@ export class SessionDO implements DurableObject {
           cloneToken = resolved.token;
         } catch (tokenError) {
           // Log but don't fail - Modal may have fallback token mechanism
-          console.error("Failed to resolve installation token:", tokenError);
+          this.log.warn("github.token.error", { error: tokenError });
         }
       }
       // Fetch tenant secrets for injection
@@ -1215,8 +1300,20 @@ export class SessionDO implements DurableObject {
         PYTHONUNBUFFERED: "1",
       };
 
-      // Merge: user secrets first, system vars override reserved keys
+      // Merge tenant secrets into a user_env_vars payload filtered through
+      // reserved-key protection (user secrets cannot shadow system keys).
+      const mergedUserEnvVars = this.buildSandboxEnvVars(tenantSecrets, {});
 
+      // Derive provider from the canonical model string when available.
+      // model is expected in "provider/model-id" format (e.g.
+      // "fireworks-ai/accounts/fireworks/routers/kimi-k2p5-turbo").
+      // If model is absent or bare (no slash), provider is passed as-is
+      // and downstream layers will fill reasonable defaults.
+      const canonicalModel = session.model;
+      const derivedProvider =
+        canonicalModel && canonicalModel.includes("/")
+          ? canonicalModel.split("/")[0]
+          : null;
 
       // Modal's pydantic schema for /api_create_sandbox expects snake_case keys.
       const createConfig = {
@@ -1227,8 +1324,10 @@ export class SessionDO implements DurableObject {
         branch: session.base_branch,
         control_plane_url: env.CONTROL_PLANE_URL || "",
         sandbox_auth_token: authTok,
-        provider: "anthropic",
-        model: session.model,
+        provider: derivedProvider,
+        model: canonicalModel,
+        user_env_vars:
+          Object.keys(mergedUserEnvVars).length > 0 ? mergedUserEnvVars : undefined,
         clone_token: cloneToken, // GitHub App installation token (server-side, cached with TTL)
       };
 
@@ -1264,6 +1363,10 @@ export class SessionDO implements DurableObject {
       );
       this.broadcastToClients({ type: "sandbox_status", status: "connecting" });
 
+      this.log.info("sandbox.spawn.ok", {
+        provider_object_id: result.providerObjectId ?? null,
+      });
+
       this.scheduleAlarm(now + CONNECTING_TIMEOUT_MS);
       this.resetCircuitBreaker();
     } catch (error) {
@@ -1281,6 +1384,7 @@ export class SessionDO implements DurableObject {
 
       this.incrementCircuitBreakerFailure();
       this.broadcastToClients({ type: "sandbox_error", error: errorMessage });
+      this.log.error("sandbox.spawn.error", { error: errorMessage });
     } finally {
       this.isSpawningSandbox = false;
     }
@@ -1358,6 +1462,10 @@ export class SessionDO implements DurableObject {
       headers: {
         "Content-Type": "application/json",
         Authorization: authToken,
+        ...this.modalCorrelationHeaders({
+          session_id: typeof config.session_id === "string" ? config.session_id : undefined,
+          sandbox_id: typeof config.sandbox_id === "string" ? config.sandbox_id : undefined,
+        }),
       },
       body: JSON.stringify(config),
     });
@@ -1392,12 +1500,15 @@ export class SessionDO implements DurableObject {
           headers: {
             "Content-Type": "application/json",
             Authorization: authToken,
+            ...this.modalCorrelationHeaders({
+              sandbox_id: sandbox.modal_sandbox_id,
+            }),
           },
           body: JSON.stringify({ sandbox_id: sandbox.modal_sandbox_id }),
         });
       }
     } catch (error) {
-      console.error("Failed to stop sandbox:", error);
+      this.log.error("sandbox.stop.error", { error });
     }
 
     this.sql.exec(
@@ -1501,6 +1612,13 @@ private async handleSessionInit(request: Request): Promise<Response> {
       body.model ?? null,
       body.reasoning_effort ?? null,
     );
+
+    this.sessionId = body.session_id;
+    this.log.info("do.init", {
+      organization_id: body.organization_id,
+      repo_owner: body.repo_owner ?? null,
+      repo_name: body.repo_name ?? null,
+    });
 
     return new Response(JSON.stringify({ success: true, session_id: body.session_id }), {
       headers: { "Content-Type": "application/json" },
@@ -1617,7 +1735,7 @@ private async handleStart(): Promise<Response> {
   // Returning early lets the caller proceed to POST /messages without timing
   // out; sandbox readiness is observable via GET ?action=state.
   this.spawnSandbox(this.env).catch((err) => {
-    console.error("handleStart.spawnSandbox failed:", err);
+    this.log.error("sandbox.spawn.error", { error: err });
   });
 
   return new Response(JSON.stringify({ success: true, status: "spawning" }), {

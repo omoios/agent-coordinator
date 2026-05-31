@@ -338,8 +338,8 @@ export function buildSessionConfig(options: {
     branch: options.branch ?? null,
     base_sha: options.baseSha ?? null,
     opencode_session_id: options.opencodeSessionId ?? null,
-    provider: options.provider ?? "anthropic",
-    model: options.model ?? "claude-sonnet-4-6",
+    provider: options.provider ?? null,
+    model: options.model ?? null,
     mcp_servers: options.mcpServers ?? [],
   };
 }

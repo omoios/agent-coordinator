@@ -161,6 +161,7 @@ class AgentBridge:
         control_plane_url: str,
         auth_token: str,
         opencode_port: int = 4096,
+        trace_id: str = "",
     ):
         self.sandbox_id = sandbox_id
         self.session_id = session_id
@@ -168,14 +169,15 @@ class AgentBridge:
         self.auth_token = auth_token
         self.opencode_port = opencode_port
         self.opencode_base_url = f"http://localhost:{opencode_port}"
+        # Whole-stack trace ID (from the TRACE_ID env injected at spawn). Bound to
+        # the logger and sent on the WS handshake so the DO can correlate.
+        self.trace_id = trace_id
 
         # Logger
-        self.log = get_logger(
-            "bridge",
-            service="sandbox",
-            sandbox_id=sandbox_id,
-            session_id=session_id,
-        )
+        logger_ctx = {"sandbox_id": sandbox_id, "session_id": session_id}
+        if trace_id:
+            logger_ctx["trace_id"] = trace_id
+        self.log = get_logger("bridge", service="sandbox", **logger_ctx)
 
         self.sse_inactivity_timeout = self._resolve_timeout_seconds(
             name="BRIDGE_SSE_INACTIVITY_TIMEOUT",
@@ -332,6 +334,8 @@ class AgentBridge:
             "Authorization": f"Bearer {self.auth_token}",
             "X-Sandbox-ID": self.sandbox_id,
         }
+        if self.trace_id:
+            additional_headers["X-Trace-ID"] = self.trace_id
 
         try:
             async with websockets.connect(
@@ -866,7 +870,14 @@ class AgentBridge:
             if "/" in model:
                 provider_id, model_id = model.split("/", 1)
             else:
-                provider_id, model_id = "anthropic", model
+                # Bare model name without provider prefix — log and pass through
+                # as-is. The caller is responsible for providing a qualified
+                # "provider/model-id" string.
+                self.log.warn(
+                    "bridge.model_missing_provider",
+                    model=model,
+                )
+                provider_id, model_id = "unknown", model
             model_spec: dict[str, Any] = {
                 "providerID": provider_id,
                 "modelID": model_id,
@@ -1898,6 +1909,7 @@ async def main() -> None:
         control_plane_url=args.control_plane,
         auth_token=args.token,
         opencode_port=args.opencode_port,
+        trace_id=os.environ.get("TRACE_ID", ""),
     )
 
     await bridge.run()
