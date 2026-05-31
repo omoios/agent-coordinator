@@ -106,7 +106,7 @@ async def create_sandbox(
         session_config=session_config,
         control_plane_url=control_plane_url,
         sandbox_auth_token=sandbox_auth_token,
-        github_app_token=github_app_token,
+        clone_token=github_app_token,
     )
 
     handle = await manager.create_sandbox(config)
