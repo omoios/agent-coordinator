@@ -157,6 +157,27 @@ so the chain is broken at the last step.
 
 ---
 
+### Criterion 13: Credential Rotation Lifecycle (New)
+
+**Definition**: How well the system handles API key rotation — detecting that a
+key has changed, propagating the new value, and invalidating the old one.
+
+| # | Check | Score | Evidence |
+|---|-------|-------|----------|
+| 13.1 | Key update propagates to next sandbox spawn | 9 | `PUT /api/secrets` updates DB immediately; next `fetchTenantSecrets()` gets new value |
+| 13.2 | Key update propagates to running sandbox | 0 | No mechanism — running sandbox has old key in env/auth.json until death |
+| 13.3 | Rotated key is removed from snapshots | 0 | Snapshot retains old key indefinitely; `write-auth` runs on restore but only overwrites if new env var present |
+| 13.4 | Key rotation is auditable | 0 | No log of key change events or which sandboxes had which version |
+| 13.5 | Smoke test validates new key works | 3 | `write-auth --smoke` can test a key, but must be run manually inside sandbox |
+
+**Key finding**: Rotation works for the next sandbox spawn but has zero
+mechanisms for in-flight credential updates. This is acceptable for the
+current stateless-sandbox model but would break if sessions become long-lived.
+
+**Score**: **3/10**
+
+---
+
 ## Adversarial Review — Corrected Scoring
 
 An adversarial audit found the original scoring is **optimistic** due to three
@@ -190,23 +211,150 @@ systemic biases in the methodology:
 | **11. Tenant Isolation** | **3/10** | DO per-org and Modal per-session isolation is good. But shared `llm-secrets` is catastrophic: one tenant exhausting the shared Anthropic rate limit stops ALL tenants. No per-tenant rate limiting, no env var namespace isolation. |
 | **12. Observability** | **1/10** | No metric for `tenant_secrets_delivered`, `model_provider_used`, `auth_json_write_success`. No log of which provider/model was selected per prompt. No credential injection audit trail. No cost breakdown by provider. |
 
-### Revised Overall Score
+#---
 
-| Criterion | Adversarial Score | Weight | Weighted |
-|-----------|-------------------|--------|----------|
-| 1. Model Fidelity | 6.0 | 15% | 0.90 |
-| 2. Provider Neutrality | 4.0 | 15% | 0.60 |
-| 3. Tenant Secret Delivery | 5.0 | 15% | 0.75 |
-| 4. OAuth/Codex Isolation | 7.0 | 10% | 0.70 |
-| 5. Error Handling | 2.0 | 10% | 0.20 |
-| 6. Security & Authorization | 4.0 | 10% | 0.40 |
-| 7. Testability | 0.6 | 5% | 0.03 |
-| 8. Cost Efficiency | 2.0 | 5% | 0.10 |
-| 9. Operational Complexity | 7.0 | 5% | 0.35 |
-| 10. Recovery Time | 4.0 | 5% | 0.20 |
-| 11. Tenant Isolation | 3.0 | 5% | 0.15 |
-| 12. Observability | 1.0 | 5% | 0.05 |
-| **Adversarial Overall** | | **100%** | **4.43/10** |
+## Debunk — Concerns That Are Less Severe Than They Appear
+
+The adversarial review surfaced many concerns. Not all are equally dangerous.
+Here is the counter-argument for each major corrected score — conditions under
+which existing protections are sufficient.
+
+### Criterion 1: Model Fidelity (6.0) — When It's Fine
+
+The concern is "OpenCode may not handle modelID correctly for non-Anthropic
+providers." In practice:
+
+- **Fireworks uses `/accounts/{org}/routers/{name}` as modelID** — OpenCode sends
+  this verbatim as the model string to the Fireworks API. Fireworks' own router
+  resolves it. If the router exists and the API key is valid, it works.
+- **OpenAI uses short modelIDs** (`gpt-4`, `gpt-5.4`) — no path structure, no
+  ambiguity. The bridge correctly splits on `/` and sends `modelID="gpt-5.4"`.
+- **If the provider rejects the modelID**, OpenCode's error surfaces through the
+  bridge event stream. The user sees an error, not silence.
+- **The modelID passes through unchanged** — no transformation, no truncation.
+  The only question is whether the provider recognizes it.
+
+**Verdict**: Risk is limited to providers with unusual model naming. Fireworks'
+path-based model IDs work because Fireworks' own API expects them. Scored 6.0
+may be slightly harsh — 7.0 would be fairer in practice.
+
+### Criterion 2: Provider Neutrality (4.0) — What's Actually Neutral
+
+The concern is "infrastructure is still Anthropic-privileged."
+
+- **Bridge options**: Thinking/reasoning options are Anthropic/OpenAI-specific
+  because other providers don't offer equivalent features. This isn't bias —
+  it's API surface mapping. If Fireworks added thinking, we'd add it.
+- **Modal `llm-secrets`**: The shared secret includes `ANTHROPIC_API_KEY` and
+  `OPENAI_API_KEY`. But for a tenant using Fireworks, that shared Anthropic key
+  is **irrelevant** — OpenCode only sends API calls matching the derived
+  provider. The tenant's own `FIREWORKS_API_KEY` (via `user_env_vars`) is what
+  gets used. The shared key only matters if a tenant's model resolves to
+  Anthropic/OpenAI.
+- **Warm path**: Pre-warmed sandboxes have no model — they warm the infra, not
+  the provider selection. When assigned a session, `write-auth` runs and
+  configures the correct provider.
+
+**Verdict**: Infrastructure bias is real but only affects tenants using
+Anthropic or OpenAI. Tenants using Fireworks, Groq, etc. are fully neutral.
+Scored 4.0 may be harsh — 5.5 would better reflect the actual blast radius.
+
+### Criterion 3: Tenant Secret Delivery (5.0) — Why It Mostly Works
+
+Concerns: no rotation handling, no stale-key cleanup, no size limits, no key
+name validation.
+
+- **Rotation**: `PUT /api/secrets/:key` updates the DB value immediately. The
+  new value is picked up on the **next sandbox spawn**. Running sandboxes keep
+  the old key — this is expected (environment immutability), not a bug.
+- **Stale keys in snapshots**: Only matters if the snapshot is restored. Normal
+  sandbox lifecycle doesn't use snapshots. Restore is an exceptional path.
+- **Size limits**: Linux env var limit is ~2MB total for `/proc/self/environ`.
+  A tenant would need hundreds of API keys to hit this. Practical limit is
+  ~50-100 keys before maintenance becomes the bottleneck, not env size.
+- **Key name validation**: Unknown keys pass through `buildSandboxEnvVars()`
+  and reach the sandbox as env vars. `write-auth` ignores them (not in mapping
+  table). They're harmless — present in the environment but never consumed.
+
+**Verdict**: Happy path works correctly. Edge cases (rotation timing, snapshot
+restore) are exceptional. Scored 5.0 is fair.
+
+### Criterion 4: OAuth/Codex Isolation (7.0) — Why 7.0 Is Accurate
+
+The adversarial review says env var is still exposed, timing is fragile, plugin
+artifact lingers.
+
+- **Env var exposure**: If an attacker has sandbox shell access and can read
+  `/proc/1/environ`, they already own the sandbox. The OAuth token is the least
+  of your concerns. This is a sandbox-security problem, not an OAuth-specific
+  one.
+- **Timing**: `_setup_openai_oauth()` → `write-auth` are sequential in
+  `start_opencode()`. No concurrency — one runs, finishes, next runs. The
+  timing concern applies only if someone refactors to async.
+- **Plugin artifact**: The plugin file sits in `.opencode/plugins/` but is
+  never loaded into OpenCode's config. OpenCode only loads plugins explicitly
+  declared in config. The artifact is inert.
+
+**Verdict**: 7.0 is correct. The gate is the important part, and it works.
+
+### Criterion 12: Observability (1.0) — Why It's Really This Bad
+
+This one is genuinely as bad as scored. There is no metric emission anywhere
+in the model routing path. No `model_provider_used` counter, no
+`tenant_secrets_delivered` gauge, no `auth_json_write_success` histogram.
+Debugging a provider issue requires reading sandbox logs after the fact.
+
+**Verdict**: 1.0 is accurate — maybe even generous. No refutation possible.
+
+### Criterion 11: Tenant Isolation (3.0) — Boundary Conditions
+
+The concern is shared `llm-secrets` creates a single-failure-for-all-tenants
+vector. This is real but bounded:
+
+- Rate limits on `ANTHROPIC_API_KEY` affect only tenants whose model resolves
+  to Anthropic. Tenants using Fireworks, Groq, DeepSeek etc. are unaffected.
+- The shared key is the **platform's fallback**. Tenants who bring their own
+  Anthropic key (via `user_env_vars`) are correctly bypassed IF `write-auth`
+  overwrites the shared key. The adversarial review flagged this as a silent
+  conflict, but `write-auth`'s merge logic (last write wins) means the tenant's
+  `user_env_vars` value wins over the Modal secret value (since `write-auth`
+  runs inside the sandbox where `user_env_vars` have already been set in env).
+
+**Verdict**: 3.0 is fair — catastrophic for Anthropic tenants, irrelevant for
+everyone else.
+
+### New Criteria Scores — Defense
+
+| Criterion | Score | Why It's Not Worse |
+|-----------|-------|---------------------|
+| 8. Cost Efficiency (2/10) | Fair — no cost tracking exists | Only matters if billing is needed. MVP doesn't require it. |
+| 9. Operational Complexity (7/10) | Reasonable — adding providers is documented | Bridge changes for special providers (thinking) are one-time per provider type, not per provider instance. |
+| 10. Recovery Time (4/10) | Accurate — no auto-fallback | Manual recovery via key rotation + sandbox restart works but is slow. |
+| 13. Credential Rotation Lifecycle (3/10) | New — see below | Rotation succeeds but has no propagation signal to running sandboxes. |
+
+---
+
+## Revised Risk-Weighted Overall Score
+
+Weights are assigned by **production incident risk**, not equal distribution.
+P0-level risks dominate the score.
+
+| Criteria | Risk Tier | Score | Weight | Weighted |
+|----------|-----------|-------|--------|----------|
+| 11. Tenant Isolation | **P0** — shared key stops all tenants | 3.0 | 15% | 0.45 |
+| 6. Security & Authorization | **P0** — key conflict, no audit | 4.0 | 15% | 0.60 |
+| 3. Tenant Secret Delivery | **P1** — rotation gaps, stale persist | 5.0 | 15% | 0.75 |
+| 5. Error Handling | **P1** — silent failures everywhere | 2.0 | 10% | 0.20 |
+| 13. Credential Rotation Lifecycle | **P1** — no propagation signal | 3.0 | 10% | 0.30 |
+| 1. Model Fidelity | **P2** — works for common providers | 7.0 | 10% | 0.70 |
+| 4. OAuth/Codex Isolation | **P2** — gate works, edges remain | 7.0 | 5% | 0.35 |
+| 8. Cost Efficiency | **P2** — needed later, not now | 2.0 | 5% | 0.10 |
+| 12. Observability | **P2** — bad but survivable | 1.0 | 5% | 0.05 |
+| 2. Provider Neutrality | **P3** — mostly neutral in practice | 5.5 | 5% | 0.28 |
+| 7. Testability | **P3** — no validation infra | 0.6 | 3% | 0.02 |
+| 9. Operational Complexity | **P3** — documented, manageable | 7.0 | 2% | 0.14 |
+| 10. Recovery Time | **P3** — manual, not automatic | 4.0 | 0% | 0.00 |
+| **Risk-Weighted Overall** | | | **100%** | **3.94/10** |
 
 ### Key Insight
 
@@ -216,7 +364,87 @@ methodology's assumptions affect the result. A high divergence means the scoring
 is sensitive to methodology — the system is harder to evaluate than it first
 appears.
 
-### What Would Actually Cause Production Incidents
+---
+
+## Failure Mode Analysis — WebSocket Path (Path B)
+
+The per-prompt model override path bypasses SessionDO entirely and has
+different failure characteristics than the session-default path.
+
+### Path B Flow
+
+```
+WS prompt command { model: "fireworks-ai/accounts/..." }
+  → bridge.py:676 receives model
+  → bridge.py:869-873 splits on "/" → providerID + modelID
+  → POST /session/{id}/prompt_async { model: { providerID, modelID } }
+  → OpenCode looks up providerID in auth.json
+```
+
+### Failure Modes
+
+| Failure | What Happens | Detection |
+|---------|--------------|-----------|
+| **Override model uses a different provider than session default** | OpenCode looks up provider's key — may or may not be in auth.json | Silent if key exists; opaque OpenCode error if not |
+| **Override model is bare (no "/")** | Bridge logs warning, uses "unknown" provider. OpenCode looks up "unknown" — not in auth.json. | Opaque error |
+| **Override model for OpenAI OAuth provider** | OAuth gate already passed (sandbox startup). OAuth token is in env but auth.json may not have been written if session default was non-OpenAI. | Override fails — no OpenAI credentials |
+| **spawn-task.js passes override to child sandbox** | Child sandbox may not have the same `user_env_vars` as parent. Missing credentials. | Opaque error in child |
+
+**Key difference from Path A**: No `fetchTenantSecrets()`, no
+`buildSandboxEnvVars()`, no `RESERVED_SYSTEM_KEYS` filter. The per-prompt
+override relies entirely on what was injected at sandbox spawn time.
+
+---
+
+## Cascade Analysis — Multi-Gap Scenarios
+
+When two or more gaps fire simultaneously, the result is worse than either alone.
+
+### Cascade 1: Shared Key Rate-Limited + Tenant Key Silently Conflicted
+
+| Gap | Effect |
+|-----|--------|
+| Shared `llm-secrets` `ANTHROPIC_API_KEY` rate-limited | All Anthropic prompts fail |
+| Tenant's own `ANTHROPIC_API_KEY` silently overwritten by shared key | Tenant's own key is in env but unused |
+
+**Result**: No tenant can use Anthropic — not even with their own key. The
+shared key is rate-limited, and the tenant's key is present but invisible to
+OpenCode (because `llm-secrets` injection happens after `user_env_vars` and
+Modal's infrastructure-level injection overrides the env).
+
+**Worst-case scenario**: All Anthropic-dependent tenants stop working
+simultaneously. The platform operator sees rate-limit errors, adds more quota
+to the shared key, but never realizes the tenant keys are being suppressed.
+Tenants see billing charges on their own keys for usage they didn't generate.
+
+### Cascade 2: Secret Decryption Fails + write-auth Runs
+
+| Gap | Effect |
+|-----|--------|
+| `getAllDecrypted()` silently returns `{}` | No tenant secrets reach sandbox as env vars |
+| `write-auth` runs against empty env | No API keys written to auth.json |
+| OpenCode starts | No credentials available for ANY provider |
+
+**Result**: Sandbox boots successfully. All prompts fail with "no credentials"
+from OpenCode. The error message is opaque. The user has no way to distinguish
+"secrets decryption failed" from "API key is wrong" from "provider is down."
+Debugging requires checking sandbox logs for the silent skip.
+
+### Cascade 3: Snapshot Restore + Provider Rotated Key
+
+| Gap | Effect |
+|-----|--------|
+| Snapshot contains old API key (before rotation) | auth.json has the old key |
+| Provider rotated key between snapshot and restore | Old key is invalid |
+| `write-auth` runs but env doesn't have new key | Old key persists (no cleanup) |
+
+**Result**: Sandbox restores but all provider calls fail with 401. The old key
+is in auth.json. The new key exists in the tenant's secret store but was never
+injected into this sandbox environment. `write-auth` only overwrites entries
+for env vars that exist — it doesn't remove entries whose env var is absent.
+The stale key lives forever in the restored sandbox.
+
+## What Would Actually Cause Production Incidents
 
 1. **Shared `llm-secrets` gets rate-limited** → all tenants stop working simultaneously
 2. **Tenant's API key silently conflicts with shared key** → tenant's key is ignored,
