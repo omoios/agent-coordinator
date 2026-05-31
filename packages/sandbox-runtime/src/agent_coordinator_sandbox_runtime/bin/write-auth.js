@@ -25,9 +25,9 @@
  *   OPENAI_OAUTH_REFRESH_TOKEN → openai         (oauth)
  */
 
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, renameSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { request as httpReq } from "node:http";
+const { readFileSync, writeFileSync, mkdirSync, chmodSync, renameSync } = require("node:fs");
+const { dirname, join } = require("node:path");
+const { request: httpReq } = require("node:http");
 
 // ── Mapping table ────────────────────────────────────────────────────────────
 const ENV_TO_PROVIDER = [
@@ -177,47 +177,64 @@ ${ENV_TO_PROVIDER.map((e) => `  \$${e.var}  →  ${e.provider}`).join("\n")}
     }
 
     const ocPort = process.env.OPENCODE_PORT || "4096";
-    const body = JSON.stringify({
-      parts: [{ type: "text", text: "Reply with one word: pong" }],
-      model: { providerID: providerId, modelID: modelId },
-    });
-
+    const base = `http://localhost:${ocPort}`;
     const start = Date.now();
-    httpReq(
-      `http://localhost:${ocPort}/session/global/prompt_async`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      },
-      (res) => {
-        let data = "";
-        res.on("data", (c) => { data += c; });
-        res.on("end", () => {
-          const elapsed = Date.now() - start;
-          try {
-            const j = JSON.parse(data);
-            const ok = j.success !== false;
-            const text = (j.parts || []).map((p) => p.text || "").join("").trim();
-            console.log(`write-auth: smoke test ${ok ? "✓ PASS" : "✗ FAIL"} (${elapsed}ms)`);
-            if (text) console.log(`  Response: ${text.slice(0, 200)}`);
-            process.exit(ok ? 0 : 1);
-          } catch {
-            console.log(`write-auth: smoke test ? UNKNOWN (${elapsed}ms)`);
-            console.log(`  Raw: ${data.slice(0, 200)}`);
-            process.exit(1);
-          }
+
+    // 1. Create a temporary OpenCode session
+    httpReq(`${base}/session`, { method: "POST", headers: { "Content-Type": "application/json" } }, (createRes) => {
+      let createData = "";
+      createRes.on("data", (c) => { createData += c; });
+      createRes.on("end", () => {
+        let sessionId;
+        try { sessionId = JSON.parse(createData).id; } catch {}
+        if (!sessionId) {
+          console.log(`write-auth: smoke test ✗ FAIL — could not create session`);
+          console.log(`  Raw: ${createData.slice(0, 200)}`);
+          process.exit(1);
+          return;
+        }
+
+        // 2. Send test prompt to the session
+        const promptBody = JSON.stringify({
+          parts: [{ type: "text", text: "Reply with one word: pong" }],
+          model: { providerID: providerId, modelID: modelId },
         });
-      },
-    ).on("error", (err) => {
+
+        httpReq(
+          `${base}/session/${sessionId}/prompt_async`,
+          { method: "POST", headers: { "Content-Type": "application/json" } },
+          (promptRes) => {
+            let promptData = "";
+            promptRes.on("data", (c) => { promptData += c; });
+            promptRes.on("end", () => {
+              const elapsed = Date.now() - start;
+              try {
+                const j = JSON.parse(promptData);
+                const ok = j.success !== false;
+                const text = (j.parts || []).map((p) => p.text || "").join("").trim();
+                console.log(`write-auth: smoke test ${ok ? "✓ PASS" : "✗ FAIL"} (${elapsed}ms)`);
+                if (text) console.log(`  Response: ${text.slice(0, 200)}`);
+                process.exit(ok ? 0 : 1);
+              } catch {
+                console.log(`write-auth: smoke test ? UNKNOWN (${elapsed}ms)`);
+                console.log(`  Raw: ${promptData.slice(0, 200)}`);
+                process.exit(1);
+              }
+            });
+          },
+        ).on("error", (err) => {
+          console.error(`write-auth: smoke test ✗ FAIL — ${err.message}`);
+          process.exit(1);
+        }).end(promptBody);
+      });
+    }).on("error", (err) => {
       console.error(`write-auth: smoke test ✗ FAIL — ${err.message}`);
       process.exit(1);
-    }).end(body);
+    }).end("{}");
     return; // keep process alive for HTTP response
   }
 }
 
-export { main };
-
-if (process.argv[1] && (process.argv[1].endsWith("write-auth.js") || process.argv[1].endsWith("write-auth"))) {
+if (require.main === module) {
   main();
 }
