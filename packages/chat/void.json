@@ -1,0 +1,21 @@
+{
+  "target": "cloudflare",
+  "inference": {
+    "appType": "spa"
+  },
+  "head": {
+    "htmlAttrs": { "class": "dark" },
+    "link": [
+      { "rel": "preconnect", "href": "https://fonts.googleapis.com" },
+      { "rel": "preconnect", "href": "https://fonts.gstatic.com", "crossorigin": "" },
+      {
+        "rel": "stylesheet",
+        "href": "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Libre+Baskerville:wght@400;700&family=Poppins:wght@400;500;600;700&display=swap"
+      }
+    ]
+  },
+  "worker": {
+    "compatibility_date": "2025-12-01",
+    "compatibility_flags": ["nodejs_compat"]
+  }
+}
