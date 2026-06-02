@@ -19,5 +19,6 @@ dist
 .claude/
 .agents/
 dogfood-output/
+.a5c/runs/
 skills-lock.json
 scripts/
