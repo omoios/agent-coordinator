@@ -13,6 +13,7 @@ import { user, organization, member, session as sessionTable, invitation } from 
 import { auditLog, githubInstallation, installationRepository } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
 import { createSecretRepo, parseRepoSlug } from "./lib/secret-repo";
+import { owner as ownerRole, admin as adminRole, member as memberRole } from "./lib/permissions";
 import {
   createEnvironmentRepo,
   EnvironmentConflictError,
@@ -331,11 +332,20 @@ async function requireAuth(
   }
 }
 
-// Layered org-role gate. Runs AFTER requireAuth (which set organizationId+userId).
-// Fails closed: no membership OR role not in `allowed` => 403.
-async function requireOrgRole(
+// Capability gate derived from the RBAC roles in lib/permissions.ts (single source
+// of truth). Runs AFTER requireAuth. Fails closed: no membership, unknown role, or a
+// role whose grant lacks `resource:action` => 403. Mirrors Better Auth role.authorize
+// (target-architecture.md §3.3) rather than a hardcoded per-route role list.
+const ROLE_STATEMENTS: Record<string, Record<string, readonly string[]>> = {
+  owner: ownerRole.statements,
+  admin: adminRole.statements,
+  member: memberRole.statements,
+};
+
+async function requireCapability(
   c: Context<{ Bindings: Bindings; Variables: Variables }>,
-  allowed: readonly string[],
+  resource: string,
+  action: string,
 ): Promise<Response | undefined> {
   const organizationId = c.get("organizationId");
   const userId = c.get("userId");
@@ -343,8 +353,9 @@ async function requireOrgRole(
   const membership = await db.query.member.findFirst({
     where: and(eq(member.organizationId, organizationId), eq(member.userId, userId)),
   });
-  if (!membership || !allowed.includes(membership.role)) {
-    return c.json({ error: "insufficient_role", required: allowed }, 403);
+  const grants = membership ? ROLE_STATEMENTS[membership.role] : undefined;
+  if (!grants || !grants[resource]?.includes(action)) {
+    return c.json({ error: "insufficient_role", required: `${resource}:${action}` }, 403);
   }
   return undefined;
 }
@@ -996,7 +1007,7 @@ app.get("/api/secrets", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("secrets:read")(c);
   if (scopeError) return scopeError;
-  const roleError = await requireOrgRole(c, ["owner", "admin", "member"]);
+  const roleError = await requireCapability(c, "secret", "read_metadata");
   if (roleError) return roleError;
 
   try {
@@ -1038,7 +1049,7 @@ app.put("/api/secrets/:key", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("secrets:write")(c);
   if (scopeError) return scopeError;
-  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  const roleError = await requireCapability(c, "secret", "create");
   if (roleError) return roleError;
 
   let body: { value: string; excluded_repos?: string[] };
@@ -1133,7 +1144,7 @@ app.delete("/api/secrets/:key", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("secrets:write")(c);
   if (scopeError) return scopeError;
-  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  const roleError = await requireCapability(c, "secret", "delete");
   if (roleError) return roleError;
 
   const db = createDb(c.env.DB);
@@ -1192,7 +1203,7 @@ app.get("/api/environments", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("environments:read")(c);
   if (scopeError) return scopeError;
-  const roleError = await requireOrgRole(c, ["owner", "admin", "member"]);
+  const roleError = await requireCapability(c, "environment", "read");
   if (roleError) return roleError;
 
   const db = createDb(c.env.DB);
@@ -1215,7 +1226,7 @@ app.post("/api/environments", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("environments:write")(c);
   if (scopeError) return scopeError;
-  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  const roleError = await requireCapability(c, "environment", "create");
   if (roleError) return roleError;
 
   let body: EnvironmentProfileInput;
@@ -1249,7 +1260,7 @@ app.get("/api/environments/:id", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("environments:read")(c);
   if (scopeError) return scopeError;
-  const roleError = await requireOrgRole(c, ["owner", "admin", "member"]);
+  const roleError = await requireCapability(c, "environment", "read");
   if (roleError) return roleError;
 
   const db = createDb(c.env.DB);
@@ -1265,7 +1276,7 @@ app.put("/api/environments/:id", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("environments:write")(c);
   if (scopeError) return scopeError;
-  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  const roleError = await requireCapability(c, "environment", "update");
   if (roleError) return roleError;
 
   let body: EnvironmentProfilePatch;
@@ -1295,7 +1306,7 @@ app.delete("/api/environments/:id", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("environments:write")(c);
   if (scopeError) return scopeError;
-  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  const roleError = await requireCapability(c, "environment", "delete");
   if (roleError) return roleError;
 
   const db = createDb(c.env.DB);
