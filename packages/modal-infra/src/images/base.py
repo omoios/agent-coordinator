@@ -17,6 +17,7 @@ import modal
 # Get the path to the sandbox runtime code (provider-agnostic)
 # Import sandbox_runtime and use its __file__ location (like app.py does)
 import sandbox_runtime
+
 SANDBOX_RUNTIME_DIR = Path(sandbox_runtime.__file__).parent
 
 # OpenCode version to install. Pinned because newer releases have shipped
