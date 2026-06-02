@@ -150,29 +150,39 @@ jobs:
         run: uv run ruff check src/ tests/
 
   # ── Live smoke (secret-gated, optional) ──
+  #
+  # `secrets` is NOT in scope in a job-level `if:` — referencing it there makes
+  # the whole workflow file invalid (every run fails to start at 0s). Instead we
+  # map the secret into a job-level `env:` (secrets ARE allowed there) and guard
+  # each step on the `env` context, which IS available in a step-level `if:`.
+  # With no AC_API_KEY configured, every step skips and the job is a green no-op.
 
   live-smoke:
     name: Live SDK smoke test
     runs-on: ubuntu-latest
-    if: ${{ secrets.AC_API_KEY != '' }}
     needs: [typescript-tests, sandbox-runtime-tests, modal-infra-tests]
+    env:
+      AC_API_KEY: ${{ secrets.AC_API_KEY }}
+      AC_URL: ${{ secrets.AC_URL }}
     steps:
-      - uses: actions/checkout@v4
+      - if: ${{ env.AC_API_KEY != '' }}
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - if: ${{ env.AC_API_KEY != '' }}
+        uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
 
-      - run: npm ci
+      - if: ${{ env.AC_API_KEY != '' }}
+        run: npm ci
 
       - name: Run smoke test
-        env:
-          AC_API_KEY: ${{ secrets.AC_API_KEY }}
-          AC_URL: ${{ secrets.AC_URL }}
+        if: ${{ env.AC_API_KEY != '' }}
         run: npx vitest run packages/sdk/test/smoke.test.ts 2>&1 | tee /tmp/smoke-output.txt
 
       - name: Redaction check
+        if: ${{ env.AC_API_KEY != '' }}
         run: |
           if grep -q 'SHOULD_NOT_APPEAR_IN_LOGS' /tmp/smoke-output.txt; then
             echo "::error::Sentinel string SHOULD_NOT_APPEAR_IN_LOGS found in smoke output"
