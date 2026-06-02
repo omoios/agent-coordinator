@@ -4,9 +4,9 @@
   "compatibility_date": "2025-04-27",
   "main": "src/index.ts",
   "compatibility_flags": ["nodejs_compat"],
-  // NOTE: Better Auth's scrypt signup exceeds the Workers *Free* plan CPU cap
-  // (~10ms) → 1102 exceededCpu. `limits.cpu_ms` is rejected on Free; on Workers
-  // Paid, add `"limits": { "cpu_ms": 30000 }` so email/password signup works.
+  // Workers Paid: raise per-request CPU so Better Auth scrypt signup + the spawn's
+  // RS256 JWT don't hit the default cap (Free is ~10ms → 1102 exceededCpu).
+  "limits": { "cpu_ms": 30000 },
   "d1_databases": [
     {
       "binding": "DB",
