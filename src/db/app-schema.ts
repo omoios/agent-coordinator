@@ -113,3 +113,67 @@ export const providerUsage = sqliteTable(
     index("provider_usage_session_idx").on(table.sessionId),
   ],
 );
+
+// ── github_installation ────────────────────────────────────────────────────
+// Binds a GitHub App installation to one of our organizations. The binding is
+// established at install time via the App Setup URL redirect (cookie-authed),
+// and kept fresh by the inbound GitHub webhook. This is the source of truth for
+// "which repos may this org run agents against" — entitlement.
+export const githubInstallation = sqliteTable(
+  "github_installation",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    installationId: integer("installation_id").notNull(), // GitHub numeric App installation id
+    accountLogin: text("account_login").notNull(), // org/user the App is installed on
+    accountType: text("account_type").notNull(), // 'Organization' | 'User'
+    repositorySelection: text("repository_selection").notNull(), // 'all' | 'selected'
+    suspendedAt: integer("suspended_at", { mode: "timestamp_ms" }),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("github_installation_installation_id_uidx").on(table.installationId),
+    index("github_installation_org_idx").on(table.organizationId),
+    index("github_installation_account_idx").on(table.accountLogin),
+  ],
+);
+
+// ── installation_repository ──────────────────────────────────────────────────
+// The repos an installation grants access to (materialized from GitHub, kept
+// fresh by the webhook). Keyed on the numeric installation_id (UNIQUE on
+// github_installation) so webhook upserts — which carry installation.id, not our
+// UUID — are trivial.
+export const installationRepository = sqliteTable(
+  "installation_repository",
+  {
+    id: text("id").primaryKey(),
+    installationId: integer("installation_id")
+      .notNull()
+      .references(() => githubInstallation.installationId, { onDelete: "cascade" }),
+    repoOwner: text("repo_owner").notNull(), // == account_login in practice
+    repoName: text("repo_name").notNull(),
+    githubRepoId: integer("github_repo_id"), // GitHub numeric repo id; survives renames
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("installation_repository_repo_uidx").on(
+      table.installationId,
+      table.repoOwner,
+      table.repoName,
+    ),
+    index("installation_repository_owner_name_idx").on(table.repoOwner, table.repoName),
+  ],
+);

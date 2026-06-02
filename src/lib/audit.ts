@@ -29,6 +29,12 @@ export const AuditActions = {
   PROMPT_ERROR: "prompt.provider_error",
   SMOKE_TEST_RUN: "smoke_test.run",
   COST_RECORDED: "cost.provider_recorded",
+  INSTALLATION_LINKED: "installation.linked",
+  INSTALLATION_REMOVED: "installation.removed",
+  INSTALLATION_SUSPENDED: "installation.suspended",
+  INSTALLATION_RELINK_BLOCKED: "installation.relink_blocked",
+  ENTITLEMENT_DENIED: "entitlement.denied",
+  ENTITLEMENT_ALLOWED: "entitlement.allowed",
 } as const;
 
 export type AuditAction = (typeof AuditActions)[keyof typeof AuditActions];

@@ -53,6 +53,9 @@
     "GITHUB_APP_ID": "3542682",
     "CONTROL_PLANE_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "MODAL_API_URL": "https://omoios--open-inspect",
-    "ALLOWED_ORIGINS": "http://localhost:5173"
+    "ALLOWED_ORIGINS": "http://localhost:5173",
+    // Repo-entitlement gate: "shadow" = log/audit would-be denials but allow.
+    // Flip to "enforce" only AFTER installations are linked via /api/github/setup.
+    "ENTITLEMENT_ENFORCE": "shadow"
   }
 }

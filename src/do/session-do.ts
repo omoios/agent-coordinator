@@ -1,5 +1,6 @@
 import { type Env } from "../env";
 import { createDb } from "../db/schema";
+import { isRepoEntitled } from "../lib/repo-entitlement";
 import { providerUsage } from "../db/app-schema";
 import { createSecretRepo } from "../lib/secret-repo";
 import { SecretError } from "../lib/crypto";
@@ -65,6 +66,14 @@ export class SessionDO implements DurableObject {
     this.lastActivity = Date.now();
 
     this.initSchema();
+    // Additive column for DOs created before entitlement landed (initSchema's
+    // CREATE TABLE IF NOT EXISTS won't add columns to an existing table, and the
+    // DO has no migration runner). Safe to fail if the column already exists.
+    try {
+      this.sql.exec("ALTER TABLE session ADD COLUMN installation_id INTEGER");
+    } catch {
+      /* column already present */
+    }
     this.initKeepalive();
   }
 
@@ -79,6 +88,7 @@ export class SessionDO implements DurableObject {
         repo_owner TEXT,
         repo_name TEXT,
         repo_id TEXT,
+        installation_id INTEGER,
         organization_id TEXT,
         base_branch TEXT DEFAULT 'main',
         branch_name TEXT,
@@ -1420,6 +1430,47 @@ export class SessionDO implements DurableObject {
       // Security: Use server-side installation token, NOT user OAuth token
       let cloneToken: string | undefined;
       if (env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY) {
+        // Defense-in-depth entitlement re-check. Only for sessions bound to an
+        // installation at create (installation_id present). The binding may have
+        // been revoked between create and /start. Grandfathered sessions
+        // (installation_id null) keep today's by-repo behavior — reversible.
+        const enforced = env.ENTITLEMENT_ENFORCE === "enforce";
+        const hasRealRepo =
+          !!session.repo_owner &&
+          session.repo_owner !== "null" &&
+          !!session.repo_name &&
+          session.repo_name !== "null";
+        // Re-check entitlement when the session is bound to an installation, OR
+        // (in enforce mode) whenever a real repo is present. The enforce-mode
+        // branch fail-closes shadow-era sessions (installation_id null because
+        // entitlement was denied at create) that are spawned AFTER an operator
+        // flips ENTITLEMENT_ENFORCE=enforce — otherwise they would mint a token
+        // via the repo-based lookup with no entitlement check (review ENT-1).
+        if (hasRealRepo && (session.installation_id != null || enforced)) {
+          const ent = await isRepoEntitled(
+            createDb(env.DB),
+            session.organization_id,
+            session.repo_owner,
+            session.repo_name,
+          );
+          if (!ent.allowed) {
+            this.log.warn("entitlement.spawn_recheck_failed", {
+              organization_id: session.organization_id,
+              repo: `${session.repo_owner}/${session.repo_name}`,
+              enforced,
+            });
+            if (enforced) {
+              this.sql.exec(
+                "UPDATE sandbox_state SET status = 'failed' WHERE id = 'default'",
+              );
+              this.broadcastToClients({
+                type: "sandbox_error",
+                error: "Organization is not entitled to this repository; spawn refused.",
+              });
+              return;
+            }
+          }
+        }
         try {
           const credentials: GitHubAppCredentials = {
             appId: env.GITHUB_APP_ID,
@@ -1428,6 +1479,9 @@ export class SessionDO implements DurableObject {
           const context: TokenResolutionContext = {
             owner: session.repo_owner,
             repo: session.repo_name,
+            // Mint via the org's bound installation (never an arbitrary repo lookup)
+            // when known. Falls back to repo-based lookup for grandfathered sessions.
+            installationId: session.installation_id ?? undefined,
           };
           const resolved = await resolveInstallationToken(credentials, context);
           cloneToken = resolved.token;
@@ -1584,7 +1638,7 @@ export class SessionDO implements DurableObject {
 
   private getSession(): SessionInfo | null {
     const stmt = this.sql.exec(
-      "SELECT id, session_name, repo_owner, repo_name, base_branch, model, reasoning_effort, current_sha, organization_id FROM session LIMIT 1"
+      "SELECT id, session_name, repo_owner, repo_name, base_branch, model, reasoning_effort, current_sha, organization_id, installation_id FROM session LIMIT 1"
     );
     const rows = [...stmt];
     if (rows.length === 0) return null;
@@ -1616,6 +1670,10 @@ export class SessionDO implements DurableObject {
       reasoning_effort: row.reasoning_effort ? String(row.reasoning_effort) : null,
       current_sha: row.current_sha ? String(row.current_sha) : "",
       organization_id: organizationId || "",
+      installation_id:
+        row.installation_id != null && row.installation_id !== ""
+          ? Number(row.installation_id)
+          : null,
     };
 
   }
@@ -1991,6 +2049,7 @@ private async handleSessionInit(request: Request): Promise<Response> {
       base_branch?: string;
       model?: string | null;
       reasoning_effort?: string | null;
+      installation_id?: number | null;
     }>();
 
     if (!body.session_id || !body.organization_id) {
@@ -2000,11 +2059,14 @@ private async handleSessionInit(request: Request): Promise<Response> {
       );
     }
 
+    // installation_id is trusted ONLY from /init (the Worker already authorized
+    // the org and ran the entitlement check). It must never come from a WS frame
+    // or query param.
     this.sql.exec(
       `INSERT OR REPLACE INTO session
         (id, session_name, title, repo_owner, repo_name, base_branch,
-         organization_id, model, reasoning_effort, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'created')`,
+         organization_id, model, reasoning_effort, installation_id, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created')`,
       body.session_id,
       body.session_id,
       body.title ?? null,
@@ -2014,6 +2076,7 @@ private async handleSessionInit(request: Request): Promise<Response> {
       body.organization_id,
       body.model ?? null,
       body.reasoning_effort ?? null,
+      body.installation_id ?? null,
     );
 
     this.sessionId = body.session_id;
@@ -2172,6 +2235,7 @@ interface SessionInfo {
   reasoning_effort: string | null;
   current_sha: string;
   organization_id: string;
+  installation_id: number | null;
 }
 
 interface SmokeTestBridgeResult {

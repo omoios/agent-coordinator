@@ -62,7 +62,7 @@ export interface ResolvedToken {
  * The JWT is used to authenticate as the GitHub App itself,
  * which can then request installation tokens.
  */
-async function generateAppJwt(credentials: GitHubAppCredentials): Promise<string> {
+export async function generateAppJwt(credentials: GitHubAppCredentials): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const expiration = now + JWT_EXPIRATION_MINUTES * 60;
 
@@ -144,8 +144,10 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
 
 // ── Cache Key Generation ──────────────────────────────────────────────────────
 
-function generateCacheKey(owner: string, repo: string): string {
-  return `${owner}/${repo}`;
+function generateCacheKey(owner: string, repo: string, installationId?: number): string {
+  // Installation tokens are installation-scoped, so the installation id is the
+  // correct cache identity. Include owner/repo for the repo-restricted token case.
+  return `${installationId ?? "byrepo"}:${owner}/${repo}`;
 }
 
 // ── Token Resolution ──────────────────────────────────────────────────────────
@@ -167,7 +169,7 @@ export async function resolveInstallationToken(
   credentials: GitHubAppCredentials,
   context: TokenResolutionContext,
 ): Promise<ResolvedToken> {
-  const cacheKey = generateCacheKey(context.owner, context.repo);
+  const cacheKey = generateCacheKey(context.owner, context.repo, context.installationId);
   const now = Date.now();
 
   // Check cache first
@@ -262,6 +264,7 @@ async function fetchInstallationToken(
         contents: "write",
         metadata: "read",
         pull_requests: "write",
+        workflows: "write",
       },
     }),
   });
