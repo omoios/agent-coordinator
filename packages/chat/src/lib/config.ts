@@ -53,6 +53,11 @@ let currentConfig: ChatConfig = {
   real: {
     apiKey: import.meta.env.VITE_API_KEY ?? "",
     baseUrl: import.meta.env.VITE_BASE_URL ?? undefined,
+    model: import.meta.env.VITE_MODEL ?? undefined,
+    repo: import.meta.env.VITE_REPO ?? undefined,
+    branch: import.meta.env.VITE_BRANCH ?? undefined,
+    title: import.meta.env.VITE_TITLE ?? undefined,
+    sessionId: import.meta.env.VITE_SESSION_ID ?? undefined,
   },
   demo: {
     partDelayMs: import.meta.env.VITE_DEMO_PART_DELAY_MS

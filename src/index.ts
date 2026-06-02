@@ -1,13 +1,14 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, sql } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
 import { resolveContext } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
 import { createAuditLogger, AuditActions } from "./lib/audit";
 import { isLocalDevEnvironment } from "./lib/debug-action-gate";
 import { createDb } from "./db/schema";
+import { withPgDb } from "./db/pg/client";
 import { user, organization, member, session as sessionTable, invitation } from "./db/auth-schema";
 import { auditLog, githubInstallation, installationRepository } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
@@ -46,6 +47,12 @@ type Bindings = {
   ALLOW_LOCAL_ORIGIN?: string;
   /** Comma-separated list of origins allowed by the browser-facing CORS layer. */
   ALLOWED_ORIGINS?: string;
+  /** Cloudflare Hyperdrive -> Postgres (pg0 locally, Neon in prod). */
+  HYPERDRIVE: Hyperdrive;
+  /** LiteLLM proxy base URL (local: http://localhost:4000; prod: hosted). */
+  LITELLM_BASE_URL?: string;
+  /** LiteLLM admin key used to mint run-scoped virtual keys. */
+  LITELLM_MASTER_KEY?: string;
   // GitHub App — used by the entitlement Setup + webhook routes (Worker-side).
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
@@ -123,6 +130,30 @@ app.get("/", (c) => {
 
 app.get("/health", (c) => {
   return c.json({ status: "ok" });
+});
+
+// Local-dev-only connectivity probe: proves Worker -> Hyperdrive -> Postgres.
+// Gated exactly like /api/inject-test-session (404 in prod). Fold into a real
+// health surface (or drop) once the Postgres metadata store lands (Slice 4).
+app.get("/health/db", async (c) => {
+  if (!isLocalDevEnvironment(c.env)) {
+    return c.json({ error: "not found" }, 404);
+  }
+  const hyperdrive = c.env.HYPERDRIVE;
+  if (!hyperdrive) {
+    return c.json({ ok: false, error: "HYPERDRIVE binding not configured" }, 503);
+  }
+  try {
+    const result = await withPgDb(hyperdrive.connectionString, (db) =>
+      db.execute(sql`select 1 as ok`),
+    );
+    return c.json({ ok: true, via: "hyperdrive", rows: result.rows });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      502,
+    );
+  }
 });
 
 app.all("/api/auth/*", async (c) => {

@@ -12,6 +12,19 @@
       "migrations_dir": "./drizzle"
     }
   ],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      // PROD: replace with the id from
+      //   wrangler hyperdrive create agent-coordinator-pg --connection-string=<neon-direct-url>
+      "id": "0000000000000000000000000000aaaa",
+      // LOCAL DEV ONLY: points at the pg0 instance
+      //   pg0 start --name agent-coordinator --port 5440 --database agent_coordinator
+      // Not a real credential (localhost). Override with the env var
+      // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE if you prefer.
+      "localConnectionString": "postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator"
+    }
+  ],
   "observability": {
     "enabled": true
   },
@@ -40,6 +53,9 @@
     "GITHUB_APP_ID": "3542682",
     "CONTROL_PLANE_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "MODAL_API_URL": "https://omoios--open-inspect",
-    "ALLOWED_ORIGINS": "http://localhost:5173"
+    "ALLOWED_ORIGINS": "http://localhost:5173",
+    // Repo-entitlement gate: "shadow" = log/audit would-be denials but allow.
+    // Flip to "enforce" only AFTER installations are linked via /api/github/setup.
+    "ENTITLEMENT_ENFORCE": "shadow"
   }
 }

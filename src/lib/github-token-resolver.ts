@@ -264,6 +264,7 @@ async function fetchInstallationToken(
         contents: "write",
         metadata: "read",
         pull_requests: "write",
+        workflows: "write",
       },
     }),
   });

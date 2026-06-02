@@ -1,0 +1,54 @@
+# Local dev stack — LiteLLM proxy + its own state Postgres.
+#
+# The APP Postgres is NOT here: it runs via pg0 (`pg0 start --name agent-coordinator
+# --port 5440`), which the Worker reaches through the HYPERDRIVE binding. This
+# compose file only owns LiteLLM and the small Postgres LiteLLM uses for virtual
+# keys / spend tracking. The two databases never talk to each other.
+#
+#   docker compose -f infra/docker-compose.dev.yml up -d
+#   (driven by `acdev up`)
+services:
+  litellm-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: litellm
+      POSTGRES_DB: litellm
+    # No host port: only LiteLLM (same compose network) needs it. Avoids
+    # colliding with pg0 on the host.
+    volumes:
+      - ac-litellm-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  litellm:
+    # -database variant ships the Prisma client needed for key/spend management.
+    image: ghcr.io/berriai/litellm-database:main-stable
+    depends_on:
+      litellm-db:
+        condition: service_healthy
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-localdev-master}
+      DATABASE_URL: postgresql://litellm:litellm@litellm-db:5432/litellm
+      # Dummy default so the container boots; real keys come from infra/litellm/.env.
+      # Mock completions (mock_response) never call the provider, so a dummy is fine.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-sk-dummy-mock-only}
+    env_file:
+      - path: ./litellm/.env
+        required: false
+    volumes:
+      - ./litellm/config.dev.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    ports:
+      - "4000:4000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:4000/health/liveliness').status==200 else 1)\""]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+volumes:
+  ac-litellm-pgdata:

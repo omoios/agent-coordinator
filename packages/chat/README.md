@@ -20,6 +20,34 @@ The app runs in one of two modes controlled by the `VITE_CHAT_MODE` env var:
 
 The mode is read once at startup via `getChatMode()` in `src/lib/config.ts`. Switching modes requires restarting the dev server.
 
+### Real mode env
+
+Real mode lazily creates + starts a control-plane session on the first message
+and streams tokens/tool-calls back over a WebSocket. It needs:
+
+| Var | Required | Purpose |
+|-----|----------|---------|
+| `VITE_API_KEY` | yes | API key minted via `/api/auth/api-key/create`. Without it the page shows a "real mode requires an API key" notice instead of streaming. |
+| `VITE_BASE_URL` | yes (local) | Control-plane worker URL (e.g. `http://localhost:8787`). Defaults to the deployed worker. The worker's `ALLOWED_ORIGINS` must include this page's origin for CORS. |
+| `VITE_MODEL` | recommended | `provider/model`, e.g. `zai-coding-plan/glm-5.1`. Omitted → the sandbox falls back to opencode's default. |
+| `VITE_REPO` | recommended | `owner/name` the sandbox clones (e.g. `octocat/Hello-World`). |
+| `VITE_BRANCH` | optional | Base branch (default `main`). |
+
+```bash
+VITE_CHAT_MODE=real VITE_API_KEY=ac_… VITE_BASE_URL=http://localhost:8787 \
+  VITE_MODEL=zai-coding-plan/glm-5.1 VITE_REPO=octocat/Hello-World VITE_BRANCH=master \
+  npm run dev
+```
+
+Real mode reuses the same `ChatModelAdapter` the CLI uses; its `agentctl-tool`
+content parts are translated to native `tool-call` parts (`adapterPartsToNative`)
+so the tool registry / `ToolFallback` renders them as cards.
+
+End-to-end smoke (boots a local worker + secret-aware data plane + this page in
+real mode against `zai-coding-plan/glm-5.1`): `bash test/e2e/chat-smoke-up.sh`
+from the repo root, drive the page at `http://localhost:5174`, then
+`bash test/e2e/chat-smoke-down.sh`.
+
 ## Build & deploy
 
 ```bash
@@ -28,10 +56,17 @@ npm run preview                # vite preview — serve the built SPA locally
 npm run test                   # vitest run (happy-dom, React Testing Library)
 ```
 
-Deploy to Cloudflare via:
+Deploy to Cloudflare via Void (run from this directory). First-time setup needs
+`npx void auth login` and `npx void project link`; after that:
 
 ```bash
-npx void deploy --prod
+npx void deploy
+```
+
+Or from the repo root, drive it through the deploy CLI (handles preflight checks):
+
+```bash
+./deploy.sh chat                  # or: npm run acdeploy -- chat
 ```
 
 ## Architecture
