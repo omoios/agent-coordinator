@@ -1,8 +1,13 @@
 import { useCallback, useRef } from "react";
 import { useExternalStoreRuntime } from "@assistant-ui/react";
-import type { AppendMessage, ThreadMessage } from "@assistant-ui/react";
+import type {
+  AppendMessage,
+  ChatModelAdapter,
+  ThreadMessage,
+} from "@assistant-ui/react";
 import { useChatStore } from "../store/chat-store.js";
-import { getChatConfig, getDemoMode } from "./config.js";
+import { getChatConfig, getChatMode, getDemoMode } from "./config.js";
+import { createChatRuntime } from "./runtime.js";
 import {
   SAMPLE_CONVERSATION,
   type Message,
@@ -190,6 +195,36 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Translate the shared adapter's content parts into the native shapes the chat
+// renders. The adapter (also used by the CLI) emits `type: "agentctl-tool"`,
+// which the CLI reads directly but assistant-ui's `MessagePrimitive.Parts`
+// ignores. The chat's AssistantMessage renders native `tool-call` parts via the
+// tool registry (+ `ToolFallback` → ToolCard), so we remap to that here. Text
+// and reasoning parts already use native types and pass through untouched.
+export function adapterPartsToNative(content: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(content)) return [];
+  return content.map((raw) => {
+    const p = raw as Record<string, unknown>;
+    if (p?.type !== "agentctl-tool") return p;
+    const argsText = typeof p.argsText === "string" ? p.argsText : "{}";
+    let args: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(argsText);
+      if (parsed && typeof parsed === "object") args = parsed as Record<string, unknown>;
+    } catch {
+      // leave args empty; ToolCard falls back to argsText
+    }
+    return {
+      type: "tool-call",
+      toolCallId: p.toolCallId ?? "",
+      toolName: p.toolName ?? "",
+      args,
+      argsText,
+      ...(typeof p.result === "string" && p.result ? { result: p.result } : {}),
+    };
+  });
+}
+
 export function useChatRuntime() {
   const messages = useChatStore((s) => s.messages);
   const isRunning = useChatStore((s) => s.isRunning);
@@ -198,6 +233,12 @@ export function useChatRuntime() {
 
   const abortRef = useRef(false);
   const abortTokenRef = useRef(0);
+  // Real mode: a single SDK-backed adapter (lazy — created on first real turn so
+  // a missing api key doesn't blow up mock/demo). Its `run()` generator yields
+  // the same reasoning/agentctl-tool/text content parts the store renders, so
+  // tool cards survive (unlike useLocalRuntime, which drops custom part types).
+  const realAdapterRef = useRef<ChatModelAdapter | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   const replayDemo = useCallback(async (userPrompt: string) => {
     const demoConfig = getChatConfig().demo;
@@ -257,6 +298,81 @@ export function useChatRuntime() {
     }
   }, []);
 
+  // Drive the SDK-backed adapter's stream into the external store. The adapter
+  // lazy-creates + starts a control-plane session on the first turn and reuses
+  // it on subsequent turns (one sandbox per page session).
+  const streamReal = useCallback(async (userText: string) => {
+    const token = ++abortTokenRef.current;
+    abortRef.current = false;
+
+    const store = useChatStore.getState();
+    store.addMessage(makeUserMessage(userText));
+    store.setRunning(true);
+
+    const assistantId = generateId();
+    store.addMessage(makeAssistantMessage(assistantId));
+
+    const ac = new AbortController();
+    streamAbortRef.current = ac;
+
+    try {
+      if (!realAdapterRef.current) realAdapterRef.current = createChatRuntime();
+      const adapter = realAdapterRef.current;
+
+      const result: unknown = adapter.run({
+        messages: [
+          { role: "user", content: [{ type: "text", text: userText }] },
+        ],
+        abortSignal: ac.signal,
+      } as unknown as Parameters<ChatModelAdapter["run"]>[0]);
+
+      // `run` may return an async generator (streaming) or a single Promise.
+      // Normalize to one async iterable so both shapes stream into the store.
+      const chunks = (async function* (): AsyncGenerator<{ content: unknown }> {
+        if (
+          typeof (result as { [Symbol.asyncIterator]?: unknown })?.[
+            Symbol.asyncIterator
+          ] === "function"
+        ) {
+          for await (const c of result as AsyncIterable<{ content: unknown }>) {
+            yield c;
+          }
+        } else {
+          yield await (result as Promise<{ content: unknown }>);
+        }
+      })();
+
+      for await (const chunk of chunks) {
+        if (abortRef.current || abortTokenRef.current !== token) {
+          ac.abort();
+          break;
+        }
+        useChatStore.getState().updateMessage(assistantId, {
+          content: adapterPartsToNative(chunk.content),
+        } as never);
+      }
+
+      if (abortTokenRef.current === token) {
+        useChatStore.getState().updateMessage(assistantId, {
+          status: { type: "complete", reason: "stop" },
+        } as never);
+      }
+    } catch (err) {
+      if (abortTokenRef.current === token) {
+        const message = err instanceof Error ? err.message : String(err);
+        useChatStore.getState().updateMessage(assistantId, {
+          content: [{ type: "error", message } as never],
+          status: { type: "complete", reason: "error" },
+        } as never);
+      }
+    } finally {
+      if (streamAbortRef.current === ac) streamAbortRef.current = null;
+      if (abortTokenRef.current === token) {
+        useChatStore.getState().setRunning(false);
+      }
+    }
+  }, []);
+
   const onNew = useCallback(
     async (appendMessage: AppendMessage) => {
       const store = useChatStore.getState();
@@ -269,6 +385,11 @@ export function useChatRuntime() {
 
       if (getDemoMode()) {
         replayDemo(userText);
+        return;
+      }
+
+      if (getChatMode() === "real") {
+        await streamReal(userText);
         return;
       }
 
@@ -298,12 +419,13 @@ export function useChatRuntime() {
       } as never);
       useChatStore.getState().setRunning(false);
     },
-    [replayDemo],
+    [replayDemo, streamReal],
   );
 
   const onCancel = useCallback(async () => {
     abortRef.current = true;
     abortTokenRef.current += 1;
+    streamAbortRef.current?.abort();
     useChatStore.getState().setRunning(false);
   }, []);
 
