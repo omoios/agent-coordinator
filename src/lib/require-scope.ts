@@ -26,6 +26,8 @@ export const KNOWN_SCOPES = [
   "secrets:read",
   "secrets:write",
   "audit:read",
+  "environments:read",
+  "environments:write",
   "keys:mint",
 ] as const;
 

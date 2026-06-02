@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { sqliteTable, text, integer, real, index, uniqueIndex } from "drizzle-orm/sqlite-core";
-import { organization, user } from "./auth-schema";
+import { organization, user, team } from "./auth-schema";
 
 export const sessionIndex = sqliteTable(
   "session_index",
@@ -176,4 +176,105 @@ export const installationRepository = sqliteTable(
     ),
     index("installation_repository_owner_name_idx").on(table.repoOwner, table.repoName),
   ],
+);
+
+// ── Environment profiles ──────────────────────────────────────────────────────
+// A reusable, repo-bound execution environment (base image, package manager,
+// command sets, required secret keys). `environment_profiles.id` is the
+// `scope_id` an environment-scoped secret binds to (secrets plan Phase 4).
+export const environmentProfile = sqliteTable(
+  "environment_profile",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    teamId: text("team_id").references(() => team.id, { onDelete: "set null" }),
+    repoOwner: text("repo_owner").notNull(),
+    repoName: text("repo_name").notNull(),
+    name: text("name").notNull(), // e.g. 'staging', 'production', 'default'
+    baseImage: text("base_image"),
+    packageManager: text("package_manager"),
+    installCommands: text("install_commands"), // JSON array
+    setupCommands: text("setup_commands"), // JSON array
+    testCommands: text("test_commands"), // JSON array
+    lintCommands: text("lint_commands"), // JSON array
+    buildCommands: text("build_commands"), // JSON array
+    startCommands: text("start_commands"), // JSON array
+    servicesJson: text("services_json"),
+    requiredSecretsJson: text("required_secrets_json"), // declares expected secret keys
+    generatedFilesJson: text("generated_files_json"),
+    networkPolicyJson: text("network_policy_json"),
+    validationStatus: text("validation_status").default("unverified").notNull(),
+    lastVerifiedCommit: text("last_verified_commit"),
+    lastVerifiedAt: integer("last_verified_at", { mode: "timestamp_ms" }),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("environment_profile_org_repo_name_uidx").on(
+      table.organizationId,
+      table.repoOwner,
+      table.repoName,
+      table.name,
+    ),
+    index("environment_profile_org_repo_idx").on(
+      table.organizationId,
+      table.repoOwner,
+      table.repoName,
+    ),
+  ],
+);
+
+export const environmentProfileVersion = sqliteTable(
+  "environment_profile_version",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => environmentProfile.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    snapshotJson: text("snapshot_json").notNull(),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+  },
+  (table) => [
+    index("environment_profile_version_profile_idx").on(table.profileId),
+    uniqueIndex("environment_profile_version_uidx").on(table.profileId, table.version),
+  ],
+);
+
+export const environmentIssue = sqliteTable(
+  "environment_issue",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => environmentProfile.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    detail: text("detail"),
+    status: text("status").default("open").notNull(), // 'open' | 'resolved'
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+  },
+  (table) => [index("environment_issue_profile_idx").on(table.profileId)],
 );

@@ -13,6 +13,12 @@ import { user, organization, member, session as sessionTable, invitation } from 
 import { auditLog, githubInstallation, installationRepository } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
 import { createSecretRepo, parseRepoSlug } from "./lib/secret-repo";
+import {
+  createEnvironmentRepo,
+  EnvironmentConflictError,
+  type EnvironmentProfileInput,
+  type EnvironmentProfilePatch,
+} from "./lib/environment-repo";
 import { isRepoEntitled } from "./lib/repo-entitlement";
 import { getInstallation, listInstallationRepositories } from "./lib/github-app-client";
 import { verifyGithubSignature, handleGithubWebhookEvent } from "./lib/github-webhook";
@@ -1174,6 +1180,118 @@ app.delete("/api/secrets/:key", async (c) => {
     // audit must not block the secret deletion
   }
 
+  return new Response(null, { status: 204 });
+});
+
+// ── Environments ──────────────────────────────────────────────────────────────
+// Tenant-scoped environment profiles. Layered gates: api-key scope AND org role.
+// read_metadata (any member) for reads; create/update/delete for owner|admin.
+app.get("/api/environments", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireOrgRole(c, ["owner", "admin", "member"]);
+  if (roleError) return roleError;
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const repoParam = c.req.query("repo");
+  let options: { repoOwner?: string; repoName?: string } | undefined;
+  if (repoParam) {
+    const parsed = parseRepoSlug(repoParam);
+    if (!parsed) {
+      return c.json({ error: "Malformed repo parameter. Expected 'owner/name'." }, 400);
+    }
+    options = { repoOwner: parsed[0], repoName: parsed[1] };
+  }
+  return c.json(await repo.list(ctx, options));
+});
+
+app.post("/api/environments", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  if (roleError) return roleError;
+
+  let body: EnvironmentProfileInput;
+  try {
+    body = await c.req.json<EnvironmentProfileInput>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+  if (!body.repoOwner || !body.repoName || !body.name) {
+    return c.json({ error: "repoOwner, repoName, and name are required" }, 400);
+  }
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  try {
+    return c.json(await repo.create(ctx, body), 201);
+  } catch (e) {
+    if (e instanceof EnvironmentConflictError) {
+      return c.json({ error: e.message }, 409);
+    }
+    return c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+});
+
+app.get("/api/environments/:id", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireOrgRole(c, ["owner", "admin", "member"]);
+  if (roleError) return roleError;
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const env = await repo.get(ctx, c.req.param("id"));
+  if (!env) return c.json({ error: "Environment not found" }, 404);
+  return c.json(env);
+});
+
+app.put("/api/environments/:id", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  if (roleError) return roleError;
+
+  let body: EnvironmentProfilePatch;
+  try {
+    body = await c.req.json<EnvironmentProfilePatch>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const updated = await repo.update(ctx, c.req.param("id"), body);
+  if (!updated) return c.json({ error: "Environment not found" }, 404);
+  return c.json(updated);
+});
+
+app.delete("/api/environments/:id", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  if (roleError) return roleError;
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const ok = await repo.remove(ctx, c.req.param("id"));
+  if (!ok) return c.json({ error: "Environment not found" }, 404);
   return new Response(null, { status: 204 });
 });
 
