@@ -62,7 +62,7 @@ export interface ResolvedToken {
  * The JWT is used to authenticate as the GitHub App itself,
  * which can then request installation tokens.
  */
-async function generateAppJwt(credentials: GitHubAppCredentials): Promise<string> {
+export async function generateAppJwt(credentials: GitHubAppCredentials): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const expiration = now + JWT_EXPIRATION_MINUTES * 60;
 

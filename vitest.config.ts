@@ -21,6 +21,8 @@ export default defineWorkersConfig(async () => {
             bindings: {
               ALLOW_LOCAL_ORIGIN: '1',
               ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+              GITHUB_WEBHOOK_SECRET: 'test-webhook-secret',
+              GITHUB_APP_ID: '3542682',
             },
           },
         },

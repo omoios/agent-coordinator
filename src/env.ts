@@ -11,6 +11,9 @@ export type Env = {
   MODAL_API_SECRET: string;
   GITHUB_APP_ID: string;
   GITHUB_APP_PRIVATE_KEY: string;
+  // HMAC secret for verifying inbound GitHub App webhooks (POST /api/webhooks/github).
+  // Production: `wrangler secret put GITHUB_WEBHOOK_SECRET`. Dev/test: .dev.vars / bindings.
+  GITHUB_WEBHOOK_SECRET?: string;
   ENCRYPTION_KEY: string;
   ENCRYPTION_KEY_PREVIOUS?: string;
   // Set in dev/test (`.dev.vars`, vitest bindings); ABSENT in production
