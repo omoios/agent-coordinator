@@ -4,6 +4,15 @@ _Last updated: 2026-06-02. The GitHub App now drives cloning (no `GITHUB_CLONE_T
 bypass). This captures what's proven, the two environment blockers we hit, and how
 to run the full loop end-to-end._
 
+## ✅ Result — ran end-to-end on prod (2026-06-02)
+On Workers **Paid**, the deployed worker ran the complete loop: App-token clone
+(`git_sync_success: true`) → sandbox bridge connected over **native WS** → agent turn
+(`zai-coding-plan/glm-5.1`) → `execution.complete success` → durable run record in Neon
+(run `81f26516`, `completed`, `sandbox: modal`). The agent's reply named a real
+top-level repo file (`` `CLAUDE.md` ``), confirming the clone was genuine. This only
+works on the deployed worker — the local `wrangler dev`+tunnel WS limit (below) blocks
+the turn-stream locally.
+
 ## Proven this session
 - **GitHub App token clone on real Modal, no bypass** — `git_sync_success: true` on
   `omoios/resume-backend-webhooks` (App `3939828`, installation `137542073`). The
