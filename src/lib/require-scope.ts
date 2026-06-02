@@ -23,6 +23,8 @@ export const KNOWN_SCOPES = [
   "sessions:write",
   "sessions:stop",
   "sessions:connect",
+  "runs:read",
+  "runs:write",
   "secrets:read",
   "secrets:write",
   "audit:read",
@@ -31,12 +33,14 @@ export const KNOWN_SCOPES = [
 
 export type KnownScope = (typeof KNOWN_SCOPES)[number];
 
-/** Least-privilege default for self-minted keys: create/manage/stream your own runs. */
+/** Least-privilege default for self-minted keys: create/manage/stream/read your own runs. */
 export const DEFAULT_SCOPES: KnownScope[] = [
   "sessions:read",
   "sessions:write",
   "sessions:stop",
   "sessions:connect",
+  "runs:read",
+  "runs:write",
 ];
 
 export function isKnownScope(s: string): s is KnownScope {

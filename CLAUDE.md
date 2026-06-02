@@ -16,7 +16,7 @@ The downstream consumer pattern (a SaaS that calls this SDK) is documented in `d
 ## Common commands
 
 ```bash
-npm run dev                    # wrangler dev — local worker on http://localhost:8787 (or 8789, see .dev.vars)
+npm run dev                    # wrangler dev — local worker on http://localhost:8789 (matches BETTER_AUTH_URL in .dev.vars; the OAuth callback origin)
 npm run deploy                 # wrangler deploy to Cloudflare
 npm test                       # vitest run (Workers pool, miniflare, real DO + D1)
 npm run test:watch             # interactive

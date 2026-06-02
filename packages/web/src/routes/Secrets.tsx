@@ -8,6 +8,13 @@ import { useClient } from "../hooks/useClient.js";
  * server returns a list of keys + timestamps, never plaintext. Secrets
  * flow into spawning sandboxes as env vars and are encrypted at rest
  * under a HKDF-derived per-tenant AES-GCM key.
+ *
+ * FOLLOW-UP (T5 gateway): raw model-provider keys (ANTHROPIC_API_KEY,
+ * OPENAI_API_KEY, …) entered here are now STRIPPED from the sandbox env when the
+ * LiteLLM gateway is configured — the sandbox gets a run-scoped virtual key
+ * instead (see src/lib/litellm.ts). This page still *invites* raw provider keys;
+ * once the gateway is the default everywhere, provider keys should move to a
+ * gateway-managed "model provider keys" concept and be removed from this form.
  */
 export function Secrets() {
   const client = useClient();

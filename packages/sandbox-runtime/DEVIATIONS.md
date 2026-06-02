@@ -120,3 +120,28 @@ environment variables (see `bin/write-auth.js`). `auth`,
 `tools`, `plugins`, and `skills` are unchanged. The package remains compatible
 with the Modal infrastructure in `packages/modal-infra/`, which injects
 `TRACE_ID` into the sandbox env (see that package's DEVIATIONS).
+
+
+## Model credential path — LiteLLM gateway (T5)
+
+As of T5 the control plane no longer injects raw provider keys (`ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, …) into the sandbox when the LiteLLM gateway is configured.
+Instead `src/do/session-do.ts:doSpawn` mints a short-lived, **run-scoped LiteLLM
+virtual key** and injects:
+
+- `OPENAI_BASE_URL` → the LiteLLM gateway (`LITELLM_BASE_URL`)
+- `OPENAI_API_KEY`  → the run-scoped virtual key
+
+All raw provider secrets are stripped from `user_env_vars` first
+(`stripProviderSecrets`, `src/lib/litellm.ts`), so **no BYOK secret ever reaches
+the sandbox**. `bin/write-auth.js` maps `OPENAI_API_KEY` → the OpenCode `openai`
+provider as before, so the virtual key is registered automatically; the model
+client honours `OPENAI_BASE_URL`. The key is revoked when the sandbox is torn
+down or the session is deleted (`revokeModelKey`).
+
+**Deferred follow-up (intentional, option B):** populating the LiteLLM model
+route table (`infra/litellm/config.dev.yaml` has only the `dev-mock` route today;
+real routes follow `04-secrets-byok-litellm/model-routing-policy.md`) and mapping
+session model identifiers (`fireworks-ai/…`, `anthropic/…`) onto those routes so
+OpenCode's `openai` provider resolves real models through the gateway. Until then
+the plumbing + security invariant are in place and verified against `dev-mock`.

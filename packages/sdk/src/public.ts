@@ -9,6 +9,7 @@ export { Session, SessionsResource } from "./sessions.js";
 export { FilesResource } from "./files.js";
 export { SecretsResource } from "./secrets.js";
 export { AuthResource, ApiKeysResource } from "./auth.js";
+export { RunsResource } from "./runs.js";
 export type {
   CreateApiKeyInput,
   CreateApiKeyResult,
@@ -28,6 +29,12 @@ export type {
   Me,
   SessionRow,
   MessageRow,
+  RunRow,
+  RunEventRow,
+  RunDetail,
+  RunApproval,
+  RunDecision,
+  ApproveRunInput,
   SecretSummary,
   RepoSpec,
   CreateSessionInput,

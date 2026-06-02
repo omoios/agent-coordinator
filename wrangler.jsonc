@@ -4,6 +4,9 @@
   "compatibility_date": "2025-04-27",
   "main": "src/index.ts",
   "compatibility_flags": ["nodejs_compat"],
+  // NOTE: Better Auth's scrypt signup exceeds the Workers *Free* plan CPU cap
+  // (~10ms) → 1102 exceededCpu. `limits.cpu_ms` is rejected on Free; on Workers
+  // Paid, add `"limits": { "cpu_ms": 30000 }` so email/password signup works.
   "d1_databases": [
     {
       "binding": "DB",
@@ -56,12 +59,17 @@
   "vars": {
     "BETTER_AUTH_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk",
-    "GITHUB_APP_ID": "3542682",
+    "GITHUB_APP_ID": "3939828",
     "CONTROL_PLANE_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "MODAL_API_URL": "https://omoios--open-inspect",
-    "ALLOWED_ORIGINS": "http://localhost:5173",
+    "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174",
     // Repo-entitlement gate: "shadow" = log/audit would-be denials but allow.
     // Flip to "enforce" only AFTER installations are linked via /api/github/setup.
-    "ENTITLEMENT_ENFORCE": "shadow"
+    "ENTITLEMENT_ENFORCE": "shadow",
+    // LiteLLM gateway (Railway: litellm-gateway). Pairs with the LITELLM_MASTER_KEY
+    // secret; together they make isGatewayConfigured()=true so doSpawn mints a
+    // run-scoped virtual key + routes the sandbox's OPENAI_BASE_URL here. Raw BYOK
+    // is still injected unless LITELLM_STRIP_BYOK="1" (left unset = safe rollout).
+    "LITELLM_BASE_URL": "https://litellm.omoios.dev"
   }
 }

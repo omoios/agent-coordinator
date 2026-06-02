@@ -29,6 +29,14 @@
  *
  * OAuth tokens (written as sentinel, real token stays in env):
  *   OPENAI_OAUTH_REFRESH_TOKEN → openai         (oauth)
+ *
+ * LiteLLM gateway (T5): when the control plane runs a sandbox through the
+ * gateway it injects OPENAI_BASE_URL (the gateway URL) + OPENAI_API_KEY (a
+ * short-lived, run-scoped virtual key) and strips all raw provider keys. The
+ * OPENAI_API_KEY mapping below then registers the virtual key as the `openai`
+ * provider, and the model client honours OPENAI_BASE_URL — so the agent reaches
+ * models only through the gateway, never with a raw BYOK secret. See
+ * src/lib/litellm.ts + DEVIATIONS.md ("Model credential path").
  */
 
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, renameSync, existsSync } from "node:fs";

@@ -22,8 +22,9 @@ export const auth = betterAuth({
     organization({ teams: { enabled: false } }),
   ],
   emailAndPassword: { enabled: true, requireEmailVerification: false },
+  account: { encryptOAuthTokens: true },
   socialProviders: {
-    github: { clientId: "stub", clientSecret: "stub" },
+    github: { clientId: "stub", clientSecret: "stub", scope: ["repo"] },
   },
   accountLinking: { enabled: true, trustedProviders: ["github"] },
 });

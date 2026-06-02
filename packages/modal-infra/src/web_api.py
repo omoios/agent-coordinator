@@ -60,7 +60,9 @@ def _resolve_clone_token() -> str | None:
     """Resolve a VCS clone token based on SCM_PROVIDER.
 
     - "gitlab": reads GITLAB_ACCESS_TOKEN from the environment.
-    - "github" (default): generates a short-lived GitHub App installation token.
+    - "github" (default): a hardcoded PAT in GITHUB_CLONE_TOKEN (the pre-App
+      path — works without a GitHub App installation) takes precedence;
+      otherwise generates a short-lived GitHub App installation token.
 
     Returns None if credentials are missing or token generation fails.
     """
@@ -73,6 +75,13 @@ def _resolve_clone_token() -> str | None:
         if not token:
             log.warn("gitlab.token_missing")
         return token
+
+    # GitHub: prefer a hardcoded clone PAT (bypasses the App entirely). Mirrors
+    # the gitlab hardcoded-token path; the App resolver below is the fallback.
+    hardcoded = os.environ.get("GITHUB_CLONE_TOKEN")
+    if hardcoded:
+        log.info("github.clone_token.hardcoded")
+        return hardcoded
 
     try:
         app_id = os.environ.get("GITHUB_APP_ID")

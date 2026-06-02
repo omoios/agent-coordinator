@@ -3,6 +3,7 @@ import type { Me, StreamEvent } from "./types.js";
 import { SessionsResource } from "./sessions.js";
 import { SecretsResource } from "./secrets.js";
 import { AuthResource } from "./auth.js";
+import { RunsResource } from "./runs.js";
 
 const DEFAULT_URL = "https://agent-coordinator.kevin-c73.workers.dev";
 
@@ -42,6 +43,7 @@ export class AgentCoordinator {
   readonly sessions: SessionsResource;
   readonly secrets: SecretsResource;
   readonly auth: AuthResource;
+  readonly runs: RunsResource;
 
   /** @internal — exposed for resources to share the configured fetch. */
   readonly _fetch: typeof fetch;
@@ -65,6 +67,7 @@ export class AgentCoordinator {
     this.sessions = new SessionsResource(this);
     this.secrets = new SecretsResource(this);
     this.auth = new AuthResource(this);
+    this.runs = new RunsResource(this);
   }
 
   /** Sanity check — returns the userId/organizationId the api-key resolves to. */

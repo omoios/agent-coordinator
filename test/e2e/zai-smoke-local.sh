@@ -7,12 +7,12 @@ set -euo pipefail
 #   -> create session bound to the model -> spawn -> send prompt -> poll reply.
 #
 # Usage:
-#   npm run dev                       # in another terminal (worker on :8787)
+#   npm run dev                       # in another terminal (worker on :8789)
 #   export ZAI_API_KEY="<your real key>"
 #   bash test/e2e/zai-smoke-local.sh
 #
 # Env overrides:
-#   CONTROL_PLANE_URL  default http://localhost:8787
+#   CONTROL_PLANE_URL  default http://localhost:8789
 #   REPO_OWNER/REPO_NAME  default omoios/agent-coordinator
 #   MODEL              default zai-coding-plan/glm-5.1
 #   PROMPT             default "Name three primary colors, comma-separated."
@@ -28,7 +28,7 @@ set -euo pipefail
 #      to a deployed or tunneled URL the Modal sandbox can reach.
 # ─────────────────────────────────────────────────────────────────────────────
 
-CONTROL_PLANE_URL="${CONTROL_PLANE_URL:-http://localhost:8787}"
+CONTROL_PLANE_URL="${CONTROL_PLANE_URL:-http://localhost:8789}"
 REPO_OWNER="${REPO_OWNER:-omoios}"
 REPO_NAME="${REPO_NAME:-agent-coordinator}"
 MODEL="${MODEL:-zai-coding-plan/glm-5.1}"
