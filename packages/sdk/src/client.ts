@@ -4,6 +4,7 @@ import { SessionsResource } from "./sessions.js";
 import { SecretsResource } from "./secrets.js";
 import { EnvironmentsResource } from "./environments.js";
 import { AuthResource } from "./auth.js";
+import { RunsResource } from "./runs.js";
 
 const DEFAULT_URL = "https://agent-coordinator.kevin-c73.workers.dev";
 
@@ -44,6 +45,7 @@ export class AgentCoordinator {
   readonly secrets: SecretsResource;
   readonly environments: EnvironmentsResource;
   readonly auth: AuthResource;
+  readonly runs: RunsResource;
 
   /** @internal — exposed for resources to share the configured fetch. */
   readonly _fetch: typeof fetch;
@@ -68,6 +70,7 @@ export class AgentCoordinator {
     this.secrets = new SecretsResource(this);
     this.environments = new EnvironmentsResource(this);
     this.auth = new AuthResource(this);
+    this.runs = new RunsResource(this);
   }
 
   /** Sanity check — returns the userId/organizationId the api-key resolves to. */

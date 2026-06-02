@@ -1,9 +1,18 @@
 import { type Env } from "../env";
 import { createDb } from "../db/schema";
+import { withPgDb } from "../db/pg/client";
+import { agentRuns, agentRunEvents } from "../db/pg/schema";
+import { eq } from "drizzle-orm";
 import { isRepoEntitled } from "../lib/repo-entitlement";
 import { providerUsage } from "../db/app-schema";
 import { createSecretRepo } from "../lib/secret-repo";
 import { SecretError } from "../lib/crypto";
+import {
+  isGatewayConfigured,
+  mintRunVirtualKey,
+  revokeRunVirtualKey,
+  stripProviderSecrets,
+} from "../lib/litellm";
 import {
   resolveInstallationToken,
   type GitHubAppCredentials,
@@ -74,6 +83,27 @@ export class SessionDO implements DurableObject {
     } catch {
       /* column already present */
     }
+    // Attribution columns (T1 durable run record): the human + api-key that
+    // initiated the run, threaded from POST /api/sessions → DO /init. Additive
+    // for DOs created before T1; the run flush reads them.
+    try {
+      this.sql.exec("ALTER TABLE session ADD COLUMN actor_user_id TEXT");
+    } catch {
+      /* column already present */
+    }
+    try {
+      this.sql.exec("ALTER TABLE session ADD COLUMN api_key_id TEXT");
+    } catch {
+      /* column already present */
+    }
+    // Run-scoped LiteLLM virtual key (T5). Stored so it can be revoked on
+    // stop/cleanup; deliberately NOT selected by getSandboxState so it never
+    // leaks via ?action=state. Additive for DOs created before T5.
+    try {
+      this.sql.exec("ALTER TABLE sandbox_state ADD COLUMN litellm_virtual_key TEXT");
+    } catch {
+      /* column already present */
+    }
     this.initKeepalive();
   }
 
@@ -90,6 +120,8 @@ export class SessionDO implements DurableObject {
         repo_id TEXT,
         installation_id INTEGER,
         organization_id TEXT,
+        actor_user_id TEXT,
+        api_key_id TEXT,
         base_branch TEXT DEFAULT 'main',
         branch_name TEXT,
         base_sha TEXT,
@@ -183,6 +215,7 @@ export class SessionDO implements DurableObject {
         tunnel_urls TEXT,
         ttyd_url TEXT,
         ttyd_token TEXT,
+        litellm_virtual_key TEXT,
         created_at INTEGER DEFAULT (unixepoch('subsecond'))
       )
     `);
@@ -560,8 +593,13 @@ export class SessionDO implements DurableObject {
           isProcessing: false,
           messageId: event.messageId as string || null,
         });
-        this.reconcileSessionStatusAfterExecution(event.success !== false);
+        this.reconcileSessionStatusAfterExecution(execSuccess);
         this.scheduleInactivityCheck();
+        // Durable run snapshot on a terminal transition. waitUntil keeps the DO
+        // alive until the flush settles without blocking the event ack/broadcast.
+        this.ctx.waitUntil(
+          this.flushRunToPostgres(execSuccess ? "completed" : "failed"),
+        );
         break;
       }
 
@@ -758,6 +796,23 @@ export class SessionDO implements DurableObject {
               headers: { "Content-Type": "application/json" },
             });
           }
+          if (action === "__flush_preview") {
+            // Dev/test-only (hard-gated to local by the check at the top of this
+            // method). Returns the exact run record buildRunRecord would flush,
+            // WITHOUT touching Postgres — the observation seam for the run-flush
+            // unit test, which can't reach pg0 from the Workers pool.
+            const status = url.searchParams.get("status") ?? "completed";
+            const record = this.buildRunRecord(status);
+            if (!record) {
+              return new Response(JSON.stringify({ error: "no session to snapshot" }), {
+                status: 404,
+                headers: { "Content-Type": "application/json" },
+              });
+            }
+            return new Response(JSON.stringify(record), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
           // Standard POST routes (only if no action param matched above)
           if (segments.length === 1 && segments[0] === "messages") {
             const body = await request.json<{
@@ -768,6 +823,18 @@ export class SessionDO implements DurableObject {
           }
           if (segments.length === 1 && segments[0] === "stop") {
             return this.stopExecution();
+          }
+          if (segments.length === 1 && segments[0] === "flush") {
+            // Final durable snapshot before the session is deleted. The Worker
+            // forwards this (best-effort) so a run captured at delete time is
+            // still queryable. Idempotent with the terminal-transition flushes.
+            await this.flushRunToPostgres("deleted");
+            // Session is going away — revoke the run-scoped model key now rather
+            // than waiting for the inactivity teardown.
+            await this.revokeModelKey();
+            return new Response(JSON.stringify({ flushed: true }), {
+              headers: { "Content-Type": "application/json" },
+            });
           }
           if (segments.length === 1 && segments[0] === "files") {
             return this.handleFilePut(request);
@@ -866,6 +933,172 @@ export class SessionDO implements DurableObject {
       }).catch(() => {});
     } catch {
       // Non-blocking — never let cost persistence fail the prompt path
+    }
+  }
+
+  // ── Durable run record (T1) ────────────────────────────────────────────────
+  // The per-DO SQLite is authoritative-but-ephemeral: when the DO hibernates or
+  // is reclaimed the run's metadata + event log are gone. On every terminal
+  // transition we snapshot a run row + its events into Postgres so they survive
+  // and become queryable per tenant. Run == session (1:1) — see the ADR in
+  // src/db/pg/schema.ts.
+  /**
+   * Build the durable run record from the DO's authoritative SQLite state.
+   * Pure read — no Postgres, no mutation — so it is unit-testable and reused by
+   * the flush. Returns null when there is no session row to snapshot.
+   */
+  private buildRunRecord(status: string): {
+    run: typeof agentRuns.$inferInsert;
+    events: (typeof agentRunEvents.$inferInsert)[];
+  } | null {
+    const session = this.getSession();
+    if (!session) return null;
+
+    const meta = [
+      ...this.sql.exec(
+        "SELECT actor_user_id, api_key_id, created_at, base_branch FROM session WHERE id = ?",
+        session.id,
+      ),
+    ][0];
+
+    const costRow = [
+      ...this.sql.exec("SELECT total_cost FROM sandbox_state WHERE id = 'default'"),
+    ][0];
+    const modelSpendUsd =
+      costRow && costRow.total_cost != null ? Number(costRow.total_cost) : 0;
+
+    // created_at is unixepoch('subsecond') — seconds with a fractional part.
+    const createdAtSec =
+      meta && meta.created_at != null ? Number(meta.created_at) : Date.now() / 1000;
+    const nowMs = Date.now();
+    const runtimeMs = Math.max(0, Math.round(nowMs - createdAtSec * 1000));
+
+    const eventRows = [
+      ...this.sql.exec(
+        "SELECT type, data, created_at FROM events ORDER BY created_at ASC, rowid ASC",
+      ),
+    ];
+
+    // Best-effort enrichment from the event stream: a PR url and a tests status
+    // if the run produced them. Both are real fields off the wire — never
+    // fabricated — and stay null when absent.
+    let prUrl: string | null = null;
+    let testsStatus: string | null = null;
+    for (const row of eventRows) {
+      const raw = typeof row.data === "string" ? row.data : null;
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const candidate = parsed.prUrl ?? parsed.pr_url;
+        if (typeof candidate === "string" && candidate.length > 0) prUrl = candidate;
+        if (parsed.type === "smoke_test" && typeof parsed.result === "string") {
+          testsStatus = parsed.result;
+        }
+      } catch {
+        /* non-JSON event payload — skip enrichment for this row */
+      }
+    }
+
+    const tenantId = session.organization_id || "";
+    const run: typeof agentRuns.$inferInsert = {
+      runId: session.id,
+      tenantId,
+      repoOwner: session.repo_owner || null,
+      repoName: session.repo_name || null,
+      baseBranch: meta && meta.base_branch ? String(meta.base_branch) : session.base_branch,
+      actorUserId: meta && meta.actor_user_id ? String(meta.actor_user_id) : null,
+      apiKeyId: meta && meta.api_key_id ? String(meta.api_key_id) : null,
+      status,
+      prUrl,
+      testsStatus,
+      runtimeMs,
+      modelSpendUsd,
+      sandboxProvider: "modal",
+      traceId: this.correlation?.trace_id ?? null,
+      createdAt: new Date(Math.round(createdAtSec * 1000)),
+      updatedAt: new Date(nowMs),
+    };
+
+    const events: (typeof agentRunEvents.$inferInsert)[] = eventRows.map((row, i) => ({
+      runId: session.id,
+      tenantId,
+      type: String(row.type),
+      data: typeof row.data === "string" ? row.data : null,
+      seq: i,
+      createdAt:
+        row.created_at != null ? new Date(Math.round(Number(row.created_at) * 1000)) : new Date(nowMs),
+    }));
+
+    return { run, events };
+  }
+
+  /**
+   * Snapshot the run + its events into Postgres. Best-effort and non-blocking:
+   * any failure (no Hyperdrive binding, connection error, partial DO state) is
+   * logged and swallowed so it can NEVER block or fail the live run. Idempotent
+   * — re-flushing the same run upserts the row and replaces its events.
+   */
+  private async flushRunToPostgres(status: string): Promise<void> {
+    try {
+      // Ops/test kill-switch: when set, skip the Postgres write entirely (the
+      // run already happened — durability is best-effort). Set in the vitest
+      // pool so the suite never opens real pg connections (per-flush connection
+      // churn against the locally-emulated Hyperdrive exhausts ephemeral ports
+      // and destabilizes the runtime); the real write is verified via acdev.
+      if (this.env.RUN_FLUSH_DISABLED === "1") return;
+      const connectionString = this.env.HYPERDRIVE?.connectionString;
+      if (!connectionString) {
+        // No Postgres configured (e.g. pre-PG deploy) — skip.
+        return;
+      }
+      const record = this.buildRunRecord(status);
+      if (!record) return;
+      const { run, events } = record;
+
+      await withPgDb(connectionString, async (db) => {
+        await db.transaction(async (tx) => {
+          await tx
+            .insert(agentRuns)
+            .values(run)
+            .onConflictDoUpdate({
+              target: agentRuns.runId,
+              set: {
+                tenantId: run.tenantId,
+                repoOwner: run.repoOwner,
+                repoName: run.repoName,
+                baseBranch: run.baseBranch,
+                actorUserId: run.actorUserId,
+                apiKeyId: run.apiKeyId,
+                status: run.status,
+                prUrl: run.prUrl,
+                testsStatus: run.testsStatus,
+                runtimeMs: run.runtimeMs,
+                modelSpendUsd: run.modelSpendUsd,
+                sandboxProvider: run.sandboxProvider,
+                traceId: run.traceId,
+                updatedAt: run.updatedAt,
+              },
+            });
+          // Replace the event log so re-flushes don't duplicate rows.
+          await tx.delete(agentRunEvents).where(eq(agentRunEvents.runId, run.runId));
+          if (events.length > 0) {
+            await tx.insert(agentRunEvents).values(events);
+          }
+        });
+      });
+
+      this.log.info("run.flushed", {
+        run_id: run.runId,
+        status,
+        events: events.length,
+        model_spend_usd: run.modelSpendUsd,
+      });
+    } catch (err) {
+      // Never propagate — the run already happened; durability is best-effort.
+      this.log.error("run.flush.error", {
+        status,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -1131,6 +1364,9 @@ export class SessionDO implements DurableObject {
         // Socket may be closed
       }
     }
+
+    // Durable run snapshot on user stop. Best-effort; never blocks the response.
+    this.ctx.waitUntil(this.flushRunToPostgres("stopped"));
 
     return new Response(JSON.stringify({ stopped: true, messageId: proc.id }), {
       status: 200,
@@ -1426,10 +1662,19 @@ export class SessionDO implements DurableObject {
 
       this.broadcastToClients({ type: "sandbox_status", status: "spawning" });
 
-      // ── Resolve GitHub App installation token for clone/push ─────────────────
-      // Security: Use server-side installation token, NOT user OAuth token
+      // ── Resolve git clone token ──────────────────────────────────────────────
+      // Primary: a hardcoded clone PAT (GITHUB_CLONE_TOKEN), the pre-GitHub-App
+      // path — bypasses the App entirely so cloning works without an installation.
+      // Fallback: the GitHub App installation token (server-side, never the user's
+      // OAuth token). The App path is retained for when we circle back to it.
       let cloneToken: string | undefined;
-      if (env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY) {
+      if (env.GITHUB_CLONE_TOKEN) {
+        cloneToken = env.GITHUB_CLONE_TOKEN;
+        this.log.info("github.clone_token.hardcoded", {
+          sandbox_id: sbxId,
+          source: "GITHUB_CLONE_TOKEN", // name only — never the value
+        });
+      } else if (env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY) {
         // Defense-in-depth entitlement re-check. Only for sessions bound to an
         // installation at create (installation_id present). The binding may have
         // been revoked between create and /start. Grandfathered sessions
@@ -1508,8 +1753,55 @@ export class SessionDO implements DurableObject {
         PYTHONUNBUFFERED: "1",
       };
 
+      // ── Model credential path (T5) ────────────────────────────────────────
+      // When the LiteLLM gateway is configured, mint a short-lived, run-scoped
+      // virtual key and inject it (as OPENAI_API_KEY) + OPENAI_BASE_URL. Raw
+      // provider keys are stripped ONLY when LITELLM_STRIP_BYOK="1" — the no-raw-
+      // key end-state. Until the gateway's route table actually serves the
+      // session's model, stripping would leave the agent with no working
+      // credential, so by default we KEEP BYOK (the model still runs) while the
+      // gateway env rides alongside for gateway-routed models.
+      // Fail-closed: a mint failure throws (the outer catch fails the spawn).
+      let sandboxSecrets = tenantSecrets;
+      const modelEnv: Record<string, string> = {};
+      if (isGatewayConfigured(env)) {
+        const virtualKey = await mintRunVirtualKey(env, {
+          runId: session.id,
+          tenantId: session.organization_id,
+          traceId: this.correlation?.trace_id ?? null,
+        });
+        this.sql.exec(
+          "UPDATE sandbox_state SET litellm_virtual_key = ? WHERE id = 'default'",
+          virtualKey,
+        );
+        let stripped: string[] = [];
+        if (env.LITELLM_STRIP_BYOK === "1") {
+          const result = stripProviderSecrets(tenantSecrets);
+          sandboxSecrets = result.sanitized;
+          stripped = result.stripped;
+        }
+        modelEnv.OPENAI_BASE_URL = env.LITELLM_BASE_URL ?? "";
+        modelEnv.OPENAI_API_KEY = virtualKey;
+        this.log.info("model.gateway.key_minted", {
+          sandbox_id: sbxId,
+          run_id: session.id,
+          organization_id: session.organization_id,
+          base_url: env.LITELLM_BASE_URL,
+          injected: ["OPENAI_BASE_URL", "OPENAI_API_KEY"],
+          byok_stripped: env.LITELLM_STRIP_BYOK === "1",
+          stripped_provider_keys: stripped, // names only, never values
+        });
+      } else {
+        this.log.warn("model.gateway.not_configured", {
+          sandbox_id: sbxId,
+          organization_id: session.organization_id,
+          message:
+            "LITELLM_BASE_URL/LITELLM_MASTER_KEY unset — legacy raw-BYOK path; set the gateway to remove provider keys from the sandbox",
+        });
+      }
+
       // Log tenant secret injection for observability (key names only, never values)
-      const secretKeys = Object.keys(tenantSecrets);
+      const secretKeys = Object.keys(sandboxSecrets);
       if (secretKeys.length > 0) {
         this.log.info("secrets.injected", {
           count: secretKeys.length,
@@ -1520,20 +1812,9 @@ export class SessionDO implements DurableObject {
           repo_name: session.repo_name,
           scope: (session.repo_owner && session.repo_name) ? "repo" : "org",
         });
-        const sharedKeys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
-        for (const shared of sharedKeys) {
-          if (tenantSecrets[shared]) {
-            this.log.warn("secrets.conflict_with_shared", {
-              key: shared,
-              sandbox_id: sbxId,
-              organization_id: session.organization_id,
-              message: `Tenant ${shared} may be overridden by shared Modal llm-secrets`,
-            });
-          }
-        }
       }
 
-      const excludedKeys = Object.keys(tenantSecrets).filter((k) =>
+      const excludedKeys = Object.keys(sandboxSecrets).filter((k) =>
         RESERVED_SYSTEM_KEYS.has(k),
       );
       if (excludedKeys.length > 0) {
@@ -1545,9 +1826,9 @@ export class SessionDO implements DurableObject {
         });
       }
 
-      // Merge tenant secrets into a user_env_vars payload filtered through
-      // reserved-key protection (user secrets cannot shadow system keys).
-      const mergedUserEnvVars = this.buildSandboxEnvVars(tenantSecrets, {});
+      // Merge sanitized tenant secrets (user vars) with the gateway model env
+      // (system vars — authoritative, cannot be shadowed by user secrets).
+      const mergedUserEnvVars = this.buildSandboxEnvVars(sandboxSecrets, modelEnv);
 
       // Log provider derivation for multi-tenant observability
       const canonicalModel = session.model;
@@ -1968,11 +2249,37 @@ export class SessionDO implements DurableObject {
       this.log.error("sandbox.stop.error", { error });
     }
 
+    // Revoke the run-scoped LiteLLM virtual key (best-effort) — the model
+    // credential must not outlive the sandbox it was minted for.
+    await this.revokeModelKey();
+
     this.sql.exec(
       "UPDATE sandbox_state SET status = 'stopped' WHERE id = 'default'",
     );
     this.broadcastToClients({ type: "sandbox_status", status: "stopped" });
 }
+
+  /**
+   * Revoke + clear the run-scoped LiteLLM virtual key, if one was minted.
+   * Best-effort and idempotent (a second call is a no-op once the column is
+   * cleared); never throws — revocation is hygiene, not part of the live path.
+   */
+  private async revokeModelKey(): Promise<void> {
+    try {
+      const row = [
+        ...this.sql.exec("SELECT litellm_virtual_key FROM sandbox_state WHERE id = 'default'"),
+      ][0];
+      const key = row?.litellm_virtual_key;
+      if (typeof key !== "string" || key.length === 0) return;
+      const ok = await revokeRunVirtualKey(this.env, key);
+      this.sql.exec("UPDATE sandbox_state SET litellm_virtual_key = NULL WHERE id = 'default'");
+      this.log.info("model.gateway.key_revoked", { ok });
+    } catch (err) {
+      this.log.error("model.gateway.revoke_error", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
 
 // ── Test / debug helpers ──────────────────────────────────────────────────
 
@@ -2050,6 +2357,8 @@ private async handleSessionInit(request: Request): Promise<Response> {
       model?: string | null;
       reasoning_effort?: string | null;
       installation_id?: number | null;
+      actor_user_id?: string | null;
+      api_key_id?: string | null;
     }>();
 
     if (!body.session_id || !body.organization_id) {
@@ -2065,8 +2374,9 @@ private async handleSessionInit(request: Request): Promise<Response> {
     this.sql.exec(
       `INSERT OR REPLACE INTO session
         (id, session_name, title, repo_owner, repo_name, base_branch,
-         organization_id, model, reasoning_effort, installation_id, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created')`,
+         organization_id, model, reasoning_effort, installation_id,
+         actor_user_id, api_key_id, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created')`,
       body.session_id,
       body.session_id,
       body.title ?? null,
@@ -2077,6 +2387,8 @@ private async handleSessionInit(request: Request): Promise<Response> {
       body.model ?? null,
       body.reasoning_effort ?? null,
       body.installation_id ?? null,
+      body.actor_user_id ?? null,
+      body.api_key_id ?? null,
     );
 
     this.sessionId = body.session_id;

@@ -8,6 +8,27 @@
       "when": 1780393066436,
       "tag": "0000_icy_spectrum",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1780407805493,
+      "tag": "0001_same_moondragon",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1780407820521,
+      "tag": "0002_early_imperial_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1780412465935,
+      "tag": "0003_slow_joystick",
+      "breakpoints": true
     }
   ]
 }

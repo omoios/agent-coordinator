@@ -9,7 +9,7 @@
 #   bash test/e2e/comprehensive-smoke.sh
 #
 # For local dev:
-#   export BASE_URL="http://localhost:8787"
+#   export BASE_URL="http://localhost:8789"
 #   bash test/e2e/comprehensive-smoke.sh
 #
 # Requirements: curl 8.7.1+, python3, openssl, uuidgen, websocat 1.14.1+

@@ -13,6 +13,8 @@ import { NewSession } from "./routes/NewSession.js";
 import { EmptyState } from "./routes/EmptyState.js";
 import { Secrets } from "./routes/Secrets.js";
 import { Environments } from "./routes/Environments.js";
+import { Runs } from "./routes/Runs.js";
+import { RunDetail } from "./routes/RunDetail.js";
 
 const rootRoute = createRootRoute({
   component: () => <Outlet />,
@@ -67,6 +69,18 @@ const environmentsRoute = createRoute({
   component: Environments,
 });
 
+const runsRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: "/runs",
+  component: Runs,
+});
+
+const runDetailRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: "/runs/$runId",
+  component: RunDetail,
+});
+
 const routeTree = rootRoute.addChildren([
   settingsRoute,
   appLayoutRoute.addChildren([
@@ -75,6 +89,8 @@ const routeTree = rootRoute.addChildren([
     sessionViewRoute,
     secretsRoute,
     environmentsRoute,
+    runsRoute,
+    runDetailRoute,
   ]),
 ]);
 

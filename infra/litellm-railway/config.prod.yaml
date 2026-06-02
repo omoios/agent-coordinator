@@ -1,0 +1,28 @@
+# LiteLLM proxy config — PROD (Railway: litellm-gateway / litellm.omoios.dev).
+#
+# Mirrors infra/litellm/config.dev.yaml. Routes are env-keyed (os.environ/…) so
+# NO secrets live in this file or the image — they arrive as Railway service
+# variables (LITELLM_MASTER_KEY, ZAI_CODING_PLAN) and DATABASE_URL (Neon).
+#
+# `dev-mock` short-circuits via mock_response (no provider call), so /health and
+# the full virtual-key path can be exercised without spending. `glm-5.1` is the
+# first real route (Z.ai GLM coding plan, OpenAI-compatible).
+model_list:
+  - model_name: dev-mock
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: os.environ/OPENAI_API_KEY
+      mock_response: "pong-from-litellm"
+
+  - model_name: glm-5.1
+    litellm_params:
+      model: openai/glm-5.1
+      api_base: https://api.z.ai/api/coding/paas/v4
+      api_key: os.environ/ZAI_CODING_PLAN
+
+general_settings:
+  # Admin key used to mint per-run virtual keys (POST /key/generate).
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+litellm_settings:
+  drop_params: true

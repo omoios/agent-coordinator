@@ -10,7 +10,7 @@
 #   bash test/e2e/full-usage-smoke.sh
 #
 # Or for local dev:
-#   export BASE_URL="http://localhost:8787"
+#   export BASE_URL="http://localhost:8789"
 #   bash test/e2e/full-usage-smoke.sh
 #
 # Requirements: curl, python3, openssl

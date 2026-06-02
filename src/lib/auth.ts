@@ -17,12 +17,24 @@ export function createAuth(env: {
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   ALLOW_LOCAL_ORIGIN?: string;
+  /** Comma-separated browser origins (the web/chat frontends). Trusted for the
+   *  OAuth `callbackURL` redirect so social sign-in can return to the SPA. */
+  ALLOWED_ORIGINS?: string;
 }) {
   const db = createDb(env.DB);
 
   let auth: { api: Record<string, unknown> };
 
-  const trustedOrigins = env.ALLOW_LOCAL_ORIGIN === "1" ? ["http://localhost"] : [];
+  // Trust the configured browser frontends so Better Auth allows them as
+  // social-login `callbackURL` targets. Local dev keeps the bare-localhost
+  // entry (cookies are not port-scoped) so any localhost port works.
+  const trustedOrigins = [
+    ...(env.ALLOW_LOCAL_ORIGIN === "1" ? ["http://localhost"] : []),
+    ...(env.ALLOWED_ORIGINS ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  ];
 
   auth = betterAuth({
     secret: env.BETTER_AUTH_SECRET,
@@ -76,16 +88,37 @@ export function createAuth(env: {
       enabled: true,
       requireEmailVerification: false,
     },
+    // Encrypt OAuth access/refresh tokens at rest (AES-256-GCM, keyed by
+    // BETTER_AUTH_SECRET). The GitHub token is stored ciphered in `account`;
+    // read it back only via `auth.api.getAccessToken` (which decrypts).
+    account: {
+      encryptOAuthTokens: true,
+    },
     socialProviders: {
       github: {
         clientId: env.GITHUB_CLIENT_ID,
         clientSecret: env.GITHUB_CLIENT_SECRET,
         redirectURI: `${env.BETTER_AUTH_URL}/api/auth/callback/github`,
+        // Beyond the default identity scopes (read:user, user:email), request
+        // `repo` so the stored token can list and create the user's repos.
+        scope: ["repo"],
       },
     },
     accountLinking: {
       enabled: true,
       trustedProviders: ["github"],
+    },
+    // The browser frontends (chat :5174, web :5173) are a DIFFERENT origin from
+    // this worker, so auth cookies — including the short-lived OAuth `state`
+    // cookie — must survive cross-site requests. SameSite=Lax is dropped on the
+    // cross-site top-level redirect back from GitHub (→ "State not found"), so
+    // we set SameSite=None; Secure. Chrome treats http://localhost as a secure
+    // context, so Secure cookies work in local dev too.
+    advanced: {
+      defaultCookieAttributes: {
+        sameSite: "none",
+        secure: true,
+      },
     },
     cookieCache: {
       enabled: false,

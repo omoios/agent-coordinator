@@ -17,6 +17,15 @@ model_list:
       # calling any provider, so `acdev verify` needs zero real keys.
       mock_response: "pong-from-litellm"
 
+  # Z.ai GLM coding plan (OpenAI-compatible). Real model behind the gateway —
+  # used for the end-to-end verification (text + tool calls + thinking). The key
+  # comes from infra/litellm/.env (ZAI_CODING_PLAN), so it never lands in git.
+  - model_name: glm-5.1
+    litellm_params:
+      model: openai/glm-5.1
+      api_base: https://api.z.ai/api/coding/paas/v4
+      api_key: os.environ/ZAI_CODING_PLAN
+
   # - model_name: coding.default
   #   litellm_params:
   #     model: anthropic/claude-3-5-sonnet-20241022

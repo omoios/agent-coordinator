@@ -93,7 +93,7 @@ export function Settings() {
           type="text"
           value={draftUrl}
           onChange={(e) => setDraftUrl(e.target.value)}
-          placeholder="http://localhost:8787"
+          placeholder="http://localhost:8789"
           className="input"
         />
       </Field>

@@ -62,6 +62,26 @@ export interface EnvironmentProfile {
   updatedAt: string;
 }
 
+/** A durable run record (T1/T2). Mirrors the worker's `agent_runs` row. */
+export interface RunRow {
+  runId: string;
+  tenantId: string;
+  repoOwner: string | null;
+  repoName: string | null;
+  baseBranch: string | null;
+  actorUserId: string | null;
+  apiKeyId: string | null;
+  status: string;
+  prUrl: string | null;
+  testsStatus: string | null;
+  runtimeMs: number | null;
+  modelSpendUsd: number;
+  sandboxProvider: string;
+  traceId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface EnvironmentInput {
   repoOwner: string;
   repoName: string;
@@ -86,6 +106,43 @@ export interface EnvironmentSecretStatus {
   required: string[];
   present: string[];
   missing: string[];
+}
+
+/** One flushed event in a run's log (`agent_run_events`). */
+export interface RunEventRow {
+  id: number;
+  runId: string;
+  tenantId: string;
+  type: string;
+  data: string | null;
+  seq: number;
+  createdAt: string;
+}
+
+/** A review decision on a run (`agent_run_approvals`, T6). */
+export type RunDecision = "approved" | "changes_requested" | "discarded";
+
+export interface RunApproval {
+  id: number;
+  runId: string;
+  tenantId: string;
+  reviewerUserId: string | null;
+  reviewerApiKeyId: string | null;
+  decision: RunDecision;
+  comment: string | null;
+  createdAt: string;
+}
+
+/** Input for `runs.approve(id, …)`. */
+export interface ApproveRunInput {
+  decision: RunDecision;
+  comment?: string;
+}
+
+/** A run plus its ordered event log and review-decision history. */
+export interface RunDetail extends RunRow {
+  events: RunEventRow[];
+  approvals: RunApproval[];
 }
 
 /** Shorthand for repo info in `sessions.create()`. Either:
