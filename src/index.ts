@@ -15,6 +15,15 @@ import { createSecretRepo, parseRepoSlug } from "./lib/secret-repo";
 import { isRepoEntitled } from "./lib/repo-entitlement";
 import { getInstallation, listInstallationRepositories } from "./lib/github-app-client";
 import { verifyGithubSignature, handleGithubWebhookEvent } from "./lib/github-webhook";
+import {
+  requireScope,
+  isKnownScope,
+  scopesToPermissions,
+  DEFAULT_SCOPES,
+  hasScopes,
+  type Scopes,
+  type PrincipalKind,
+} from "./lib/require-scope";
 import { createLogger, type Logger } from "./lib/logger";
 import {
   correlationFromHeaders,
@@ -50,6 +59,10 @@ type Variables = {
   organizationId: string;
   correlation: CorrelationContext;
   log: Logger;
+  // Set by requireAuth: the principal kind and (for api-key principals) the
+  // verified scopes. requireScope() reads these. null scopes = grandfathered.
+  principalKind: PrincipalKind;
+  scopes: Scopes;
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -147,7 +160,11 @@ async function requireAuth(
         verifyApiKey(p: { body: { key: string } }): Promise<{
           valid: boolean;
           error: { code: string; message?: string } | null;
-          key: { referenceId: string; metadata: Record<string, unknown> | string | null } | null;
+          key: {
+            referenceId: string;
+            metadata: Record<string, unknown> | string | null;
+            permissions?: Record<string, string[]> | string | null;
+          } | null;
         }>;
       }).verifyApiKey;
       const result = await verify({ body: { key: apiKeyHeader } });
@@ -181,8 +198,18 @@ async function requireAuth(
           }
           resolvedOrgId = fallback.organizationId;
         }
+        // Verified key scopes (null/absent → grandfathered full access).
+        let scopes: Scopes = null;
+        if (result.key.permissions) {
+          scopes =
+            typeof result.key.permissions === "string"
+              ? (JSON.parse(result.key.permissions) as Record<string, string[]>)
+              : result.key.permissions;
+        }
         c.set("userId", userId);
         c.set("organizationId", resolvedOrgId);
+        c.set("principalKind", "apiKey");
+        c.set("scopes", scopes);
         return;
       }
     } catch {
@@ -205,6 +232,8 @@ async function requireAuth(
           const ctx = await resolveContext(c.env, sessionRow.userId, orgId);
           c.set("userId", ctx.userId);
           c.set("organizationId", ctx.organizationId);
+          c.set("principalKind", "user");
+          c.set("scopes", null);
           return;
         } catch { /* fall through to full auth */ }
       }
@@ -252,6 +281,8 @@ async function requireAuth(
     );
     c.set("userId", ctx.userId);
     c.set("organizationId", ctx.organizationId);
+    c.set("principalKind", "user");
+    c.set("scopes", null);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     c.get("log")?.error("auth.resolve.error", { error: msg });
@@ -279,6 +310,8 @@ app.get("/api/me", async (c) => {
 app.post("/api/me/api-key", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const scopeError = requireScope("keys:mint")(c);
+  if (scopeError) return scopeError;
 
   const userId = c.get("userId");
   const organizationId = c.get("organizationId");
@@ -289,11 +322,31 @@ app.post("/api/me/api-key", async (c) => {
       userId: string;
       metadata?: Record<string, unknown>;
       expiresIn?: number | null;
+      permissions?: Record<string, string[]>;
     };
   };
   type CreateApiKeyResult = { id: string; key: string; name?: string | null };
 
-  const body: { name?: string; expiresIn?: number | null } = await c.req.json<{ name?: string; expiresIn?: number | null }>().catch(() => ({}));
+  const body: { name?: string; expiresIn?: number | null; scopes?: string[] } =
+    await c.req.json<{ name?: string; expiresIn?: number | null; scopes?: string[] }>().catch(() => ({}));
+
+  // Resolve the requested scope set. Default to least-privilege (run create/manage/
+  // stream — NOT secrets/audit/keys). Validate against the taxonomy.
+  let requestedScopes: string[] = body.scopes ?? DEFAULT_SCOPES;
+  if (!Array.isArray(requestedScopes) || requestedScopes.some((s) => typeof s !== "string" || !isKnownScope(s))) {
+    return c.json({ error: "invalid scopes; must be a subset of the known scope taxonomy" }, 400);
+  }
+  // No privilege escalation: an api-key principal cannot mint a key broader than
+  // its own grant. Human principals (full-scope) may grant any taxonomy scope.
+  if (c.get("principalKind") === "apiKey") {
+    const own = c.get("scopes");
+    requestedScopes = requestedScopes.filter((s) => hasScopes(own, [s]));
+  }
+
+  // Default to a 90-day expiry (was: never). Caller may override; reject >365d as 400.
+  const DEFAULT_EXPIRES_IN = 90 * 24 * 3600; // seconds
+  const expiresIn = body.expiresIn === null ? null : (body.expiresIn ?? DEFAULT_EXPIRES_IN);
+
   const auth = createAuth({
     DB: c.env.DB,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
@@ -311,7 +364,8 @@ app.post("/api/me/api-key", async (c) => {
         name: body.name ?? "self-minted",
         userId,
         metadata: { organizationId },
-        expiresIn: body.expiresIn ?? null,
+        expiresIn,
+        permissions: scopesToPermissions(requestedScopes),
       },
     });
     return c.json({
@@ -319,9 +373,14 @@ app.post("/api/me/api-key", async (c) => {
       key: result.key,
       name: result.name ?? null,
       organizationId,
+      scopes: requestedScopes,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    // Better Auth throws EXPIRES_IN_IS_TOO_LARGE for >365d — surface as 400, not 500.
+    if (/EXPIRES_IN_IS_TOO_LARGE|expires/i.test(message)) {
+      return c.json({ error: "expiresIn too large (max 365 days)" }, 400);
+    }
     return c.json({ error: `Failed to mint api-key: ${message}` }, 500);
   }
 });
@@ -341,6 +400,7 @@ function sessionCorrelation(
 async function resolveSessionAndDo(
   c: Context<{ Bindings: Bindings; Variables: Variables }>,
   sessionId: string,
+  requiredScope?: string,
 ): Promise<
   { doStub: DurableObjectStub; response: undefined } | { doStub: undefined; response: Response }
 > {
@@ -356,6 +416,12 @@ async function resolveSessionAndDo(
     if (userOrgId !== sessionRow.organizationId) {
       return { doStub: undefined, response: c.json({ error: "Session not found" }, 404) };
     }
+    // api-key scope check (gated on a real session — sandbox handshakes carry no
+    // api-key principal and are grandfathered/allowed by requireScope).
+    if (requiredScope) {
+      const scopeError = requireScope(requiredScope)(c);
+      if (scopeError) return { doStub: undefined, response: scopeError };
+    }
   }
 
   const doId = sessionRow
@@ -367,14 +433,14 @@ async function resolveSessionAndDo(
 
 app.post("/api/sessions/:id/ws", async (c) => {
   const sessionId = c.req.param("id");
-  const resolved = await resolveSessionAndDo(c, sessionId);
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:connect");
   if (resolved.response) return resolved.response;
   return resolved.doStub.fetch(c.req.raw);
 });
 
 app.get("/api/sessions/:id/messages", async (c) => {
   const sessionId = c.req.param("id");
-  const resolved = await resolveSessionAndDo(c, sessionId);
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:read");
   if (resolved.response) return resolved.response;
   const url = new URL("http://do/messages");
   const forwardReq = new Request(url, c.req.raw);
@@ -384,7 +450,7 @@ app.get("/api/sessions/:id/messages", async (c) => {
 app.get("/api/sessions/:id/messages/:messageId", async (c) => {
   const sessionId = c.req.param("id");
   const messageId = c.req.param("messageId");
-  const resolved = await resolveSessionAndDo(c, sessionId);
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:read");
   if (resolved.response) return resolved.response;
   const url = new URL(`http://do/messages/${messageId}`);
   const forwardReq = new Request(url, c.req.raw);
@@ -394,7 +460,7 @@ app.get("/api/sessions/:id/messages/:messageId", async (c) => {
 app.get("/api/sessions/:id/messages/:messageId/events", async (c) => {
   const sessionId = c.req.param("id");
   const messageId = c.req.param("messageId");
-  const resolved = await resolveSessionAndDo(c, sessionId);
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:read");
   if (resolved.response) return resolved.response;
   const url = new URL(`http://do/messages/${messageId}/events`);
   const forwardReq = new Request(url, c.req.raw);
@@ -403,7 +469,7 @@ app.get("/api/sessions/:id/messages/:messageId/events", async (c) => {
 
 app.post("/api/sessions/:id/stop", async (c) => {
   const sessionId = c.req.param("id");
-  const resolved = await resolveSessionAndDo(c, sessionId);
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:stop");
   if (resolved.response) return resolved.response;
   const url = new URL("http://do/stop");
   const forwardReq = new Request(url, c.req.raw);
@@ -412,7 +478,7 @@ app.post("/api/sessions/:id/stop", async (c) => {
 
 app.post("/api/sessions/:id/start", async (c) => {
   const sessionId = c.req.param("id");
-  const resolved = await resolveSessionAndDo(c, sessionId);
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:write");
   if (resolved.response) return resolved.response;
   const url = new URL("http://do/start");
   const forwardReq = new Request(url, c.req.raw);
@@ -421,7 +487,7 @@ app.post("/api/sessions/:id/start", async (c) => {
 
 app.post("/api/sessions/:id/smoke-test", async (c) => {
   const sessionId = c.req.param("id");
-  const resolved = await resolveSessionAndDo(c, sessionId);
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:write");
   if (resolved.response) return resolved.response;
   const url = new URL("http://do/smoke-test");
   const forwardReq = new Request(url, c.req.raw);
@@ -430,7 +496,7 @@ app.post("/api/sessions/:id/smoke-test", async (c) => {
 
 app.post("/api/sessions/:id/messages", async (c) => {
   const sessionId = c.req.param("id");
-  const resolved = await resolveSessionAndDo(c, sessionId);
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:write");
   if (resolved.response) return resolved.response;
   const url = new URL(`http://do/messages`);
   const forwardReq = new Request(url, c.req.raw);
@@ -443,7 +509,7 @@ app.post("/api/sessions/:id/messages", async (c) => {
 // failure, 409 if no sandbox is currently connected.
 app.post("/api/sessions/:id/files", async (c) => {
   const sessionId = c.req.param("id");
-  const resolved = await resolveSessionAndDo(c, sessionId);
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:write");
   if (resolved.response) return resolved.response;
   const url = new URL("http://do/files");
   const forwardReq = new Request(url, c.req.raw);
@@ -498,7 +564,11 @@ app.get("/api/sessions/:id/ws", async (c) => {
         verifyApiKey(p: { body: { key: string } }): Promise<{
           valid: boolean;
           error: { code: string; message?: string } | null;
-          key: { referenceId: string; metadata: Record<string, unknown> | string | null } | null;
+          key: {
+            referenceId: string;
+            metadata: Record<string, unknown> | string | null;
+            permissions?: Record<string, string[]> | string | null;
+          } | null;
         }>;
       }).verifyApiKey;
       const result = await verify({ body: { key: apiKeyHeader } });
@@ -531,6 +601,18 @@ app.get("/api/sessions/:id/ws", async (c) => {
             return c.json({ error: "API key has no associated organization" }, 403);
           }
           candidateOrgId = fallback.organizationId;
+        }
+        // api-key principals need sessions:connect to open the stream.
+        // (Scope-less keys are grandfathered to full access by hasScopes.)
+        let keyScopes: Scopes = null;
+        if (result.key.permissions) {
+          keyScopes =
+            typeof result.key.permissions === "string"
+              ? (JSON.parse(result.key.permissions) as Record<string, string[]>)
+              : result.key.permissions;
+        }
+        if (!hasScopes(keyScopes, ["sessions:connect"])) {
+          return c.json({ error: "insufficient_scope", required: ["sessions:connect"] }, 403);
         }
         resolvedUserId = userId;
         resolvedOrgId = candidateOrgId;
@@ -596,6 +678,8 @@ app.get("/api/sessions/:id/ws", async (c) => {
 app.get("/api/sessions", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const scopeError = requireScope("sessions:read")(c);
+  if (scopeError) return scopeError;
 
   const db = createDb(c.env.DB);
   const repo = createSessionRepo(db);
@@ -606,6 +690,8 @@ app.get("/api/sessions", async (c) => {
 app.post("/api/sessions", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const scopeError = requireScope("sessions:write")(c);
+  if (scopeError) return scopeError;
 
   type SessionCreateBody = {
     title?: string;
@@ -743,6 +829,8 @@ app.post("/api/sessions", async (c) => {
 app.get("/api/sessions/:id", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const scopeError = requireScope("sessions:read")(c);
+  if (scopeError) return scopeError;
   const id = c.req.param("id");
   const db = createDb(c.env.DB);
   const repo = createSessionRepo(db);
@@ -754,6 +842,8 @@ app.get("/api/sessions/:id", async (c) => {
 app.patch("/api/sessions/:id", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const scopeError = requireScope("sessions:write")(c);
+  if (scopeError) return scopeError;
   const id = c.req.param("id");
 
   let body: { title?: string; status?: string };
@@ -781,6 +871,8 @@ app.patch("/api/sessions/:id", async (c) => {
 app.delete("/api/sessions/:id", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const scopeError = requireScope("sessions:stop")(c);
+  if (scopeError) return scopeError;
   const id = c.req.param("id");
   const db = createDb(c.env.DB);
   const repo = createSessionRepo(db);
@@ -809,6 +901,9 @@ app.delete("/api/sessions/:id", async (c) => {
 app.get("/api/audit", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  // Layered: api-key scope AND the org-owner role check below must both pass.
+  const scopeError = requireScope("audit:read")(c);
+  if (scopeError) return scopeError;
 
   const organizationId = c.get("organizationId");
   const userId = c.get("userId");
@@ -836,6 +931,8 @@ app.get("/api/audit", async (c) => {
 app.get("/api/secrets", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const scopeError = requireScope("secrets:read")(c);
+  if (scopeError) return scopeError;
 
   try {
     const db = createDb(c.env.DB);
@@ -874,6 +971,8 @@ app.get("/api/secrets", async (c) => {
 app.put("/api/secrets/:key", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const scopeError = requireScope("secrets:write")(c);
+  if (scopeError) return scopeError;
 
   let body: { value: string; excluded_repos?: string[] };
   try {
@@ -965,6 +1064,8 @@ app.put("/api/secrets/:key", async (c) => {
 app.delete("/api/secrets/:key", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const scopeError = requireScope("secrets:write")(c);
+  if (scopeError) return scopeError;
 
   const db = createDb(c.env.DB);
   const secretRepo = createSecretRepo(db);
