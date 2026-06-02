@@ -12,7 +12,7 @@ import { withPgDb } from "./db/pg/client";
 import { user, organization, member, session as sessionTable, invitation } from "./db/auth-schema";
 import { auditLog, githubInstallation, installationRepository } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
-import { createSecretRepo, parseRepoSlug } from "./lib/secret-repo";
+import { createSecretRepo, parseRepoSlug, parseExcludedRepos } from "./lib/secret-repo";
 import { owner as ownerRole, admin as adminRole, member as memberRole } from "./lib/permissions";
 import {
   createEnvironmentRepo,
@@ -1347,6 +1347,52 @@ app.delete("/api/environments/:id", async (c) => {
     targetId: c.req.param("id"),
   });
   return new Response(null, { status: 204 });
+});
+
+// Reconcile an environment's declared required_secrets against what the org
+// actually has for that repo (org-level minus exclusions + repo-scoped). Returns
+// KEY NAMES only — never values. Requires both env + secret read scopes so it
+// can't be used to enumerate secret keys without secrets:read.
+app.get("/api/environments/:id/secret-status", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:read", "secrets:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "read_metadata");
+  if (roleError) return roleError;
+
+  const db = createDb(c.env.DB);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const env = await createEnvironmentRepo(db).get(ctx, c.req.param("id"));
+  if (!env) return c.json({ error: "Environment not found" }, 404);
+
+  const all = await createSecretRepo(db).list(ctx);
+  const slug = `${env.repoOwner}/${env.repoName}`;
+  const available = new Set<string>();
+  for (const s of all) {
+    if (s.repoOwner === env.repoOwner && s.repoName === env.repoName) {
+      available.add(s.key); // repo-scoped to this env's repo
+      continue;
+    }
+    if (!s.repoOwner) {
+      let excluded: string[] = [];
+      if (s.excludedRepos) {
+        try {
+          excluded = parseExcludedRepos(s.excludedRepos);
+        } catch {
+          excluded = [];
+        }
+      }
+      if (!excluded.includes(slug)) available.add(s.key); // org-level, not excluded here
+    }
+  }
+  const required = env.requiredSecrets ?? [];
+  return c.json({
+    environmentId: env.id,
+    required,
+    present: required.filter((k) => available.has(k)),
+    missing: required.filter((k) => !available.has(k)),
+  });
 });
 
 app.get("/accept-invitation/:id", async (c) => {

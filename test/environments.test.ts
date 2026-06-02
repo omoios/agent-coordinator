@@ -298,3 +298,49 @@ describe("Environment mutations are audited", () => {
     expect(row?.action).toBe("environment.created");
   });
 });
+
+describe("Environment secret-status reconciliation", () => {
+  let cookie: string;
+  let envId: string;
+
+  beforeAll(async () => {
+    await applySchema();
+    cookie = await signup(`envss-${SFX}@example.com`);
+    const create = await withCookie("POST", "/api/environments", cookie, {
+      repoOwner: "acme",
+      repoName: "ss",
+      name: `ss-${SFX}`,
+      requiredSecrets: ["DB_URL", "API_KEY", "MISSING_ONE", "EXCLUDED_KEY"],
+    });
+    expect(create.status).toBe(201);
+    envId = ((await create.json()) as EnvBody).id;
+
+    // org-level secret (available to all repos)
+    expect((await withCookie("PUT", "/api/secrets/DB_URL", cookie, { value: "x" })).status).toBe(200);
+    // repo-scoped secret for acme/ss
+    expect(
+      (await withCookie("PUT", "/api/secrets/API_KEY?repo=acme/ss", cookie, { value: "y" })).status,
+    ).toBe(200);
+    // org-level secret EXCLUDED from acme/ss
+    expect(
+      (
+        await withCookie("PUT", "/api/secrets/EXCLUDED_KEY", cookie, {
+          value: "z",
+          excluded_repos: ["acme/ss"],
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("reports org-level + repo-scoped as present; unset and excluded as missing", async () => {
+    const res = await withCookie("GET", `/api/environments/${envId}/secret-status`, cookie);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      required: string[];
+      present: string[];
+      missing: string[];
+    };
+    expect([...body.present].sort()).toEqual(["API_KEY", "DB_URL"]);
+    expect([...body.missing].sort()).toEqual(["EXCLUDED_KEY", "MISSING_ONE"]);
+  });
+});

@@ -515,6 +515,23 @@ export function buildOpenApiDocument(serverUrl: string) {
           },
         },
       },
+      "/api/environments/{id}/secret-status": {
+        parameters: [{ $ref: "#/components/parameters/EnvironmentId" }],
+        get: {
+          tags: ["environments"],
+          summary: "Reconcile an environment's required_secrets against the org's secrets",
+          description:
+            "Returns which declared required secrets are present (org-level minus " +
+            "exclusions + repo-scoped) vs missing. KEY NAMES only — never values. " +
+            "Requires both environments:read and secrets:read.",
+          security: anyAuth,
+          responses: {
+            "200": ok("Required/present/missing key lists"),
+            "403": errorResponse("Insufficient scope or role"),
+            "404": errorResponse("Not found"),
+          },
+        },
+      },
       "/api/audit": {
         get: {
           tags: ["audit"],
