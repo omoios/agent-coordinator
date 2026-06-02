@@ -1,0 +1,191 @@
+/**
+ * Inbound GitHub App webhook: HMAC verification + installation/repository sync.
+ *
+ * This is GitHub → us (authenticated by GITHUB_WEBHOOK_SECRET over the raw body),
+ * NOT the outbound run-webhook delivery the design pack describes. It keeps the
+ * entitlement tables fresh after the Setup-URL redirect creates the org binding.
+ *
+ * The org binding is established ONLY by the cookie-authenticated Setup route.
+ * The webhook never creates a github_installation row from nothing (the sender is
+ * a GitHub user, not one of our orgs) — it only mutates rows that already exist,
+ * so an "unclaimed" installation is a no-op until its admin completes Setup.
+ */
+import { and, eq } from "drizzle-orm";
+import type { DrizzleD1Database } from "drizzle-orm/d1";
+import type { Schema } from "../db/schema";
+import { githubInstallation, installationRepository } from "../db/app-schema";
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (hex.length === 0 || hex.length % 2 !== 0) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    const byte = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    if (Number.isNaN(byte)) return null;
+    out[i] = byte;
+  }
+  return out;
+}
+
+/**
+ * Verify `X-Hub-Signature-256: sha256=<hex>` = HMAC-SHA256(secret, rawBody).
+ * Uses crypto.subtle.verify (constant-time) — never a hex string compare.
+ */
+export async function verifyGithubSignature(
+  secret: string,
+  rawBody: ArrayBuffer,
+  signatureHeader: string | null | undefined,
+): Promise<boolean> {
+  if (!secret) return false;
+  if (!signatureHeader || !signatureHeader.startsWith("sha256=")) return false;
+  const expected = hexToBytes(signatureHeader.slice("sha256=".length));
+  if (!expected) return false;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  // `expected` (Uint8Array) and `rawBody` (ArrayBuffer) are both valid BufferSources.
+  return crypto.subtle.verify("HMAC", key, expected, rawBody);
+}
+
+// ── Event payload shapes (only the fields we read) ──────────────────────────
+interface InstallationPayload {
+  action?: string;
+  installation?: { id?: number };
+  repositories?: Array<{ id?: number; name?: string; full_name?: string }>;
+  repositories_added?: Array<{ id?: number; name?: string; full_name?: string }>;
+  repositories_removed?: Array<{ id?: number; name?: string; full_name?: string }>;
+}
+
+function splitFullName(repo: { name?: string; full_name?: string }): { owner: string; name: string } | null {
+  if (repo.full_name && repo.full_name.includes("/")) {
+    const [owner, name] = repo.full_name.split("/");
+    if (owner && name) return { owner, name };
+  }
+  return null;
+}
+
+async function materializeRepos(
+  db: DrizzleD1Database<Schema>,
+  installationId: number,
+  repos: Array<{ id?: number; name?: string; full_name?: string }>,
+): Promise<void> {
+  for (const r of repos) {
+    const parsed = splitFullName(r);
+    if (!parsed) continue;
+    // Idempotent: skip if the (installation, owner, name) row already exists.
+    const existing = await db
+      .select({ id: installationRepository.id })
+      .from(installationRepository)
+      .where(
+        and(
+          eq(installationRepository.installationId, installationId),
+          eq(installationRepository.repoOwner, parsed.owner),
+          eq(installationRepository.repoName, parsed.name),
+        ),
+      )
+      .limit(1);
+    if (existing.length > 0) continue;
+    await db.insert(installationRepository).values({
+      id: crypto.randomUUID(),
+      installationId,
+      repoOwner: parsed.owner,
+      repoName: parsed.name,
+      githubRepoId: r.id ?? null,
+    });
+  }
+}
+
+async function removeRepos(
+  db: DrizzleD1Database<Schema>,
+  installationId: number,
+  repos: Array<{ name?: string; full_name?: string }>,
+): Promise<void> {
+  for (const r of repos) {
+    const parsed = splitFullName(r);
+    if (!parsed) continue;
+    await db
+      .delete(installationRepository)
+      .where(
+        and(
+          eq(installationRepository.installationId, installationId),
+          eq(installationRepository.repoOwner, parsed.owner),
+          eq(installationRepository.repoName, parsed.name),
+        ),
+      );
+  }
+}
+
+export type WebhookOutcome =
+  | "ignored"
+  | "unclaimed"
+  | "repos_synced"
+  | "repos_removed"
+  | "installation_deleted"
+  | "suspended"
+  | "unsuspended";
+
+/**
+ * Apply an installation / installation_repositories webhook to the entitlement
+ * tables. Returns a small outcome tag for logging/tests. Never throws on
+ * unknown events (returns "ignored"). Idempotent.
+ */
+export async function handleGithubWebhookEvent(
+  db: DrizzleD1Database<Schema>,
+  eventType: string | null | undefined,
+  payload: InstallationPayload,
+): Promise<WebhookOutcome> {
+  const installationId = payload.installation?.id;
+  if (installationId == null) return "ignored";
+
+  // Only mutate installations we already have an org binding for (Setup created it).
+  const bound = await db
+    .select({ id: githubInstallation.id })
+    .from(githubInstallation)
+    .where(eq(githubInstallation.installationId, installationId))
+    .limit(1);
+
+  if (eventType === "installation") {
+    if (payload.action === "deleted") {
+      // Cascade removes installation_repository rows.
+      await db.delete(githubInstallation).where(eq(githubInstallation.installationId, installationId));
+      return "installation_deleted";
+    }
+    if (bound.length === 0) return "unclaimed";
+    if (payload.action === "suspend") {
+      await db
+        .update(githubInstallation)
+        .set({ suspendedAt: new Date() })
+        .where(eq(githubInstallation.installationId, installationId));
+      return "suspended";
+    }
+    if (payload.action === "unsuspend") {
+      await db
+        .update(githubInstallation)
+        .set({ suspendedAt: null })
+        .where(eq(githubInstallation.installationId, installationId));
+      return "unsuspended";
+    }
+    if (payload.action === "created" && payload.repositories) {
+      await materializeRepos(db, installationId, payload.repositories);
+      return "repos_synced";
+    }
+    return "ignored";
+  }
+
+  if (eventType === "installation_repositories") {
+    if (bound.length === 0) return "unclaimed";
+    if (payload.repositories_added?.length) {
+      await materializeRepos(db, installationId, payload.repositories_added);
+    }
+    if (payload.repositories_removed?.length) {
+      await removeRepos(db, installationId, payload.repositories_removed);
+      return "repos_removed";
+    }
+    return "repos_synced";
+  }
+
+  return "ignored";
+}
