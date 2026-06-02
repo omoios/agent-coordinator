@@ -4,7 +4,7 @@
 // the pass/skip line; manually setting AC_API_KEY makes it actually exercise
 // the deployed worker, Modal sandbox, and Fireworks model.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeAll } from "vitest";
 import { AgentCoordinator, type StreamEvent } from "../src/index.js";
 
 const AC_API_KEY = process.env.AC_API_KEY;
@@ -13,9 +13,15 @@ const AC_URL = process.env.AC_URL;
 const describeIfKey = AC_API_KEY ? describe : describe.skip;
 
 describeIfKey("agent-coordinator SDK e2e", () => {
-  const client = new AgentCoordinator({
-    apiKey: AC_API_KEY!,
-    ...(AC_URL ? { url: AC_URL } : {}),
+  // Constructed in beforeAll, not at suite-body level: a skipped suite still
+  // executes its body during collection, and `new AgentCoordinator` throws on a
+  // missing apiKey — which would fail collection whenever AC_API_KEY is unset.
+  let client: AgentCoordinator;
+  beforeAll(() => {
+    client = new AgentCoordinator({
+      apiKey: AC_API_KEY!,
+      ...(AC_URL ? { url: AC_URL } : {}),
+    });
   });
 
   it("ask() round-trip returns a non-empty answer", async () => {

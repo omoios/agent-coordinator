@@ -6,6 +6,9 @@ dist/
 .env.*
 .dev.vars
 !.env.example
+# GitHub App / TLS private keys — never commit
+*.pem
+github-app.pem
 .DS_Store
 *.backup
 *.bak

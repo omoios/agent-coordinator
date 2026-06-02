@@ -43,6 +43,21 @@ export function buildPlan(
         },
         { kind: "wait-litellm", id: "litellm-health", label: "Wait for LiteLLM to be healthy" },
         {
+          // Stable named tunnel (ac-bridge.omoios.dev → local worker :8789) so the
+          // Modal sandbox bridge can call back. Idempotent + coexists with a
+          // `cloudflared service install` daemon: only starts a copy if no
+          // cloudflared process is already running.
+          kind: "shell",
+          id: "ac-bridge-tunnel",
+          label: "Ensure ac-bridge cloudflared tunnel is running (→ :8789)",
+          command: "sh",
+          args: [
+            "-c",
+            "pgrep -f cloudflared >/dev/null 2>&1 && echo 'cloudflared already running — ac-bridge tunnel up' || { nohup cloudflared tunnel run ac-bridge >/tmp/ac-bridge-tunnel.log 2>&1 & echo 'started ac-bridge tunnel (log: /tmp/ac-bridge-tunnel.log)'; }",
+          ],
+          cwd: repoRoot,
+        },
+        {
           kind: "shell",
           id: "pg-migrate",
           label: "Apply Postgres migrations (pg:migrate:local)",

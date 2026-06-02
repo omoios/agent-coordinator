@@ -47,7 +47,7 @@ control-plane half is in the `npm run dev` terminal (local) or
 modal secret create internal-api \
   MODAL_API_SECRET=<random> \
   INTERNAL_CALLBACK_SECRET=<random> \
-  ALLOWED_CONTROL_PLANE_HOSTS=<your-control-plane-host>,localhost:8787
+  ALLOWED_CONTROL_PLANE_HOSTS=<your-control-plane-host>,localhost:8789
 modal secret create llm-api-keys \
   ANTHROPIC_API_KEY=<key> \
   # optional: route Anthropic provider to Z.ai's Anthropic-compatible endpoint

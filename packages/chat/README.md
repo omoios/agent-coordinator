@@ -28,13 +28,13 @@ and streams tokens/tool-calls back over a WebSocket. It needs:
 | Var | Required | Purpose |
 |-----|----------|---------|
 | `VITE_API_KEY` | yes | API key minted via `/api/auth/api-key/create`. Without it the page shows a "real mode requires an API key" notice instead of streaming. |
-| `VITE_BASE_URL` | yes (local) | Control-plane worker URL (e.g. `http://localhost:8787`). Defaults to the deployed worker. The worker's `ALLOWED_ORIGINS` must include this page's origin for CORS. |
+| `VITE_BASE_URL` | yes (local) | Control-plane worker URL (e.g. `http://localhost:8789`). Defaults to the deployed worker. The worker's `ALLOWED_ORIGINS` must include this page's origin for CORS. |
 | `VITE_MODEL` | recommended | `provider/model`, e.g. `zai-coding-plan/glm-5.1`. Omitted → the sandbox falls back to opencode's default. |
 | `VITE_REPO` | recommended | `owner/name` the sandbox clones (e.g. `octocat/Hello-World`). |
 | `VITE_BRANCH` | optional | Base branch (default `main`). |
 
 ```bash
-VITE_CHAT_MODE=real VITE_API_KEY=ac_… VITE_BASE_URL=http://localhost:8787 \
+VITE_CHAT_MODE=real VITE_API_KEY=ac_… VITE_BASE_URL=http://localhost:8789 \
   VITE_MODEL=zai-coding-plan/glm-5.1 VITE_REPO=octocat/Hello-World VITE_BRANCH=master \
   npm run dev
 ```

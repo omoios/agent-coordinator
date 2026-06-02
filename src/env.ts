@@ -6,11 +6,22 @@ export type Env = {
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   SESSION_DO: DurableObjectNamespace;
+  /**
+   * Cloudflare Hyperdrive → Postgres (pg0 locally, Neon in prod). Optional so
+   * test bindings (which don't provision Hyperdrive) and any pre-Postgres
+   * deploy still type-check; the durable-run flush no-ops when it's absent.
+   */
+  HYPERDRIVE?: Hyperdrive;
   CONTROL_PLANE_URL: string;
   MODAL_API_URL: string;
   MODAL_API_SECRET: string;
   GITHUB_APP_ID: string;
   GITHUB_APP_PRIVATE_KEY: string;
+  // Hardcoded git clone credential (a PAT) — the pre-GitHub-App path. When set,
+  // doSpawn uses it as the clone_token and SKIPS the App resolver entirely, so
+  // cloning works without a GitHub App installation. The App resolver stays as
+  // the fallback for when we circle back to it (a dedicated setup page).
+  GITHUB_CLONE_TOKEN?: string;
   // HMAC secret for verifying inbound GitHub App webhooks (POST /api/webhooks/github).
   // Production: `wrangler secret put GITHUB_WEBHOOK_SECRET`. Dev/test: .dev.vars / bindings.
   GITHUB_WEBHOOK_SECRET?: string;
@@ -23,4 +34,19 @@ export type Env = {
   // "enforce" → hard-deny on failed repo entitlement; anything else → shadow
   // (log-only). Read by both the Worker (session create) and the DO (spawn re-check).
   ENTITLEMENT_ENFORCE?: string;
+  // Kill-switch for the durable run flush (T1). "1" → skip the Postgres write
+  // (best-effort durability, never blocks the run). Unset in prod/dev so runs
+  // flush; set in the vitest pool so the suite never opens real pg connections.
+  RUN_FLUSH_DISABLED?: string;
+  // LiteLLM gateway (T5). When set, doSpawn mints a run-scoped virtual key and
+  // injects it (as OPENAI_API_KEY) + OPENAI_BASE_URL. Optional so deployments
+  // not yet on the gateway keep the legacy path.
+  LITELLM_BASE_URL?: string;
+  LITELLM_MASTER_KEY?: string;
+  // Transition flag for the BYOK strip. "1" → strip raw provider keys from the
+  // sandbox (the no-raw-key end-state). Default (unset) → KEEP raw BYOK so models
+  // the gateway does not yet route still run. Stripping unconditionally would
+  // break every real run until the LiteLLM route table serves its models, so the
+  // strip is opt-in and flipped per-deployment once routing is in place.
+  LITELLM_STRIP_BYOK?: string;
 };

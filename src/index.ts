@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, asc, sql } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
 import { resolveContext } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
@@ -9,7 +9,9 @@ import { createAuditLogger, AuditActions } from "./lib/audit";
 import { isLocalDevEnvironment } from "./lib/debug-action-gate";
 import { createDb } from "./db/schema";
 import { withPgDb } from "./db/pg/client";
-import { user, organization, member, session as sessionTable, invitation } from "./db/auth-schema";
+import { agentRuns, agentRunEvents, agentRunApprovals } from "./db/pg/schema";
+import { user, organization, member, session as sessionTable, invitation, account } from "./db/auth-schema";
+import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
 import { auditLog, githubInstallation, installationRepository } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
 import { createSecretRepo, parseRepoSlug } from "./lib/secret-repo";
@@ -53,9 +55,13 @@ type Bindings = {
   LITELLM_BASE_URL?: string;
   /** LiteLLM admin key used to mint run-scoped virtual keys. */
   LITELLM_MASTER_KEY?: string;
+  /** "1" → strip raw BYOK provider keys from the sandbox (gateway end-state). */
+  LITELLM_STRIP_BYOK?: string;
   // GitHub App — used by the entitlement Setup + webhook routes (Worker-side).
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  /** Hardcoded clone PAT (pre-App path); bypasses the App resolver in doSpawn. */
+  GITHUB_CLONE_TOKEN?: string;
   GITHUB_WEBHOOK_SECRET?: string;
   /** Shadow ("log-only") vs hard "enforce" for repo entitlement. Default shadow. */
   ENTITLEMENT_ENFORCE?: string;
@@ -70,6 +76,9 @@ type Variables = {
   // verified scopes. requireScope() reads these. null scopes = grandfathered.
   principalKind: PrincipalKind;
   scopes: Scopes;
+  // The verified api-key id when the principal is an api-key, else null. Threaded
+  // into the run record so cost/attribution resolves to the key, not just the org.
+  apiKeyId: string | null;
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -110,7 +119,7 @@ app.use("*", async (c, next) => {
 // server callers (no Origin header) are unaffected. The default falls back
 // to the Vite dev server so local development works out of the box.
 app.use("*", async (c, next) => {
-  const allowed = (c.env.ALLOWED_ORIGINS ?? "http://localhost:5173")
+  const allowed = (c.env.ALLOWED_ORIGINS ?? "http://localhost:5173,http://localhost:5174")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
@@ -130,6 +139,19 @@ app.get("/", (c) => {
 
 app.get("/health", (c) => {
   return c.json({ status: "ok" });
+});
+
+// Public, unauthenticated capability probe. The frontend reads this on load to
+// decide which sign-in options to surface, so the sign-in page stays usable
+// (email/password "Workz" auth) even before GitHub OAuth credentials are set.
+app.get("/api/config", (c) => {
+  const clientId = c.env.GITHUB_CLIENT_ID?.trim();
+  const githubConfigured = Boolean(clientId) && clientId !== "stub";
+  return c.json({
+    emailPassword: true,
+    githubConfigured,
+    githubAppConfigured: Boolean(c.env.GITHUB_APP_ID && c.env.GITHUB_APP_PRIVATE_KEY),
+  });
 });
 
 // Local-dev-only connectivity probe: proves Worker -> Hyperdrive -> Postgres.
@@ -165,6 +187,7 @@ app.all("/api/auth/*", async (c) => {
     GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
   });
 
   return auth.handler(c.req.raw);
@@ -186,12 +209,14 @@ async function requireAuth(
         GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
         GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
         ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+        ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
       });
       const verify = (auth.api as unknown as {
         verifyApiKey(p: { body: { key: string } }): Promise<{
           valid: boolean;
           error: { code: string; message?: string } | null;
           key: {
+            id: string;
             referenceId: string;
             metadata: Record<string, unknown> | string | null;
             permissions?: Record<string, string[]> | string | null;
@@ -241,6 +266,7 @@ async function requireAuth(
         c.set("organizationId", resolvedOrgId);
         c.set("principalKind", "apiKey");
         c.set("scopes", scopes);
+        c.set("apiKeyId", result.key.id);
         return;
       }
     } catch {
@@ -265,6 +291,7 @@ async function requireAuth(
           c.set("organizationId", ctx.organizationId);
           c.set("principalKind", "user");
           c.set("scopes", null);
+          c.set("apiKeyId", null);
           return;
         } catch { /* fall through to full auth */ }
       }
@@ -281,6 +308,7 @@ async function requireAuth(
     GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
   });
   type AuthSessionData = {
     user: { id: string };
@@ -314,6 +342,7 @@ async function requireAuth(
     c.set("organizationId", ctx.organizationId);
     c.set("principalKind", "user");
     c.set("scopes", null);
+    c.set("apiKeyId", null);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     c.get("log")?.error("auth.resolve.error", { error: msg });
@@ -393,6 +422,7 @@ app.post("/api/me/api-key", async (c) => {
     GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
   });
 
   try {
@@ -420,6 +450,139 @@ app.post("/api/me/api-key", async (c) => {
       return c.json({ error: "expiresIn too large (max 365 days)" }, 400);
     }
     return c.json({ error: `Failed to mint api-key: ${message}` }, 500);
+  }
+});
+
+// ── GitHub account: link status, token confirmation, and repo create/view ────
+// These act on behalf of the signed-in user using their stored (encrypted)
+// GitHub OAuth token. The token-bearing endpoints are human-only (cookie /
+// Bearer) — a least-privilege machine api-key must not be able to read a user's
+// raw GitHub token or mint repos (mirrors the /api/github/setup precedent).
+
+function buildAuth(c: Context<{ Bindings: Bindings; Variables: Variables }>) {
+  return createAuth({
+    DB: c.env.DB,
+    BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+    RESEND_API_KEY: c.env.RESEND_API_KEY,
+    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+  });
+}
+
+/** Decrypt + (if needed) refresh the user's stored GitHub token. null = not linked. */
+async function resolveGithubToken(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+  userId: string,
+): Promise<{ accessToken: string; expiresAt: string | null } | null> {
+  const auth = buildAuth(c);
+  try {
+    const getAccessToken = (auth.api as unknown as {
+      getAccessToken(p: { body: { providerId: string; userId: string } }): Promise<{
+        accessToken?: string;
+        accessTokenExpiresAt?: Date | string | null;
+      }>;
+    }).getAccessToken;
+    const res = await getAccessToken({ body: { providerId: "github", userId } });
+    if (!res.accessToken) return null;
+    const exp = res.accessTokenExpiresAt;
+    return {
+      accessToken: res.accessToken,
+      expiresAt: exp instanceof Date ? exp.toISOString() : (exp ?? null),
+    };
+  } catch {
+    // No github account linked (or token unavailable) — treat as not linked.
+    return null;
+  }
+}
+
+// GET /api/me/github — is a GitHub account linked? Never returns the token.
+app.get("/api/me/github", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const userId = c.get("userId");
+  const db = createDb(c.env.DB);
+  const rows = await db
+    .select({
+      accountId: account.accountId,
+      scope: account.scope,
+      expiresAt: account.accessTokenExpiresAt,
+    })
+    .from(account)
+    .where(and(eq(account.userId, userId), eq(account.providerId, "github")))
+    .limit(1);
+  if (rows.length === 0) return c.json({ linked: false });
+  const row = rows[0];
+  return c.json({
+    linked: true,
+    accountId: row.accountId,
+    scope: row.scope,
+    expiresAt: row.expiresAt instanceof Date ? row.expiresAt.toISOString() : null,
+  });
+});
+
+// GET /api/me/github/token — the decrypted GitHub token, for the owner to
+// confirm it was stored. Human-only: an api-key principal is refused.
+app.get("/api/me/github/token", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  if (c.get("principalKind") === "apiKey") {
+    return c.json({ error: "Reading the raw GitHub token requires a browser session, not an api-key." }, 403);
+  }
+  const token = await resolveGithubToken(c, c.get("userId"));
+  if (!token) return c.json({ error: "No GitHub account linked." }, 404);
+  return c.json({ accessToken: token.accessToken, expiresAt: token.expiresAt });
+});
+
+// GET /api/me/github/repos — list the signed-in user's repos.
+app.get("/api/me/github/repos", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  if (c.get("principalKind") === "apiKey") {
+    return c.json({ error: "GitHub repo access requires a browser session, not an api-key." }, 403);
+  }
+  const token = await resolveGithubToken(c, c.get("userId"));
+  if (!token) return c.json({ error: "No GitHub account linked." }, 404);
+  try {
+    const repos = await listUserRepos(token.accessToken);
+    return c.json({ repos });
+  } catch (err) {
+    const status = err instanceof GithubApiError ? err.status : 502;
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, status === 401 ? 401 : 502);
+  }
+});
+
+// POST /api/me/github/repos — create a repo owned by the signed-in user.
+app.post("/api/me/github/repos", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  if (c.get("principalKind") === "apiKey") {
+    return c.json({ error: "Creating repos requires a browser session, not an api-key." }, 403);
+  }
+  const body = await c.req
+    .json<{ name?: string; private?: boolean; description?: string }>()
+    .catch(() => ({}) as { name?: string; private?: boolean; description?: string });
+  const name = (body.name ?? "").trim();
+  if (!/^[A-Za-z0-9._-]{1,100}$/.test(name)) {
+    return c.json({ error: "Invalid repo name. Use letters, numbers, '.', '_' or '-' (max 100)." }, 400);
+  }
+  const token = await resolveGithubToken(c, c.get("userId"));
+  if (!token) return c.json({ error: "No GitHub account linked." }, 404);
+  try {
+    const repo = await createUserRepo(token.accessToken, {
+      name,
+      private: body.private ?? true,
+      description: typeof body.description === "string" ? body.description : undefined,
+    });
+    return c.json({ repo }, 201);
+  } catch (err) {
+    const status = err instanceof GithubApiError ? err.status : 502;
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      status === 401 || status === 422 ? status : 502,
+    );
   }
 });
 
@@ -587,6 +750,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
     GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
   });
 
   let resolvedUserId: string | undefined;
@@ -725,6 +889,141 @@ app.get("/api/sessions", async (c) => {
   return c.json(rows);
 });
 
+// ── Run History (T2) ────────────────────────────────────────────────────────
+// Tenant-scoped, durable run records flushed by the DO into Postgres (T1).
+// Org isolation is enforced in SQL (tenant_id = caller's org), so an out-of-org
+// principal sees nothing. `runs:read` gates scoped api-keys; grandfathered
+// (scope-less) keys and human principals pass per the require-scope contract.
+app.get("/api/runs", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("runs:read")(c);
+  if (scopeError) return scopeError;
+
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Run store unavailable" }, 503);
+
+  const organizationId = c.get("organizationId");
+  try {
+    const rows = await withPgDb(conn, (db) =>
+      db
+        .select()
+        .from(agentRuns)
+        .where(eq(agentRuns.tenantId, organizationId))
+        .orderBy(desc(agentRuns.createdAt))
+        .limit(100),
+    );
+    return c.json(rows);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    c.get("log")?.error("runs.list.error", { error: msg });
+    return c.json({ error: "Failed to list runs" }, 502);
+  }
+});
+
+app.get("/api/runs/:id", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("runs:read")(c);
+  if (scopeError) return scopeError;
+
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Run store unavailable" }, 503);
+
+  const id = c.req.param("id");
+  const organizationId = c.get("organizationId");
+  try {
+    const result = await withPgDb(conn, async (db) => {
+      const runRows = await db
+        .select()
+        .from(agentRuns)
+        .where(and(eq(agentRuns.runId, id), eq(agentRuns.tenantId, organizationId)))
+        .limit(1);
+      const run = runRows[0];
+      if (!run) return null;
+      const events = await db
+        .select()
+        .from(agentRunEvents)
+        .where(eq(agentRunEvents.runId, id))
+        .orderBy(asc(agentRunEvents.seq));
+      const approvals = await db
+        .select()
+        .from(agentRunApprovals)
+        .where(eq(agentRunApprovals.runId, id))
+        .orderBy(desc(agentRunApprovals.createdAt));
+      return { ...run, events, approvals };
+    });
+    if (!result) return c.json({ error: "Run not found" }, 404);
+    return c.json(result);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    c.get("log")?.error("runs.get.error", { error: msg });
+    return c.json({ error: "Failed to fetch run" }, 502);
+  }
+});
+
+// Record a review decision on a run — the approval checkpoint (T6, wow #9).
+// Append-only: each call logs a decision, so the review history is auditable.
+// Tenant-scoped: the run must belong to the caller's org (else 404, no leak).
+const RUN_DECISIONS = ["approved", "changes_requested", "discarded"] as const;
+app.post("/api/runs/:id/approval", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("runs:write")(c);
+  if (scopeError) return scopeError;
+
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Run store unavailable" }, 503);
+
+  let body: { decision?: string; comment?: string };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+  const decision = body.decision ?? "";
+  if (!(RUN_DECISIONS as readonly string[]).includes(decision)) {
+    return c.json({ error: "Invalid decision", allowed: RUN_DECISIONS }, 400);
+  }
+
+  const id = c.req.param("id");
+  const organizationId = c.get("organizationId");
+  try {
+    const result = await withPgDb(conn, async (db) => {
+      // Tenant-scoped existence check before recording — no cross-org writes.
+      const runRows = await db
+        .select({ runId: agentRuns.runId })
+        .from(agentRuns)
+        .where(and(eq(agentRuns.runId, id), eq(agentRuns.tenantId, organizationId)))
+        .limit(1);
+      if (!runRows[0]) return null;
+      const inserted = await db
+        .insert(agentRunApprovals)
+        .values({
+          runId: id,
+          tenantId: organizationId,
+          reviewerUserId: c.get("userId") ?? null,
+          reviewerApiKeyId: c.get("apiKeyId") ?? null,
+          decision,
+          comment: body.comment ?? null,
+        })
+        .returning();
+      return inserted[0];
+    });
+    if (!result) return c.json({ error: "Run not found" }, 404);
+    c.get("log")?.info("runs.approval.recorded", {
+      run_id: id,
+      decision,
+      organization_id: organizationId,
+    });
+    return c.json(result, 201);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    c.get("log")?.error("runs.approval.error", { error: msg });
+    return c.json({ error: "Failed to record approval" }, 502);
+  }
+});
+
 app.post("/api/sessions", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
@@ -834,6 +1133,8 @@ app.post("/api/sessions", async (c) => {
           model: body.model ?? null,
           reasoning_effort: body.reasoning_effort ?? null,
           installation_id: entitledInstallationId ?? null,
+          actor_user_id: c.get("userId"),
+          api_key_id: c.get("apiKeyId"),
         }),
       });
       if (!initRes.ok) {
@@ -919,6 +1220,20 @@ app.delete("/api/sessions/:id", async (c) => {
     id,
   );
   if (!deleted) return c.json({ error: "Session not found" }, 404);
+
+  // Best-effort final durable snapshot before the row is gone. Never blocks or
+  // fails the delete — the run already happened; durability is opportunistic.
+  try {
+    const doStub = c.env.SESSION_DO.get(
+      c.env.SESSION_DO.idFromName(`${c.get("organizationId")}:${id}`),
+    );
+    await doStub.fetch("http://do/flush", {
+      method: "POST",
+      headers: correlationHeaderRecord({ ...c.get("correlation"), session_id: id }),
+    });
+  } catch {
+    /* flush is best-effort — deletion proceeds regardless */
+  }
 
   try {
     const audit = createAuditLogger(db);
@@ -1162,6 +1477,7 @@ app.get("/accept-invitation/:id", async (c) => {
     GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
   });
 
   const id = c.req.param("id");

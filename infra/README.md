@@ -12,7 +12,7 @@ work. Additive: it does not touch D1, the SessionDO, or existing tests.
 
 ```bash
 ./dev.sh up          # pg0 instance + LiteLLM stack + Postgres migrations
-npm run dev          # wrangler dev — Worker on :8787 (or your port)
+npm run dev          # wrangler dev — Worker on :8789 (or your port)
 ./dev.sh verify      # prove Postgres + LiteLLM are healthy
 ./dev.sh down        # stop LiteLLM (pg0 stays up; --stop-db to stop it too)
 ```
@@ -36,7 +36,7 @@ LITELLM_MASTER_KEY=sk-localdev-master
 With `npm run dev` running:
 
 ```bash
-curl localhost:8787/health/db
+curl localhost:8789/health/db
 # {"ok":true,"via":"hyperdrive","rows":[{"ok":1}]}
 ```
 

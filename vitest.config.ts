@@ -11,6 +11,12 @@ export default defineWorkersConfig(async () => {
       poolOptions: {
         workers: {
           isolatedStorage: false,
+          // All test files share one worker so modules are fetched from the
+          // vite-node service ONCE rather than per-file. Without this, the
+          // single-runtime suite opens tens of thousands of short-lived loopback
+          // connections (one per module fetch × file), exhausting the macOS
+          // ephemeral port range mid-run ("Can't assign requested address").
+          singleWorker: true,
           wrangler: {
             configPath: './wrangler.jsonc',
           },
@@ -23,6 +29,12 @@ export default defineWorkersConfig(async () => {
               ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
               GITHUB_WEBHOOK_SECRET: 'test-webhook-secret',
               GITHUB_APP_ID: '3542682',
+              // The pool inherits the Hyperdrive→pg0 binding from wrangler.jsonc;
+              // disable the durable run flush so terminal transitions across the
+              // suite don't open real pg connections (connection churn exhausts
+              // ephemeral ports and destabilizes workerd). The flush write is
+              // verified against the live acdev stack, not the unit suite.
+              RUN_FLUSH_DISABLED: '1',
             },
           },
         },

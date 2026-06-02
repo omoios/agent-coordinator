@@ -10,7 +10,7 @@ across the worker, the (mock/real) data plane, and back.
 the sandbox can dial back:
 
 ```
-CONTROL_PLANE_URL=http://localhost:8787
+CONTROL_PLANE_URL=http://localhost:8789
 MODAL_API_URL=http://localhost:8790      # localhost → modalEndpointUrl routes by path
 MODAL_API_SECRET=dev-mock-secret
 ```
@@ -18,7 +18,7 @@ MODAL_API_SECRET=dev-mock-secret
 Then, in one terminal:
 
 ```bash
-npm run dev                 # control plane on :8787
+npm run dev                 # control plane on :8789
 (cd packages/cli && npm run build)   # builds agentctl → dist/index.js
 ```
 
@@ -63,6 +63,35 @@ response + logs under `dogfood-output/demo-local/`. Verified: distinct
 `trace_id`s and distinct GLM-5.1 answers per query; bridge logs show
 `service:"sandbox"` with `bridge.connect → opencode.session.ensure → prompt.run`.
 
+## Governed-run demo — one API call → durable run (SDK, API-first)  ✅ working
+
+The API-first pitch (wow #3): a single Node script using **only**
+`@agent-coordinator/sdk` mints a scoped key, creates a session, streams the
+agent's reply, and then reads back the **durable Run History row** the run
+produced — closing the governance loop (create → stream → durable run with
+tenant, status, model spend, trace → queryable via the same SDK). Tenant
+attribution resolves to the **minting api-key**, not just the org.
+
+Runs on the Tier-1 mock data plane (no Modal, no LLM); point `AC_MODEL` /
+`AC_URL` at a real data plane for Tier 2/3.
+
+```bash
+npm run acdev                          # local Postgres (durable runs land here)
+npm run dev                            # control plane :8789 (mock vars, see Tier 1)
+bash scripts/demo/run-governed.sh      # wrapper: mock data plane + the SDK script
+```
+
+The wrapper builds the SDK, starts `scripts/demo/mock-modal.mjs`, then runs
+`scripts/demo/governed-run.mjs`, which prints the run id, streams the agent
+output, and dumps the durable record (status, repo/branch, `api key`, model
+spend, runtime, provider, `trace id`, event count). The same run then appears in
+the **Run History** page (`/runs`), tenant-scoped to the demo org. Standalone
+against your own worker + key:
+
+```bash
+AC_URL=… AC_API_KEY=… node scripts/demo/governed-run.mjs "your prompt"
+```
+
 ## Tier 3 — real Modal  (scaffolded — needs deploy + secret)
 
 Same code path, but `session.start()` spawns a **real, billable** Modal sandbox.
@@ -80,7 +109,7 @@ Prerequisites (each is a real cloud/credential step):
 2. **`MODAL_API_SECRET`** — the local worker must sign with the same value held
    in the `internal-api` Modal secret (write-only; you have it).
 3. **Public `CONTROL_PLANE_URL`** — the Modal sandbox dials back over WSS, so
-   `localhost` won't do; use a `cloudflared` tunnel to `:8787` or a deployed worker.
+   `localhost` won't do; use a `cloudflared` tunnel to `:8789` or a deployed worker.
 4. Sandbox LLM = `provider=anthropic` + `llm-api-keys ANTHROPIC_API_KEY`, so use
    an Anthropic `AC_MODEL` (the script defaults to `anthropic/claude-haiku-4-5`).
 
