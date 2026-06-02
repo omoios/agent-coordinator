@@ -46,6 +46,13 @@
       "0 2 * * *"
     ]
   },
+  // Secrets are NOT declared here — they live in the encrypted store, set via
+  // `wrangler secret put <NAME>`. Required by this worker:
+  //   BETTER_AUTH_SECRET, ENCRYPTION_KEY, GITHUB_APP_PRIVATE_KEY,
+  //   GITHUB_CLIENT_SECRET, GITHUB_WEBHOOK_SECRET, MODAL_API_SECRET, RESEND_API_KEY
+  //   (T5/LiteLLM will add LITELLM_MASTER_KEY). NEVER put any of these in `vars`.
+  // CORS: ALLOWED_ORIGINS below must list every deployed frontend origin — it is
+  //   localhost-only today; add the prod web/chat origin before a hosted demo.
   "vars": {
     "BETTER_AUTH_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk",
