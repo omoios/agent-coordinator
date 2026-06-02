@@ -1,0 +1,53 @@
+{
+  "tenantId": "tenant_acme",
+  "workspaceId": "ws_123",
+  "runId": "run_123",
+  "repo": {
+    "id": "repo_123",
+    "fullName": "acme/web-app",
+    "baseBranch": "main",
+    "workingBranch": "agent/run_123"
+  },
+  "environment": {
+    "id": "env_staging",
+    "name": "staging",
+    "profileId": "profile_node_postgres",
+    "setupCommands": [
+      "pnpm install"
+    ],
+    "testCommands": [
+      "pnpm test"
+    ]
+  },
+  "model": {
+    "gateway": "litellm",
+    "baseUrl": "https://llm.example.com/v1",
+    "defaultRoute": "coding-default",
+    "allowedRoutes": [
+      "coding-default",
+      "summarize-fast"
+    ]
+  },
+  "policy": {
+    "allowedPaths": [
+      "src/**",
+      "tests/**"
+    ],
+    "blockedPaths": [
+      ".env*",
+      "infra/**"
+    ],
+    "requireApprovalFor": [
+      "dependency_change",
+      "protected_path",
+      "open_ready_pr"
+    ],
+    "maxRuntimeSeconds": 1800,
+    "maxSpendCents": 500
+  },
+  "observability": {
+    "traceId": "trace_abc",
+    "logLevel": "normal",
+    "retainPrompts": false
+  }
+}
