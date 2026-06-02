@@ -5,7 +5,8 @@ import { eq, and, desc } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
 import { resolveContext } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
-import { createAuditLogger } from "./lib/audit";
+import { createAuditLogger, AuditActions } from "./lib/audit";
+import { isLocalDevEnvironment } from "./lib/debug-action-gate";
 import { createDb } from "./db/schema";
 import { user, organization, member, session as sessionTable, invitation } from "./db/auth-schema";
 import { auditLog } from "./db/app-schema";
@@ -878,13 +879,31 @@ app.put("/api/secrets/:key", async (c) => {
     }
   }
 
+  const secretKey = c.req.param("key");
   await secretRepo.set(ctx, c.env.ENCRYPTION_KEY, {
-    key: c.req.param("key"),
+    key: secretKey,
     value: body.value,
     repoOwner,
     repoName,
     excludedRepos,
   });
+
+  // Audit the mutation (key name + scope only — never the value). Awaited so it
+  // persists within the Worker lifecycle, but swallowed so a logging failure
+  // cannot fail the secret write that already succeeded.
+  try {
+    await createAuditLogger(db).log({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.SECRET_UPDATED,
+      targetType: "secret",
+      targetId: secretKey,
+      metadata: JSON.stringify({ repoOwner: repoOwner ?? null, repoName: repoName ?? null }),
+    });
+  } catch {
+    // audit must not block the secret write
+  }
+
   return new Response(null, { status: 200 });
 });
 
@@ -906,15 +925,37 @@ app.delete("/api/secrets/:key", async (c) => {
     deleteOptions = { repoOwner: parsed[0], repoName: parsed[1] };
   }
 
+  const organizationId = c.get("organizationId");
+  const userId = c.get("userId");
+  const secretKey = c.req.param("key");
   const deleted = await secretRepo.delete(
     {
-      userId: c.get("userId"),
-      organizationId: c.get("organizationId"),
+      userId,
+      organizationId,
     },
-    c.req.param("key"),
+    secretKey,
     deleteOptions,
   );
   if (!deleted) return c.json({ error: "Secret not found" }, 404);
+
+  // Audit the deletion (key name + scope only). Awaited-but-swallowed: must not
+  // fail the delete that already succeeded.
+  try {
+    await createAuditLogger(db).log({
+      organizationId,
+      userId,
+      action: AuditActions.SECRET_DELETED,
+      targetType: "secret",
+      targetId: secretKey,
+      metadata: JSON.stringify({
+        repoOwner: deleteOptions?.repoOwner ?? null,
+        repoName: deleteOptions?.repoName ?? null,
+      }),
+    });
+  } catch {
+    // audit must not block the secret deletion
+  }
+
   return new Response(null, { status: 204 });
 });
 
@@ -1116,7 +1157,7 @@ app.get("/accept-invitation/:id", async (c) => {
 // Hard-gated to local/dev: ALLOW_LOCAL_ORIGIN is set in dev/test and is ABSENT
 // from production wrangler.jsonc vars, so this endpoint returns 404 in production.
 app.post("/api/inject-test-session", async (c) => {
-  if (!c.env.ALLOW_LOCAL_ORIGIN) {
+  if (!isLocalDevEnvironment(c.env)) {
     return c.json({ error: "not found" }, 404);
   }
   try {
