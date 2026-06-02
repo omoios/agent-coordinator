@@ -1,0 +1,43 @@
+# Agent notes: C-runtime-provider
+
+## Agent Runtime & Provider Execution — evidence
+
+### Embedded agent process: EXISTS CLEARLY
+- The sandbox runs **OpenCode** as a real subprocess plus a Python supervisor + bridge. `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/entrypoint.py:751` spawns `opencode serve --port 4096`; `entrypoint.py:825-842` spawns the bridge as `python -m agent_coordinator_sandbox_runtime.bridge`.
+- Supervisor is PID 1 (entrypoint.py:5), does git sync (Phase 1), repo hooks (`.openinspect/setup.sh` / `start.sh`, entrypoint.py:49-50, 1154-1183), starts OpenCode, then bridge, then `monitor_processes()` with exponential-backoff crash recovery (entrypoint.py:875-1025, MAX_RESTARTS=5).
+- The bridge talks to OpenCode over local HTTP/SSE (`http://localhost:4096`, bridge.py:186, `/session`, `/event`, `/session/{id}/prompt_async` at bridge.py:1171-1172).
+
+### Launch path (control plane → Modal): EXISTS CLEARLY, Modal-only
+- DO `spawnSandbox()` → `doSpawn()` (session-do.ts:1369, 1385). Builds config and calls `callModalCreateSandbox()` (session-do.ts:1526, 1641) which POSTs to `modalEndpointUrl(modalApiUrl, "api_create_sandbox")` (session-do.ts:1652) with HMAC bearer (`generateModalToken`, session-do.ts:1623-1639 — `Bearer <ts>.<HMAC-SHA256(MODAL_API_SECRET, ts)>`).
+- Modal side: `web_api.py:116 api_create_sandbox` → `SandboxManager.create_sandbox` (manager.py:270) → `modal.Sandbox.create.aio("python","-m","sandbox_runtime.entrypoint", image=..., env=env_vars, encrypted_ports=...)` (manager.py:368-373).
+- `src/lib/modal.ts` is ONLY a URL-deriver (15 lines): `{workspace}--{app}-{slug}.modal.run`, with a localhost path-routing override for a local mock-Modal.
+
+### Run contract / spawn payload: EXISTS PARTIALLY (NOT a signed contract)
+- The "contract" = env vars + a JSON `SESSION_CONFIG`. System/reserved vars set in `doSpawn` (session-do.ts:1448-1455): `SANDBOX_ID, CONTROL_PLANE_URL, SANDBOX_AUTH_TOKEN, REPO_OWNER, REPO_NAME, PYTHONUNBUFFERED`. `RESERVED_SYSTEM_KEYS` (session-do.ts:26) + `buildSandboxEnvVars` (session-do.ts:1262-1288) ensure user secrets can't shadow these — privilege-escalation guard.
+- `createConfig` (session-do.ts:1511-1524) → maps to Modal `SessionConfig` (manager.py:160-169 / types.py:123-135): session_id, repo_owner/name, branch, provider, model, mcp_servers, user_env_vars, clone_token.
+- Manager re-applies system-overrides-user merge order on its side too (manager.py:294-309) and injects shared `llm-secrets` only as fallback (`_inject_fallback_secrets`, manager.py:125-148; PROVIDER_FALLBACK_KEYS manager.py:37-48) — tenant keys win.
+- **NO run contract fetch**: grep for run_contract/AgentRunContract/capabilities found nothing in src or sandbox-runtime. The pack's flow "connects to control plane -> fetches run contract" (03-...md:31-41) is NOT implemented; config arrives via env at spawn, not pulled JIT.
+- **Run token is NOT the pack's signed token**: `SANDBOX_AUTH_TOKEN = crypto.randomUUID()+crypto.randomUUID()` (session-do.ts:1395) — opaque, no JWT, no `exp`, no `capabilities`, no per-retry rotation. DO stores only SHA-256 hash before spawn (session-do.ts:1396, 1408) and compares on WS upgrade (session-do.ts:274-280). Pack wants `{sub,tenant_id,run_id,sandbox_id,capabilities[],exp}` short-TTL (03-...md:144-167) — NOT present.
+
+### Local vs Docker vs provider: Modal sandbox (Modal-managed container), NOT pluggable
+- Runs in a Modal Sandbox built from `base_image` / repo image / snapshot image (manager.py:342-350). Not local, not raw Docker, not a generic provider.
+- **NO SandboxProvider abstraction**: grep for `SandboxProvider|createRunSandbox|streamEvents|DockerProvider|DaytonaProvider|KubernetesProvider` returned ZERO hits across src + packages. The pack's `interface SandboxProvider` (03-...md:8-24) and `DockerSandboxProvider/ModalSandboxProvider/DaytonaSandboxProvider/KubernetesSandboxProvider` (03-...md:19-24) do NOT exist. Modal is imported directly (`import modal`, manager.py:21) and referenced inline in the DO. There is, however, modest VCS-provider neutrality (`SCM_PROVIDER` github/gitlab/bitbucket in manager.py `_inject_vcs_env_vars` 250-268 and web_api.py `_resolve_clone_token` 59-91) — that's git host neutrality, not sandbox-provider neutrality.
+
+### Event streaming: EXISTS CLEARLY (strong)
+- Outbound-only WSS from sandbox: `ws_url` = `wss://.../api/sessions/{id}/ws?type=sandbox` (bridge.py:227-230). Handshake headers `Authorization: Bearer <token>`, `X-Sandbox-ID`, `X-Trace-ID` (bridge.py:348-353). Matches pack's outbound-only model (03-...md:104-122).
+- Event types emitted by bridge: `ready, heartbeat, token, reasoning, tool_call, step_start, step_finish, execution_complete, error, provider_auth_error, snapshot_ready, push_complete, push_error, file_put_ack, smoke_test` (bridge.py transform/handlers: 965-1018, 1225-1278, 1444-1482, 752-786, 955-962). Token-delta coalescing at 200ms (bridge.py:163, 1472-1482).
+- Reliability: `CRITICAL_EVENT_TYPES = {execution_complete, error, snapshot_ready, push_complete, push_error}` (bridge.py:164-170; mirrored DO-side session-do.ts:309-315). Critical events get a deterministic `ackId` (`{type}:{messageId}`, bridge.py:502-514) and live in `_pending_acks` until the DO sends `{type:"ack"}` (bridge.py:605-609); re-sent on reconnect (`_flush_pending_acks`, bridge.py:516-546). DO assigns ackId if missing, persists+broadcasts, then ACKs (session-do.ts:464-476). Non-critical events buffered up to MAX_EVENT_BUFFER_SIZE=1000 with critical-preserving eviction (bridge.py:482-500).
+- DO routing of events: `processSandboxEvent` switch (session-do.ts:456-573) — token/reasoning/tool_call pass-through; `step_finish` → `addSessionCost` + `recordProviderUsage` (session-do.ts:503-512, 827-860, inserts into `provider_usage` non-blocking); `execution_complete` → clearProcessingMessage + reconcile + inactivity alarm (session-do.ts:534-556); `smoke_test` resolves a pending promise (session-do.ts:562-567).
+- Pack's event model (03-...md:126-139, `run.started/agent.message.delta/tool.started/...`) is a DIFFERENT vocabulary but covers the same ground; current names are OpenCode-shaped (`token`, `tool_call`, `step_finish`).
+
+### Commands DO→sandbox: prompt, stop, snapshot, shutdown, push, ack, file_put, smoke_test, git_sync_complete (bridge.py:559-616). Prompts dispatched via FIFO queue: `processMessageQueue()` (session-do.ts:1014-1096) sends `{type:"prompt", messageId, content, model, reasoningEffort, authorId}` to the sandbox socket; one message processing at a time.
+
+### Does the runtime own too much responsibility? YES (vs pack's "narrow")
+- Pack: "The runtime should not own tenancy or broad authorization. It should only follow the run contract." (03-...md:43). It correctly does NOT own tenancy/authz — good.
+- But the supervisor/bridge own: git clone+fetch+checkout+push (entrypoint.py:127-296, bridge.py:1759-1924), OpenCode config incl. `permission {"*":{"*":"allow"}}` (entrypoint.py:672-674), MCP package npm-install with its own name validation (entrypoint.py:466-532), code-server + ttyd + ttyd-proxy sidecars (entrypoint.py:415-631), OpenAI OAuth auth.json writing (entrypoint.py:378-413), skills/tools/bin install (entrypoint.py:298-376), and a `write-auth` step rewriting OpenCode credentials from env (entrypoint.py:719-737). bridge.py is 2106 lines. This is far beyond the pack's tight `agent_runtime` loop (03-...md:30-41) and the "agent sidecar + workspace container" separation (05-...md:190-203) is NOT done — agent + workspace share one container.
+
+### Snapshot/restore/warm: IMPLEMENTED on Modal, but NOT wired from control plane
+- Modal exposes `api_warm_sandbox` (web_api.py:230), `api_snapshot_sandbox` (web_api.py:307), `api_restore_sandbox` (web_api.py:406), and manager methods `warm_sandbox/take_snapshot/restore_from_snapshot/maintain_warm_pool` (manager.py:480-749).
+- BUT the DO only ever calls `api_create_sandbox` (session-do.ts:1652) and `api_stop_sandbox` (session-do.ts:1897). grep in `src/` for warm/snapshot/restore endpoints = ZERO. Bridge `_handle_snapshot` just emits `snapshot_ready` (bridge.py:1742-1750) and `snapshot_ready` only writes opencodeSessionId (session-do.ts:526-532) — no actual snapshot API call. So the lifecycle from the pack (snapshot on idle / restore on resume) is half-built: data-plane capability present, control-plane orchestration absent.
+
+### Boot modes: fresh / build / snapshot_restore / repo_image (entrypoint.py:1195-1218) — env-flag driven (IMAGE_BUILD_MODE, RESTORED_FROM_SNAPSHOT, FROM_REPO_IMAGE). Image priority snapshot > repo_image > base_image (manager.py:342-350).
