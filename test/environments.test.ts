@@ -227,3 +227,43 @@ describe("Environments tenant isolation", () => {
     expect((await withCookie("GET", `/api/environments/${envId}`, cookieA)).status).toBe(200);
   });
 });
+
+describe("Environments team binding (cross-org rejected)", () => {
+  let cookie: string;
+  let userId: string;
+  let orgId: string;
+  let teamId: string;
+
+  beforeAll(async () => {
+    await applySchema();
+    cookie = await signup(`envteam-${SFX}@example.com`);
+    userId = await userIdFor(cookie);
+    orgId = await orgIdFor(userId);
+    teamId = "tm-" + crypto.randomUUID();
+    await env.DB.prepare(
+      "INSERT INTO team (id, name, organization_id, created_at) VALUES (?,?,?,?)",
+    )
+      .bind(teamId, "Bind Team", orgId, Date.now())
+      .run();
+  });
+
+  it("accepts a teamId that belongs to the org (201)", async () => {
+    const res = await withCookie("POST", "/api/environments", cookie, {
+      repoOwner: "acme",
+      repoName: "tb",
+      name: `tb-${SFX}`,
+      teamId,
+    });
+    expect(res.status).toBe(201);
+  });
+
+  it("rejects a teamId outside the org (400)", async () => {
+    const res = await withCookie("POST", "/api/environments", cookie, {
+      repoOwner: "acme",
+      repoName: "tb2",
+      name: `tb2-${SFX}`,
+      teamId: "team-from-another-org",
+    });
+    expect(res.status).toBe(400);
+  });
+});

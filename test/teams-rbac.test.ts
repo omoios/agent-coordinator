@@ -236,5 +236,23 @@ describe("Teams enabled via Better Auth org plugin (end-to-end)", () => {
       .first<{ id: string; name: string }>();
     expect(team).toBeTruthy();
     expect(team?.name).toBe(name);
+
+    // set-active-team requires team membership (Better Auth findTeamMember) and
+    // persists session.active_team_id — proving the session column exists.
+    await env.DB.prepare(
+      "INSERT INTO team_member (id, team_id, user_id, created_at) VALUES (?,?,?,?)",
+    )
+      .bind("tm-" + crypto.randomUUID(), team!.id, userId, Date.now())
+      .run();
+    const setActive = await orgFetch("/api/auth/organization/set-active-team", {
+      teamId: team!.id,
+    });
+    expect(setActive.status).toBe(200);
+    const sess = await env.DB.prepare(
+      "SELECT active_team_id AS t FROM session WHERE active_team_id = ?",
+    )
+      .bind(team!.id)
+      .first<{ t: string }>();
+    expect(sess?.t).toBe(team!.id);
   });
 });

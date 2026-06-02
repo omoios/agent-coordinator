@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS \`session\` (
   \`user_agent\` text,
   \`user_id\` text NOT NULL,
   \`active_organization_id\` text,
+  \`active_team_id\` text,
   \`impersonated_by\` text,
   FOREIGN KEY (\`user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
 );

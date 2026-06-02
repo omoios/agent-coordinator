@@ -47,6 +47,7 @@ export const session = sqliteTable(
       .references(() => user.id, { onDelete: "cascade" }),
     impersonatedBy: text("impersonated_by"),
     activeOrganizationId: text("active_organization_id"),
+    activeTeamId: text("active_team_id"),
   },
   (table) => [index("session_userId_idx").on(table.userId)],
 );
@@ -183,7 +184,9 @@ export const invitation = sqliteTable(
     inviterId: text("inviter_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    teamId: text("team_id").references(() => team.id, { onDelete: "cascade" }),
+    // Plain text, NO foreign key: Better Auth stores comma-joined team ids here
+    // for multi-team invites and splits on accept (crud-invites: teamId.split(",")).
+    teamId: text("team_id"),
   },
   (table) => [
     index("invitation_organizationId_idx").on(table.organizationId),

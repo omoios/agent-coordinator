@@ -16,6 +16,7 @@ import { createSecretRepo, parseRepoSlug } from "./lib/secret-repo";
 import {
   createEnvironmentRepo,
   EnvironmentConflictError,
+  EnvironmentValidationError,
   type EnvironmentProfileInput,
   type EnvironmentProfilePatch,
 } from "./lib/environment-repo";
@@ -1233,6 +1234,9 @@ app.post("/api/environments", async (c) => {
   try {
     return c.json(await repo.create(ctx, body), 201);
   } catch (e) {
+    if (e instanceof EnvironmentValidationError) {
+      return c.json({ error: e.message }, 400);
+    }
     if (e instanceof EnvironmentConflictError) {
       return c.json({ error: e.message }, 409);
     }
@@ -1274,9 +1278,16 @@ app.put("/api/environments/:id", async (c) => {
   const db = createDb(c.env.DB);
   const repo = createEnvironmentRepo(db);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  const updated = await repo.update(ctx, c.req.param("id"), body);
-  if (!updated) return c.json({ error: "Environment not found" }, 404);
-  return c.json(updated);
+  try {
+    const updated = await repo.update(ctx, c.req.param("id"), body);
+    if (!updated) return c.json({ error: "Environment not found" }, 404);
+    return c.json(updated);
+  } catch (e) {
+    if (e instanceof EnvironmentValidationError) {
+      return c.json({ error: e.message }, 400);
+    }
+    return c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
 });
 
 app.delete("/api/environments/:id", async (c) => {

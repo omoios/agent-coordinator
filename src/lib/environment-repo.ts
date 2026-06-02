@@ -3,12 +3,21 @@ import type { DrizzleD1Database } from "drizzle-orm/d1";
 import { environmentProfile, environmentProfileVersion } from "../db/app-schema";
 import type { AppContext } from "./resolve-context";
 import type { Schema } from "../db/schema";
+import { team } from "../db/auth-schema";
 
 /** Thrown by create() when (org, repo, name) already exists. Route maps to 409. */
 export class EnvironmentConflictError extends Error {
   constructor(message = "environment profile name already exists for this repo") {
     super(message);
     this.name = "EnvironmentConflictError";
+  }
+}
+
+/** Thrown when input references a resource outside the tenant (cross-org team). Route maps to 400. */
+export class EnvironmentValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EnvironmentValidationError";
   }
 }
 
@@ -174,6 +183,15 @@ export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): Environmen
     });
   }
 
+  async function assertTeamInOrg(ctx: AppContext, teamId: string): Promise<void> {
+    const t = await db.query.team.findFirst({
+      where: and(eq(team.id, teamId), eq(team.organizationId, ctx.organizationId)),
+    });
+    if (!t) {
+      throw new EnvironmentValidationError("teamId does not belong to this organization");
+    }
+  }
+
   return {
     async list(ctx, options) {
       const conditions = [eq(environmentProfile.organizationId, ctx.organizationId)];
@@ -203,6 +221,7 @@ export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): Environmen
         ),
       });
       if (dupe) throw new EnvironmentConflictError();
+      if (input.teamId) await assertTeamInOrg(ctx, input.teamId);
       const id = crypto.randomUUID();
       await db.insert(environmentProfile).values({
         id,
@@ -235,6 +254,7 @@ export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): Environmen
     async update(ctx, id, patch) {
       const existing = await getById(ctx, id);
       if (!existing) return null;
+      if (patch.teamId) await assertTeamInOrg(ctx, patch.teamId);
 
       const values: Partial<DbRow> = { updatedAt: new Date() };
       if (patch.name !== undefined) values.name = patch.name;
