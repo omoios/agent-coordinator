@@ -5,10 +5,10 @@ Tests: connection, ready event, heartbeat, reconnection, message handling.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator
 
 import pytest
 import websockets
@@ -131,9 +131,9 @@ async def _run_bridge(
 
 async def _run_bridge_with_timeout(bridge: AgentBridge, timeout: float = 3.0) -> None:
     """Run the bridge with a timeout (to prevent hanging)."""
-    try:
+    try:  # noqa: SIM105 - timeout is the expected exit; keep the explicit comment
         await asyncio.wait_for(bridge.run(), timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         pass  # Expected - bridge runs until stopped
 
 
@@ -155,10 +155,8 @@ class TestBridgeWebSocketConnection:
         assert ready_event["sandboxId"] == "test-sandbox"
 
         bridge_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await bridge_task
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            pass
 
     @pytest.mark.asyncio
     async def test_sends_heartbeat(self, mock_server: MockControlPlane):
@@ -168,7 +166,7 @@ class TestBridgeWebSocketConnection:
         bridge_task = asyncio.create_task(_run_bridge_with_timeout(bridge, timeout=5.0))
 
         # Wait for a heartbeat event (should arrive within ~20s, but we'll wait 5s)
-        heartbeat_event = await mock_server.wait_for_event("heartbeat", timeout=5.0)
+        await mock_server.wait_for_event("heartbeat", timeout=5.0)
 
         # Heartbeat might not arrive in time since interval is 20s
         # That's OK - just verify the connection works
@@ -176,10 +174,8 @@ class TestBridgeWebSocketConnection:
         assert ready_event is not None
 
         bridge_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await bridge_task
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            pass
 
     @pytest.mark.asyncio
     async def test_reconnect_on_disconnect(self, mock_server: MockControlPlane):
@@ -208,10 +204,8 @@ class TestBridgeWebSocketConnection:
         assert mock_server.connected, "Bridge should be reconnected"
 
         bridge_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await bridge_task
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            pass
 
     @pytest.mark.asyncio
     async def test_sends_sandbox_event(self, mock_server: MockControlPlane):
@@ -238,10 +232,8 @@ class TestBridgeWebSocketConnection:
         assert received[0]["eventType"] == "tool_execution"
 
         bridge_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await bridge_task
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            pass
 
     @pytest.mark.asyncio
     async def test_buffer_events_before_connect(self, mock_server: MockControlPlane):
@@ -263,10 +255,8 @@ class TestBridgeWebSocketConnection:
         assert len(buffered) >= 1, "Buffered event was not flushed after connect"
 
         bridge_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await bridge_task
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            pass
 
     @pytest.mark.asyncio
     async def test_handles_early_disconnect_gracefully(self, mock_server: MockControlPlane):
@@ -282,10 +272,8 @@ class TestBridgeWebSocketConnection:
         assert len(ready_events) >= 2, f"Bridge should reconnect after early disconnect, got {len(ready_events)} ready events"
 
         bridge_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await bridge_task
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            pass
 
 
 @pytest.mark.asyncio
@@ -310,9 +298,7 @@ async def test_bridge_integration_loop(mock_server: MockControlPlane):
         assert ready["sandboxId"] == f"repeat-test-{iteration}"
 
         bridge_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
             await bridge_task
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            pass
 
         await asyncio.sleep(0.2)  # Brief cooldown between iterations

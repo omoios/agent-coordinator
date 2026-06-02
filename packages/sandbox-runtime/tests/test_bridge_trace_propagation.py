@@ -55,9 +55,8 @@ async def test_handshake_includes_x_trace_id_when_set():
 
     with patch(
         "agent_coordinator_sandbox_runtime.bridge.websockets.connect", fake_connect
-    ):
-        with pytest.raises(RuntimeError, match="stop-after-capture"):
-            await bridge._connect_and_run()
+    ), pytest.raises(RuntimeError, match="stop-after-capture"):
+        await bridge._connect_and_run()
 
     assert captured["headers"]["X-Trace-ID"] == "trace-xyz"
     assert captured["headers"]["X-Sandbox-ID"] == "sb-1"
@@ -75,9 +74,8 @@ async def test_handshake_omits_x_trace_id_when_unset():
 
     with patch(
         "agent_coordinator_sandbox_runtime.bridge.websockets.connect", fake_connect
-    ):
-        with pytest.raises(RuntimeError):
-            await bridge._connect_and_run()
+    ), pytest.raises(RuntimeError):
+        await bridge._connect_and_run()
 
     assert "X-Trace-ID" not in captured["headers"]
     assert captured["headers"]["X-Sandbox-ID"] == "sb-1"

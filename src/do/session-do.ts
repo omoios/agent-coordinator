@@ -1331,8 +1331,14 @@ export class SessionDO implements DurableObject {
         ctx, env.ENCRYPTION_KEY, env.ENCRYPTION_KEY_PREVIOUS,
       );
     } catch (error) {
-      // Re-throw SecretError (provider key failures) — caller must halt spawn
       if (error instanceof SecretError) {
+        // Provider-key decryption failure: surface it for observability (key
+        // names/reason only, never values), then halt spawn — the caller
+        // treats a thrown SecretError as fatal.
+        this.log.error("secrets.decrypt_failed", {
+          organization_id: organizationId,
+          reason: "provider_key_decrypt_failed",
+        });
         throw error;
       }
       this.log.error("secrets.decrypt_failed", {

@@ -609,6 +609,8 @@ class AgentBridge:
                 self.log.debug("bridge.ack_received", ack_id=ack_id)
         elif cmd_type == "file_put":
             await self._handle_file_put(cmd)
+        elif cmd_type == "smoke_test":
+            await self._handle_smoke_test(cmd)
         else:
             self.log.debug("bridge.unknown_command", cmd_type=cmd_type)
         return None
@@ -794,6 +796,88 @@ class AgentBridge:
                 duration_ms=duration_ms,
             )
 
+    async def _handle_smoke_test(self, cmd: dict[str, Any]) -> None:
+        """Run a minimal provider/model check and report the result.
+
+        Sends a fixed one-word prompt through the same OpenCode path used for
+        real prompts, collects the outcome (without forwarding tokens to
+        clients), and emits a ``smoke_test`` event the control plane awaits
+        (matched by ``requestId``).
+        """
+        request_id = cmd.get("requestId")
+        model = cmd.get("model")
+        provider_id = model.split("/", 1)[0] if model and "/" in model else None
+        start_time = time.time()
+        self.log.info(
+            "smoke_test.start",
+            request_id=request_id,
+            model=model,
+            provider=provider_id,
+        )
+
+        snippet_parts: list[str] = []
+        had_error = False
+        error_message: str | None = None
+
+        try:
+            if not self.opencode_session_id:
+                await self._create_opencode_session()
+
+            async for event in self._stream_opencode_response_sse(
+                f"smoke-{request_id}", "Reply with the single word: OK", model, None
+            ):
+                etype = event.get("type")
+                if etype == "error":
+                    had_error = True
+                    error_message = event.get("error")
+                elif etype == "token":
+                    content = event.get("content")
+                    if isinstance(content, str):
+                        snippet_parts.append(content)
+
+            result: dict[str, Any] = {
+                "type": "smoke_test",
+                "requestId": request_id,
+                "success": not had_error,
+            }
+            snippet = "".join(snippet_parts).strip()
+            if snippet:
+                result["response_snippet"] = snippet[:200]
+            if had_error:
+                auth_event = self._detect_provider_auth_error(
+                    error_message, provider_id, model
+                )
+                if auth_event:
+                    result["error_class"] = "provider_auth_failure"
+                    result["status"] = 401
+                    result["message"] = auth_event.get("remediation")
+                else:
+                    result["error_class"] = "provider_error"
+                    result["message"] = error_message
+            await self._send_event(result)
+
+        except Exception as e:
+            self.log.error("smoke_test.error", exc=e, request_id=request_id)
+            await self._send_event(
+                {
+                    "type": "smoke_test",
+                    "requestId": request_id,
+                    "success": False,
+                    "error_class": "bridge_error",
+                    "message": str(e),
+                }
+            )
+        finally:
+            duration_ms = int((time.time() - start_time) * 1000)
+            self.log.info(
+                "smoke_test.run",
+                request_id=request_id,
+                model=model,
+                provider=provider_id,
+                outcome="success" if not had_error else "error",
+                duration_ms=duration_ms,
+            )
+
     async def _create_opencode_session(self) -> None:
         """Create a new OpenCode session."""
         if not self.http_client:
@@ -829,7 +913,7 @@ class AgentBridge:
 
     # Provider API error status patterns — any match in an error string
     # indicates the AI provider rejected the request credential.
-    _PROVIDER_AUTH_PATTERNS = [
+    _PROVIDER_AUTH_PATTERNS: ClassVar[list[str]] = [
         "401",
         "403",
         "Unauthorized",
