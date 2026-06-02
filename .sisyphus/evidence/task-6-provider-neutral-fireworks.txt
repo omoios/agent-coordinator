@@ -1,0 +1,81 @@
+Provider Routing Neutrality Verification — All Layers
+=====================================================
+Date: 2026-05-31
+Branch: multi-tenant-model-analysis
+Commits verified: e292d12, 9cf2d62, e1a5f7d
+
+LAYER VERIFICATION RESULTS
+==========================
+
+1. src/do/session-do.ts (lines 1332-1354)
+   - Provider derived from: canonicalModel.includes("/") ? canonicalModel.split("/")[0] : null
+   - Model passed through as-is (canonicalModel)
+   - No hardcoded "anthropic" or "claude-sonnet-4-6" defaults
+   - STATUS: ✅ VERIFIED — fix already present
+
+2. src/lib/mcp-config.ts (lines 330-344)
+   - buildSessionConfig uses options.provider ?? null, options.model ?? null
+   - No string fallback defaults
+   - STATUS: ✅ VERIFIED — fix already present
+
+3. packages/modal-infra/src/web_api.py (lines 159-168)
+   - provider=request.get("provider"), model=request.get("model")
+   - No default fallback to "anthropic"
+   - "anthropic" only appears in docstring examples (lines 137, 429)
+   - STATUS: ✅ VERIFIED — fix already present
+
+4. packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/types.py (lines 123-134)
+   - provider: str | None = None
+   - model: str | None = None
+   - Comments: "canonical: extracted from model upstream"
+   - STATUS: ✅ VERIFIED — fix already present
+
+5. packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/entrypoint.py (lines 653-700)
+   - Canonical model: uses as-is when has "/" in string
+   - Bare models: log warning (opencode.bare_model), set canonical_model=None
+   - OAuth/Codex: gated behind canonical_model.startswith("openai/")
+   - No f"{provider}/{model}" double-qualify
+   - STATUS: ✅ VERIFIED — fix already present
+
+6. packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/bridge.py (lines 876-914)
+   - Bare model: provider_id, model_id = "unknown", model (NOT "anthropic")
+   - Qualified model: split on "/" correctly
+   - Anthropic thinking budgets: correctly gated behind if provider_id == "anthropic"
+   - OpenAI reasoning: correctly gated behind elif provider_id == "openai"
+   - STATUS: ✅ VERIFIED — fix already present
+
+PRODUCTION CODE SCAN
+====================
+Grep for "anthropic"|"claude-sonnet-4-6" in production routing paths:
+- src/do/*.ts: CLEAN
+- src/lib/mcp-config.ts: CLEAN
+- packages/modal-infra/src/*.py: Only in docstring examples
+- packages/sandbox-runtime/src/**/*.py: Only in legitimate provider_id == "anthropic" guards (thinking budgets)
+
+No silent Anthropic defaults in any routing path.
+
+TEST RESULTS
+============
+- TypeScript session-do.test.ts: 7/7 PASSED
+- Python test_types.py: 6/6 PASSED (including 3 new provider-neutrality tests)
+- Python test_bridge_message_tracking.py: 12/12 PASSED (including 3 new provider-neutrality tests)
+- Python full suite: 285/286 PASSED (1 pre-existing failure in test_codex_auth_plugin_setup)
+
+TEST CASES ADDED
+================
+test_types.py:
+- test_session_config_provider_neutrality: provider/model default to None
+- test_session_config_accepts_fireworks_model: fireworks-ai model round-trips
+- test_session_config_accepts_openai_model: openai model round-trips
+
+test_bridge_message_tracking.py:
+- test_with_model_bare_form: bare model → providerID "unknown" (not "anthropic")
+- test_with_fireworks_model: fireworks-ai/... splits correctly
+- test_bare_model_logs_unknown: arbitrary bare model → "unknown"
+
+CONCLUSION
+==========
+All 6 layers have provider routing neutrality fixes correctly applied.
+No hardcoded Anthropic defaults remain in production routing paths.
+Legitimate Anthropic-specific features (thinking budgets) are correctly gated.
+Bare models are rejected (entrypoint) or mapped to "unknown" (bridge), never "anthropic".

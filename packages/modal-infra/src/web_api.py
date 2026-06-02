@@ -22,6 +22,7 @@ from .app import (
     function_image,
     github_app_secrets,
     internal_api_secret,
+    llm_secrets,
     validate_control_plane_url,
 )
 from .auth import AuthConfigurationError, verify_internal_token
@@ -109,7 +110,7 @@ def require_valid_control_plane_url(url: str | None) -> None:
 
 @app.function(
     image=function_image,
-    secrets=[github_app_secrets, internal_api_secret],
+    secrets=[github_app_secrets, internal_api_secret, llm_secrets],
 )
 @fastapi_endpoint(method="POST")
 async def api_create_sandbox(
@@ -162,8 +163,8 @@ async def api_create_sandbox(
             repo_name=request.get("repo_name"),
             branch=request.get("branch"),
             opencode_session_id=request.get("opencode_session_id"),
-            provider=request.get("provider", "anthropic"),
-            model=request.get("model", "claude-sonnet-4-6"),
+            provider=request.get("provider"),   # canonical: extracted from model upstream
+            model=request.get("model"),          # canonical: "provider/model-id" or null
             mcp_servers=request.get("mcp_servers"),
         )
 
@@ -181,6 +182,7 @@ async def api_create_sandbox(
             repo_image_sha=request.get("repo_image_sha") or None,
             code_server_enabled=bool(request.get("code_server_enabled", False)),
             settings=request.get("sandbox_settings") or None,
+            trace_id=x_trace_id,
         )
 
         handle = await manager.create_sandbox(config)
@@ -399,7 +401,7 @@ async def api_snapshot_sandbox(
         )
 
 
-@app.function(image=function_image, secrets=[github_app_secrets, internal_api_secret])
+@app.function(image=function_image, secrets=[github_app_secrets, internal_api_secret, llm_secrets])
 @fastapi_endpoint(method="POST")
 async def api_restore_sandbox(
     request: dict,

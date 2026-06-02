@@ -50,6 +50,15 @@ class TestJSONFormatter:
         assert record["event"] == "test.event"
         assert isinstance(record["ts"], int)
 
+    def test_service_override_is_applied(self):
+        # Regression: get_logger(service=...) must reach the `service` field,
+        # not get swallowed into context (which left it stuck at the default).
+        log = get_logger("bridge", service="sandbox", sandbox_id="sb-1")
+        record = _capture_log(log)
+        assert record["service"] == "sandbox"
+        assert record["component"] == "bridge"
+        assert record["sandbox_id"] == "sb-1"
+
     def test_extra_fields_included(self):
         log = get_logger("test")
         record = _capture_log(log, sandbox_id="sb-123", duration_ms=42)

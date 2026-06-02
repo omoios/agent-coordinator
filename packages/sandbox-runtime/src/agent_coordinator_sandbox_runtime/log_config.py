@@ -144,6 +144,15 @@ class StructuredLogger:
             "_component": self._component,
             "_service": self._service,
         }
+        # Strip any keys that conflict with standard LogRecord attributes.
+        # Python's makeRecord() raises KeyError if it encounters reserved keys
+        # like "message" in the extra dict, regardless of whether our formatter
+        # would handle them. Filter them out here to prevent crashes.
+        # _component and _service must reach LogRecord for the formatter to
+        # read via getattr(); they are intentionally NOT filtered.
+        _RESERVED_KEYS = _STANDARD_ATTRS - {"_component", "_service"}
+        for reserved_key in _RESERVED_KEYS:
+            extra.pop(reserved_key, None)
         self._logger.log(
             level,
             event,
@@ -152,11 +161,18 @@ class StructuredLogger:
         )
 
 
-def get_logger(component: str, **context: Any) -> StructuredLogger:
+def get_logger(
+    component: str, service: str | None = None, **context: Any
+) -> StructuredLogger:
     """Factory function to create a structured logger.
 
     Args:
         component: Logger component name (e.g., "bridge", "manager", "supervisor")
+        service: Service identity for the `service` envelope field. When omitted,
+            StructuredLogger's default is used. (Previously `service=` fell into
+            `**context` and was silently dropped, so the field stayed default.)
         **context: Initial context fields (e.g., sandbox_id="sb-123")
     """
-    return StructuredLogger(component, context=context if context else None)
+    if service is not None:
+        return StructuredLogger(component, service=service, context=context or None)
+    return StructuredLogger(component, context=context or None)

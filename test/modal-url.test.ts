@@ -24,4 +24,13 @@ describe("modalEndpointUrl", () => {
       "https://kivo360--open-inspect-api-health.modal.run",
     );
   });
+
+  it("routes a localhost base by path (local mock-Modal override)", () => {
+    expect(modalEndpointUrl("http://localhost:8790", "api_create_sandbox")).toBe(
+      "http://localhost:8790/api-create-sandbox",
+    );
+    expect(modalEndpointUrl("http://127.0.0.1:8790/", "api_health")).toBe(
+      "http://127.0.0.1:8790/api-health",
+    );
+  });
 });

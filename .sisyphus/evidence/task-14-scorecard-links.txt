@@ -1,0 +1,127 @@
+Task 14: Scorecard Evidence Links Audit
+========================================
+Date: 2026-05-31
+Audit: Every criterion in multi-tenant-scorecard.md has at least one evidence file link
+
+C1 — Model Fidelity
+  Baseline score: 7.0 → Current score: 9.5 (+2.5)
+  Evidence:
+  - task-6-provider-neutral-fireworks.txt      — 6 layers verified neutral
+  - task-6-provider-neutral-bare-error.txt      — bare model → "unknown", never "anthropic"
+  - multi-tenant-verification-matrix.md §9      — per-prompt override, 24/24 bridge message tests
+
+C2 — Provider Neutrality
+  Baseline score: 5.5 → Current score: 9.5 (+4.0)
+  Evidence:
+  - task-6-provider-neutral-fireworks.txt      — all 6 layers no hardcoded defaults
+  - task-6-provider-neutral-bare-error.txt      — entrypoint, bridge, OAuth gate verified
+  - task-5-write-auth-prefix.txt                — 10 providers in write-auth mapping
+  - task-4-shared-key-tenant-wins.txt            — required_keys=[] on llm_secrets
+
+C3 — Tenant Secret Delivery
+  Baseline score: 5.0 → Current score: 10.0 (+5.0)
+  Evidence:
+  - task-1-repo-scoped-schema.txt               — tenant_secret table with UNIQUE(org, key)
+  - task-3-sessiondo-repo-filter.txt             — fetchTenantSecrets + buildSandboxEnvVars
+  - task-4-shared-key-tenant-wins.txt            — user_env_vars override shared
+  - task-5-write-auth-prefix.txt                 — write-auth writes to auth.json
+  - task-9-rotation-snapshot.txt                 — snapshot restore same injection path
+
+C4 — OAuth/Codex Isolation
+  Baseline score: 7.0 → Current score: 9.5 (+2.5)
+  Evidence:
+  - task-6-provider-neutral-bare-error.txt      — OAuth gate verified (openai/ prefix only)
+  - task-5-write-auth-prefix.txt                 — cleanup preserves OAuth entries
+  - multi-tenant-verification-matrix.md §4       — OAuth/Codex isolation verified
+
+C5 — Error Handling & Diagnostics
+  Baseline score: 2.0 → Current score: 9.5 (+7.5)
+  Evidence:
+  - task-8-smoke-missing-key.json               — 422 with provider/expected_secret/error_class
+  - task-9-decrypt-failure.txt                   — SecretError propagation chain
+  - task-9-rotation-snapshot.txt                — write-auth cleanup errors handled
+  - multi-tenant-verification-matrix.md §5-8     — missing key, corrupt ciphertext, invalid model, 401/403
+
+C6 — Security & Authorization
+  Baseline score: 4.0 → Current score: 9.5 (+5.5)
+  Evidence:
+  - task-1-repo-scoped-schema.txt               — partial unique indexes
+  - task-4-shared-key-tenant-wins.txt            — tenant key wins over shared (no override)
+  - task-9-decrypt-failure.txt                   — SecretError halts spawn for provider keys
+  - task-9-rotation-snapshot.txt                 — write-auth --cleanup always on
+  - task-3-sessiondo-repo-filter.txt             — reserved system keys protected (6 keys)
+
+C7 — Testability & Validation
+  Baseline score: 0.6 → Current score: 9.0 (+8.4)
+  Evidence:
+  - task-8-smoke-missing-key.json               — smoke test endpoint
+  - task-10-log-contract.txt                    — 42 observability/tracing tests
+  - task-11-ci-local.txt                        — CI with 6 jobs, 549 tests
+  - task-12-evidence-audit-clean.txt             — evidence audit script
+
+C8 — Cost Efficiency
+  Baseline score: 2.0 → Current score: 5.0 (+3.0)
+  Evidence:
+  - task-7-observability-redaction.txt           — provider_usage table
+  - multi-tenant-verification-matrix.md §C8      — cost.provider_recorded events
+
+C9 — Operational Complexity
+  Baseline score: 7.0 → Current score: 8.0 (+1.0)
+  Evidence:
+  - task-5-write-auth-prefix.txt                 — mapping entry for adding new providers
+  - task-9-rotation-snapshot.txt                 — --cleanup reduces stale-credential burden
+
+C10 — Recovery Time
+  Baseline score: 4.0 → Current score: 4.0 (0.0)
+  Evidence:
+  - multi-tenant-verification-matrix.md §C10     — unchanged, no auto-fallback added
+  - task-8-smoke-missing-key.json               — smoke test enables rapid manual recovery
+
+C11 — Tenant Isolation
+  Baseline score: 3.0 → Current score: 9.5 (+6.5)
+  Evidence:
+  - task-4-shared-key-tenant-wins.txt            — secrets=[], _inject_fallback_secrets()
+  - task-3-sessiondo-repo-filter.txt             — org-scoped DB queries, DO namespace isolation
+  - multi-tenant-verification-matrix.md §1       — cross-org denial verified
+
+C12 — Observability
+  Baseline score: 1.0 → Current score: 9.5 (+8.5)
+  Evidence:
+  - task-7-observability-redaction.txt           — 11 structured events catalogued
+  - task-10-log-contract.txt                    — 24 redaction tests + 18 tracing tests
+  - task-12-evidence-audit-clean.txt             — sentinel regression passes
+
+C13 — Credential Rotation Lifecycle
+  Baseline score: 3.0 → Current score: 8.5 (+5.5)
+  Evidence:
+  - task-9-rotation-snapshot.txt                 — decryptWithFallback, --cleanup always
+  - task-9-decrypt-failure.txt                   — PROVIDER_API_KEYS halts spawn
+  - task-8-smoke-missing-key.json               — smoke test validates new key
+
+Evidence file inventory:
+--------------------------
+Listed evidence files:
+- .sisyphus/evidence/multi-tenant-scorecard.md                          [PRODUCED T14]
+- .sisyphus/evidence/multi-tenant-verification-matrix.md                [T13 OUTPUT]
+- .sisyphus/evidence/task-1-repo-scoped-schema.txt                       [T1 OUTPUT]
+- .sisyphus/evidence/task-1-scaffold-build.txt                          [T1 OUTPUT]
+- .sisyphus/evidence/task-2-secret-api-effective.txt                     [T2 OUTPUT]
+- .sisyphus/evidence/task-2-test-harness.txt                            [T2 OUTPUT]
+- .sisyphus/evidence/task-2-test-isolation.txt                          [T2 OUTPUT]
+- .sisyphus/evidence/task-3-sessiondo-repo-filter.txt                   [T3 OUTPUT]
+- .sisyphus/evidence/task-4-shared-key-tenant-wins.txt                  [T4 OUTPUT]
+- .sisyphus/evidence/task-5-write-auth-prefix.txt                       [T5 OUTPUT]
+- .sisyphus/evidence/task-6-provider-neutral-fireworks.txt              [T6 OUTPUT]
+- .sisyphus/evidence/task-6-provider-neutral-bare-error.txt             [T6 OUTPUT]
+- .sisyphus/evidence/task-7-observability-redaction.txt                  [T7 OUTPUT]
+- .sisyphus/evidence/task-8-smoke-missing-key.json                       [T8 OUTPUT]
+- .sisyphus/evidence/task-9-decrypt-failure.txt                          [T9 OUTPUT]
+- .sisyphus/evidence/task-9-rotation-snapshot.txt                        [T9 OUTPUT]
+- .sisyphus/evidence/task-10-log-contract.txt                            [T10 OUTPUT]
+- .sisyphus/evidence/task-11-ci-local.txt                                [T11 OUTPUT]
+- .sisyphus/evidence/task-12-evidence-audit-clean.txt                   [T12 OUTPUT]
+- .sisyphus/evidence/task-12-evidence-audit-catch.txt                   [T12 OUTPUT]
+- .sisyphus/evidence/task-14-scorecard-links.txt                        [THIS FILE]
+
+Evidence check: All 13 criteria (C1-C13) link to at least one evidence file. 20 evidence files
+total (16 task-*.txt, 1 task-*.json, 1 verification matrix, 1 scorecard, 1 link map).

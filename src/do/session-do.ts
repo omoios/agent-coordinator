@@ -1,12 +1,16 @@
 import { type Env } from "../env";
 import { createDb } from "../db/schema";
+import { providerUsage } from "../db/app-schema";
 import { createSecretRepo } from "../lib/secret-repo";
+import { SecretError } from "../lib/crypto";
 import {
   resolveInstallationToken,
   type GitHubAppCredentials,
   type TokenResolutionContext,
 } from "../lib/github-token-resolver";
 import { modalEndpointUrl } from "../lib/modal";
+import { correlationHeaderRecord, type CorrelationContext } from "../lib/correlation";
+import { createLogger, type Logger } from "../lib/logger";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -200,11 +204,45 @@ export class SessionDO implements DurableObject {
 
   async fetch(request: Request): Promise<Response> {
     this.lastActivity = Date.now();
+    this.captureCorrelation(request);
 
     if (request.headers.get("upgrade") === "websocket") {
       return await this.handleWebSocketUpgrade(request);
     }
     return this.handleHttpRequest(request);
+  }
+
+  /** Capture inbound trace correlation so outbound Modal calls can join the trace. */
+  private captureCorrelation(request: Request): void {
+    const sessionId = request.headers.get("x-session-id");
+    const sandboxId = request.headers.get("x-sandbox-id");
+    if (sessionId) this.sessionId = sessionId;
+    if (sandboxId) this.sandboxId = sandboxId;
+
+    const traceId = request.headers.get("x-trace-id");
+    if (!traceId) return;
+    this.correlation = {
+      trace_id: traceId,
+      request_id: request.headers.get("x-request-id") ?? "",
+      session_id: sessionId ?? undefined,
+      sandbox_id: sandboxId ?? undefined,
+    };
+  }
+
+  /** Build `x-*` correlation headers for an outbound Modal call. */
+  private modalCorrelationHeaders(extra: {
+    session_id?: string;
+    sandbox_id?: string;
+  }): Record<string, string> {
+    const base: CorrelationContext = this.correlation ?? {
+      trace_id: crypto.randomUUID(),
+      request_id: "",
+    };
+    return correlationHeaderRecord({
+      ...base,
+      ...(extra.session_id ? { session_id: extra.session_id } : {}),
+      ...(extra.sandbox_id ? { sandbox_id: extra.sandbox_id } : {}),
+    });
   }
 
   // ── WebSocket upgrade ─────────────────────────────────────────────────────
@@ -248,6 +286,8 @@ export class SessionDO implements DurableObject {
 
       this.ctx.acceptWebSocket(server, ["sandbox", sandboxId, wsId]);
       this.scheduleAlarm(Date.now() + CONNECTING_TIMEOUT_MS);
+      this.sandboxId = sandboxId;
+      this.log.info("sandbox.connected", { ws_id: wsId });
       this.processMessageQueue();
     } else {
       this.ctx.acceptWebSocket(server, ["client", wsId]);
@@ -274,10 +314,42 @@ export class SessionDO implements DurableObject {
 
   private pendingAcks = new Map<string, Record<string, unknown>>();
 
+  // Most recent inbound trace correlation, captured from forwarded requests so
+  // outbound Modal calls can carry the same trace_id (whole-stack tracing).
+  private correlation?: CorrelationContext;
+
+  // Durable identity for structured logs, learned from forwarded headers / state.
+  private sessionId?: string;
+  private sandboxId?: string;
+  private baseLog = createLogger("session-do");
+
+  /** Identity + current-trace context stamped on every structured log line. */
+  private traceContext(): Record<string, unknown> {
+    const ctx: Record<string, unknown> = {};
+    if (this.sessionId) ctx.session_id = this.sessionId;
+    if (this.sandboxId) ctx.sandbox_id = this.sandboxId;
+    if (this.correlation) {
+      ctx.trace_id = this.correlation.trace_id;
+      ctx.request_id = this.correlation.request_id;
+    }
+    return ctx;
+  }
+
+  /** Structured logger bound to this session's identity and the active trace. */
+  private get log(): Logger {
+    return this.baseLog.child(this.traceContext());
+  }
+
   // Outstanding file_put requests waiting for bridge ACK. Keyed by requestId.
   private pendingFileOps = new Map<
     string,
     { resolve: (v: FilePutResult) => void; timer: number }
+  >();
+
+  // Outstanding smoke test requests waiting for bridge response.
+  private pendingSmokeTests = new Map<
+    string,
+    { resolve: (v: SmokeTestBridgeResult) => void; timer: ReturnType<typeof setTimeout> }
   >();
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -293,15 +365,22 @@ export class SessionDO implements DurableObject {
       // pending HTTP request that's waiting on it.
       if (event.type === "file_put_ack") {
         const requestId = String(event.requestId ?? "");
+        const ackPath = typeof event.path === "string" ? event.path : "";
         const pending = this.pendingFileOps.get(requestId);
         if (pending) {
           this.pendingFileOps.delete(requestId);
           clearTimeout(pending.timer);
+          if (!event.success && (ackPath.includes("auth.json") || ackPath.includes("credentials.json"))) {
+            this.log.info("auth_json.cleanup", {
+              path: ackPath,
+              reason: "write_failed",
+            });
+          }
           pending.resolve({
             success: event.success === true,
             error: typeof event.error === "string" ? event.error : undefined,
             bytes: typeof event.bytes === "number" ? event.bytes : undefined,
-            path: typeof event.path === "string" ? event.path : undefined,
+            path: ackPath,
           });
         }
         return;
@@ -331,7 +410,7 @@ export class SessionDO implements DurableObject {
           ws.send(JSON.stringify({ type: "status", status: "spawning" }));
           // Fire and forget — don't await so WS handler returns immediately
           this.spawnSandbox(this.env).catch((err) => {
-            console.error("spawnSandbox failed:", err);
+            this.log.error("sandbox.spawn.error", { error: err });
             ws.send(JSON.stringify({ type: "error", error: String(err) }));
           });
           break;
@@ -350,6 +429,7 @@ export class SessionDO implements DurableObject {
             authorId,
             content,
           );
+          this.log.info("message.enqueue", { message_id: msgId, author_id: authorId, source: "ws" });
           this.persistEvent({
             type: "user_message",
             messageId: msgId,
@@ -398,7 +478,15 @@ export class SessionDO implements DurableObject {
         break;
 
       case "token":
-        // Text delta — already persisted + broadcast above
+        // Assistant text delta — already persisted + broadcast above
+        break;
+
+      case "reasoning":
+        // Chain-of-thought delta from the bridge (message.part.delta →
+        // "reasoning"). Handled identically to "token": the generic
+        // persistEvent + broadcastToClients above forward it to clients.
+        // Explicit case kept in parity with the bridge wire contract
+        // (see packages/sandbox-runtime/.../bridge.py and its DEVIATIONS.md).
         break;
 
       case "tool_call": {
@@ -412,6 +500,13 @@ export class SessionDO implements DurableObject {
 
       case "step_finish":
         this.addSessionCost(event);
+        this.log.info("prompt.run", {
+          message_id: (event.messageId as string) ?? null,
+          cost: event.cost ?? 0,
+          provider: (event.provider as string) ?? null,
+          model: (event.model as string) ?? null,
+        });
+        this.recordProviderUsage(event);
         break;
 
       case "artifact": {
@@ -435,6 +530,17 @@ export class SessionDO implements DurableObject {
         break;
 
       case "execution_complete": {
+        const execSuccess = event.success !== false;
+        this.log.info("execution.complete", {
+          message_id: (event.messageId as string) ?? null,
+          success: execSuccess,
+        });
+        if (!execSuccess) {
+          this.log.warn("prompt.provider_error", {
+            message_id: (event.messageId as string) ?? null,
+            error: (event.error as string) ?? "execution failed",
+          });
+        }
         this.clearProcessingMessage();
         // Broadcast that processing is complete so connected clients know
         this.broadcastToClients({
@@ -449,6 +555,14 @@ export class SessionDO implements DurableObject {
 
       case "ack":
         this.handleAck(event);
+        break;
+
+      case "smoke_test":
+        this.log.info("smoke_test.run", {
+          message_id: (event.messageId as string) ?? null,
+          result: (event.result as string) ?? "unknown",
+        });
+        this.handleSmokeTestResult(event);
         break;
 
       default:
@@ -644,6 +758,9 @@ export class SessionDO implements DurableObject {
           if (segments.length === 1 && segments[0] === "start") {
             return this.handleStart();
           }
+          if (segments.length === 1 && segments[0] === "smoke-test") {
+            return this.handleSmokeTest(request);
+          }
           return new Response("Not found", { status: 404 });
         }
         default:
@@ -694,6 +811,41 @@ export class SessionDO implements DurableObject {
         "UPDATE sandbox_state SET total_cost = COALESCE(total_cost, 0) + ? WHERE id = 'default'",
         cost,
       );
+    }
+  }
+
+  /** Non-blocking provider usage record. Persists cost data from step_finish. */
+  private recordProviderUsage(event: Record<string, unknown>): void {
+    const cost = event.cost as number | undefined;
+    if (cost === undefined || cost <= 0) return;
+
+    const session = this.getSession();
+    if (!session) return;
+
+    this.log.info("cost.provider_recorded", {
+      organization_id: session.organization_id,
+      session_id: session.id,
+      sandbox_id: this.sandboxId ?? null,
+      provider: (event.provider as string) ?? null,
+      model: (event.model as string) ?? null,
+      amount: cost,
+      message_id: (event.messageId as string) ?? null,
+    });
+
+    try {
+      const db = createDb(this.env.DB);
+      void db.insert(providerUsage).values({
+        id: crypto.randomUUID(),
+        organizationId: session.organization_id,
+        sessionId: session.id,
+        sandboxId: this.sandboxId ?? null,
+        provider: (event.provider as string) ?? "unknown",
+        model: (event.model as string) ?? "unknown",
+        amount: cost,
+        messageId: (event.messageId as string) ?? null,
+      }).catch(() => {});
+    } catch {
+      // Non-blocking — never let cost persistence fail the prompt path
     }
   }
 
@@ -768,6 +920,7 @@ export class SessionDO implements DurableObject {
       body.author_id,
       body.content,
     );
+    this.log.info("message.enqueue", { message_id: id, author_id: body.author_id, source: "http" });
 
     this.cleanupOldMessages();
 
@@ -886,6 +1039,7 @@ export class SessionDO implements DurableObject {
       messageId,
       authorId,
     });
+    this.log.info("message.dispatch", { message_id: messageId, author_id: authorId });
 
     // Broadcast processing status
     this.broadcastToClients({
@@ -896,6 +1050,14 @@ export class SessionDO implements DurableObject {
 
     // Send prompt to sandbox bridge
     const session = this.getSession();
+
+    this.log.info("prompt.start", {
+      message_id: messageId,
+      author_id: authorId,
+      model: session?.model ?? null,
+      provider: session?.model?.includes("/") ? session.model.split("/")[0] : null,
+    });
+
     const promptPayload: Record<string, unknown> = {
       type: "prompt",
       messageId,
@@ -1091,15 +1253,23 @@ export class SessionDO implements DurableObject {
     userSecrets: Record<string, string>,
     systemVars: Record<string, string>,
   ): Record<string, string> {
-    // Start with user secrets, filtering out any reserved keys
     const envVars: Record<string, string> = {};
+    const overriddenKeys: string[] = [];
     for (const [key, value] of Object.entries(userSecrets)) {
       if (!RESERVED_SYSTEM_KEYS.has(key)) {
         envVars[key] = value;
+      } else {
+        overriddenKeys.push(key);
       }
     }
 
-    // System vars override everything (including any reserved keys that user tried to set)
+    if (overriddenKeys.length > 0) {
+      this.log.info("secrets.repo_override", {
+        keys: overriddenKeys,
+        count: overriddenKeys.length,
+      });
+    }
+
     for (const [key, value] of Object.entries(systemVars)) {
       envVars[key] = value;
     }
@@ -1108,19 +1278,37 @@ export class SessionDO implements DurableObject {
   }
 
   /**
-   * Fetch and decrypt all tenant secrets for the session's organization.
+   * Fetch and decrypt tenant secrets for the session's organization.
+   * When repoOwner and repoName are both provided, returns only the
+   * effective secrets for that repo (org secrets minus exclusions,
+   * plus repo-scoped overrides). Otherwise falls back to all org secrets.
+   *
+   * Provider key decryption failures propagate (throw) to halt spawn.
+   * Non-provider key failures are silently skipped.
+   * Supports ENCRYPTION_KEY_PREVIOUS for key rotation fallback.
    */
   private async fetchTenantSecrets(
     env: Env,
     organizationId: string,
+    repoOwner?: string,
+    repoName?: string,
   ): Promise<Record<string, string>> {
     if (!organizationId || !env.ENCRYPTION_KEY) {
+      if (!env.ENCRYPTION_KEY && organizationId) {
+        this.log.info("secrets.fallback_used", {
+          organization_id: organizationId,
+          reason: "no_encryption_key",
+        });
+      }
       return {};
     }
 
     try {
       const db = createDb(env.DB);
-      const secretRepo = createSecretRepo(db);
+      const secretRepo = createSecretRepo(db, {
+        previousKey: env.ENCRYPTION_KEY_PREVIOUS,
+        logger: this.log,
+      });
 
       // Create a minimal context for secret retrieval
       const ctx = {
@@ -1128,10 +1316,40 @@ export class SessionDO implements DurableObject {
         organizationId,
       };
 
-      return await secretRepo.getAllDecrypted(ctx, env.ENCRYPTION_KEY);
+      if (repoOwner && repoName) {
+        this.log.info("secrets.repo_scoped_fetch", {
+          organization_id: organizationId,
+          repo_owner: repoOwner,
+          repo_name: repoName,
+        });
+        return await secretRepo.getEffectiveForRepo(
+          ctx, env.ENCRYPTION_KEY, repoOwner, repoName, env.ENCRYPTION_KEY_PREVIOUS,
+        );
+      }
+
+      return await secretRepo.getAllDecrypted(
+        ctx, env.ENCRYPTION_KEY, env.ENCRYPTION_KEY_PREVIOUS,
+      );
     } catch (error) {
-      // Log error but don't fail spawn - secrets are optional enhancement
-      console.error("Failed to fetch tenant secrets:", error);
+      if (error instanceof SecretError) {
+        // Provider-key decryption failure: surface it for observability (key
+        // names/reason only, never values), then halt spawn — the caller
+        // treats a thrown SecretError as fatal.
+        this.log.error("secrets.decrypt_failed", {
+          organization_id: organizationId,
+          reason: "provider_key_decrypt_failed",
+        });
+        throw error;
+      }
+      this.log.error("secrets.decrypt_failed", {
+        error,
+        organization_id: organizationId,
+      });
+      this.log.error("secrets.fetch.error", { error });
+      this.log.warn("secrets.fallback_used", {
+        organization_id: organizationId,
+        reason: "decrypt_failed",
+      });
       return {};
     }
   }
@@ -1167,6 +1385,12 @@ export class SessionDO implements DurableObject {
       const authTok = crypto.randomUUID() + crypto.randomUUID();
       const authHash = await this.sha256(authTok);
       const sbxId = `sandbox-${session.repo_owner}-${session.repo_name}-${now}`;
+      this.sandboxId = sbxId;
+      if (!this.sessionId) this.sessionId = session.id;
+      this.log.info("sandbox.spawn.start", {
+        repo_owner: session.repo_owner,
+        repo_name: session.repo_name,
+      });
 
       this.sql.exec(
         `UPDATE sandbox_state SET
@@ -1199,11 +1423,16 @@ export class SessionDO implements DurableObject {
           cloneToken = resolved.token;
         } catch (tokenError) {
           // Log but don't fail - Modal may have fallback token mechanism
-          console.error("Failed to resolve installation token:", tokenError);
+          this.log.warn("github.token.error", { error: tokenError });
         }
       }
-      // Fetch tenant secrets for injection
-      const tenantSecrets = await this.fetchTenantSecrets(env, session.organization_id);
+      // Fetch tenant secrets for injection (repo-scoped when repo info available)
+      const tenantSecrets = await this.fetchTenantSecrets(
+        env,
+        session.organization_id,
+        session.repo_owner,
+        session.repo_name,
+      );
 
       // Build system vars (reserved keys)
       const systemVars: Record<string, string> = {
@@ -1215,9 +1444,59 @@ export class SessionDO implements DurableObject {
         PYTHONUNBUFFERED: "1",
       };
 
-      // Merge: user secrets first, system vars override reserved keys
+      // Log tenant secret injection for observability (key names only, never values)
+      const secretKeys = Object.keys(tenantSecrets);
+      if (secretKeys.length > 0) {
+        this.log.info("secrets.injected", {
+          count: secretKeys.length,
+          keys: secretKeys,
+          sandbox_id: sbxId,
+          organization_id: session.organization_id,
+          repo_owner: session.repo_owner,
+          repo_name: session.repo_name,
+          scope: (session.repo_owner && session.repo_name) ? "repo" : "org",
+        });
+        const sharedKeys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
+        for (const shared of sharedKeys) {
+          if (tenantSecrets[shared]) {
+            this.log.warn("secrets.conflict_with_shared", {
+              key: shared,
+              sandbox_id: sbxId,
+              organization_id: session.organization_id,
+              message: `Tenant ${shared} may be overridden by shared Modal llm-secrets`,
+            });
+          }
+        }
+      }
 
+      const excludedKeys = Object.keys(tenantSecrets).filter((k) =>
+        RESERVED_SYSTEM_KEYS.has(k),
+      );
+      if (excludedKeys.length > 0) {
+        this.log.info("secrets.excluded", {
+          count: excludedKeys.length,
+          keys: excludedKeys,
+          sandbox_id: sbxId,
+          organization_id: session.organization_id,
+        });
+      }
 
+      // Merge tenant secrets into a user_env_vars payload filtered through
+      // reserved-key protection (user secrets cannot shadow system keys).
+      const mergedUserEnvVars = this.buildSandboxEnvVars(tenantSecrets, {});
+
+      // Log provider derivation for multi-tenant observability
+      const canonicalModel = session.model;
+      const derivedProvider =
+        canonicalModel && canonicalModel.includes("/")
+          ? canonicalModel.split("/")[0]
+          : null;
+      this.log.info("model.provider_selected", {
+        model: canonicalModel,
+        provider: derivedProvider,
+        sandbox_id: sbxId,
+        organization_id: session.organization_id,
+      });
       // Modal's pydantic schema for /api_create_sandbox expects snake_case keys.
       const createConfig = {
         session_id: session.session_name || session.id,
@@ -1227,8 +1506,10 @@ export class SessionDO implements DurableObject {
         branch: session.base_branch,
         control_plane_url: env.CONTROL_PLANE_URL || "",
         sandbox_auth_token: authTok,
-        provider: "anthropic",
-        model: session.model,
+        provider: derivedProvider,
+        model: canonicalModel,
+        user_env_vars:
+          Object.keys(mergedUserEnvVars).length > 0 ? mergedUserEnvVars : undefined,
         clone_token: cloneToken, // GitHub App installation token (server-side, cached with TTL)
       };
 
@@ -1264,6 +1545,10 @@ export class SessionDO implements DurableObject {
       );
       this.broadcastToClients({ type: "sandbox_status", status: "connecting" });
 
+      this.log.info("sandbox.spawn.ok", {
+        provider_object_id: result.providerObjectId ?? null,
+      });
+
       this.scheduleAlarm(now + CONNECTING_TIMEOUT_MS);
       this.resetCircuitBreaker();
     } catch (error) {
@@ -1281,6 +1566,7 @@ export class SessionDO implements DurableObject {
 
       this.incrementCircuitBreakerFailure();
       this.broadcastToClients({ type: "sandbox_error", error: errorMessage });
+      this.log.error("sandbox.spawn.error", { error: errorMessage });
     } finally {
       this.isSpawningSandbox = false;
     }
@@ -1358,6 +1644,10 @@ export class SessionDO implements DurableObject {
       headers: {
         "Content-Type": "application/json",
         Authorization: authToken,
+        ...this.modalCorrelationHeaders({
+          session_id: typeof config.session_id === "string" ? config.session_id : undefined,
+          sandbox_id: typeof config.sandbox_id === "string" ? config.sandbox_id : undefined,
+        }),
       },
       body: JSON.stringify(config),
     });
@@ -1376,6 +1666,213 @@ export class SessionDO implements DurableObject {
     };
   }
 
+  private async handleSmokeTest(request: Request): Promise<Response> {
+    const session = this.getSession();
+    if (!session) {
+      return new Response(
+        JSON.stringify({ error: "session not initialized" }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    let body: { model?: string };
+    try {
+      body = await request.json();
+    } catch {
+      body = {};
+    }
+
+    const model = body.model || session.model;
+    if (!model) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error_class: "no_model",
+          message: "No model specified and session has no default model",
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    const provider = model.includes("/") ? model.split("/")[0] : null;
+    const traceId = request.headers.get("x-trace-id") ?? crypto.randomUUID();
+
+    // Resolve which env var name this provider needs
+    const providerKeyMap: Record<string, string> = {
+      "anthropic": "ANTHROPIC_API_KEY",
+      "openai": "OPENAI_API_KEY",
+      "fireworks-ai": "FIREWORKS_API_KEY",
+      "gemini": "GEMINI_API_KEY",
+      "groq": "GROQ_API_KEY",
+      "openrouter": "OPENROUTER_API_KEY",
+      "deepseek": "DEEPSEEK_API_KEY",
+      "together": "TOGETHER_API_KEY",
+      "zai": "ZAI_API_KEY",
+    };
+    const expectedSecret = provider ? providerKeyMap[provider] : null;
+
+    // Check if the provider key exists in tenant secrets
+    let tenantSecrets: Record<string, string>;
+    try {
+      tenantSecrets = await this.fetchTenantSecrets(
+        this.env,
+        session.organization_id,
+        session.repo_owner,
+        session.repo_name,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return new Response(
+        JSON.stringify({
+          success: false,
+          provider: provider ?? "unknown",
+          error_class: "secret_error",
+          message,
+        }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (expectedSecret && !tenantSecrets[expectedSecret]) {
+      this.log.info("smoke_test.missing_key", {
+        trace_id: traceId,
+        organization_id: session.organization_id,
+        provider,
+        model,
+        expected_secret: expectedSecret,
+      });
+      return new Response(
+        JSON.stringify({
+          success: false,
+          provider: provider ?? "unknown",
+          expected_secret: expectedSecret,
+          error_class: "missing_provider_key",
+        }),
+        { status: 422, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    // Attempt smoke test via connected sandbox bridge
+    const sandboxSockets = this.ctx.getWebSockets("sandbox");
+    if (sandboxSockets.length === 0) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          provider: provider ?? "unknown",
+          model,
+          error_class: "sandbox_not_connected",
+          message: "No sandbox is running for this session. Start a sandbox first.",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    const ws = sandboxSockets[0];
+    const requestId = crypto.randomUUID();
+    const SMOKE_TIMEOUT_MS = 30_000;
+    const startedAt = Date.now();
+
+    const bridgeResult = await new Promise<SmokeTestBridgeResult>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingSmokeTests.delete(requestId);
+        resolve({
+          success: false,
+          error_class: "timeout",
+          message: "Smoke test timed out waiting for bridge response",
+        });
+      }, SMOKE_TIMEOUT_MS);
+      this.pendingSmokeTests.set(requestId, { resolve, timer });
+
+      try {
+        ws.send(JSON.stringify({
+          type: "smoke_test",
+          requestId,
+          model,
+        }));
+      } catch (e) {
+        clearTimeout(timer);
+        this.pendingSmokeTests.delete(requestId);
+        resolve({
+          success: false,
+          error_class: "bridge_error",
+          message: e instanceof Error ? e.message : String(e),
+        });
+      }
+    });
+
+    const latencyMs = Date.now() - startedAt;
+
+    this.log.info("smoke_test.run", {
+      trace_id: traceId,
+      organization_id: session.organization_id,
+      provider: provider ?? "unknown",
+      model,
+      result: bridgeResult.success ? "pass" : bridgeResult.error_class ?? "fail",
+      latency_ms: latencyMs,
+    });
+
+    if (!bridgeResult.success) {
+      const isAuthFailure = bridgeResult.error_class === "provider_auth_failure"
+        || (bridgeResult.status && [401, 403].includes(bridgeResult.status));
+
+      if (isAuthFailure) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            provider: provider ?? "unknown",
+            model,
+            status: bridgeResult.status,
+            error_class: "provider_auth_failure",
+            remediation: `Verify your ${expectedSecret ?? "API key"} is correct and has not expired`,
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: false,
+          provider: provider ?? "unknown",
+          model,
+          error_class: bridgeResult.error_class ?? "unknown",
+          message: bridgeResult.message ?? "Smoke test failed",
+        }),
+        { status: 502, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    const snippet = redactSnippet(bridgeResult.response_snippet ?? "", 200);
+
+    return new Response(
+      JSON.stringify({
+        success: true,
+        provider: provider ?? "unknown",
+        model,
+        latency_ms: latencyMs,
+        response_snippet: snippet,
+      }),
+      { headers: { "Content-Type": "application/json" } },
+    );
+  }
+
+  private handleSmokeTestResult(event: Record<string, unknown>): void {
+    const requestId = String(event.requestId ?? "");
+    if (!requestId) return;
+    const pending = this.pendingSmokeTests.get(requestId);
+    if (!pending) return;
+
+    this.pendingSmokeTests.delete(requestId);
+    clearTimeout(pending.timer);
+
+    pending.resolve({
+      success: event.success === true,
+      response_snippet: typeof event.response_snippet === "string" ? event.response_snippet : undefined,
+      status: typeof event.status === "number" ? event.status : undefined,
+      error_class: typeof event.error_class === "string" ? event.error_class : undefined,
+      message: typeof event.message === "string" ? event.message : undefined,
+    });
+  }
+
   async stopSandbox(env: Env): Promise<void> {
     const sandbox = this.getSandboxState();
 
@@ -1392,12 +1889,15 @@ export class SessionDO implements DurableObject {
           headers: {
             "Content-Type": "application/json",
             Authorization: authToken,
+            ...this.modalCorrelationHeaders({
+              sandbox_id: sandbox.modal_sandbox_id,
+            }),
           },
           body: JSON.stringify({ sandbox_id: sandbox.modal_sandbox_id }),
         });
       }
     } catch (error) {
-      console.error("Failed to stop sandbox:", error);
+      this.log.error("sandbox.stop.error", { error });
     }
 
     this.sql.exec(
@@ -1502,6 +2002,13 @@ private async handleSessionInit(request: Request): Promise<Response> {
       body.reasoning_effort ?? null,
     );
 
+    this.sessionId = body.session_id;
+    this.log.info("do.init", {
+      organization_id: body.organization_id,
+      repo_owner: body.repo_owner ?? null,
+      repo_name: body.repo_name ?? null,
+    });
+
     return new Response(JSON.stringify({ success: true, session_id: body.session_id }), {
       headers: { "Content-Type": "application/json" },
     });
@@ -1571,6 +2078,14 @@ private async handleFilePut(request: Request): Promise<Response> {
     }, FILE_PUT_TIMEOUT_MS) as unknown as number;
     this.pendingFileOps.set(requestId, { resolve, timer });
 
+    if (body.path && (body.path.includes("auth.json") || body.path.includes("credentials.json"))) {
+      this.log.info("auth_json.write", {
+        path: body.path,
+        sandbox_id: this.sandboxId ?? null,
+        session_id: this.sessionId ?? null,
+      });
+    }
+
     try {
       ws.send(JSON.stringify({
         type: "file_put",
@@ -1617,7 +2132,7 @@ private async handleStart(): Promise<Response> {
   // Returning early lets the caller proceed to POST /messages without timing
   // out; sandbox readiness is observable via GET ?action=state.
   this.spawnSandbox(this.env).catch((err) => {
-    console.error("handleStart.spawnSandbox failed:", err);
+    this.log.error("sandbox.spawn.error", { error: err });
   });
 
   return new Response(JSON.stringify({ success: true, status: "spawning" }), {
@@ -1643,5 +2158,22 @@ interface SessionInfo {
   reasoning_effort: string | null;
   current_sha: string;
   organization_id: string;
+}
+
+interface SmokeTestBridgeResult {
+  success: boolean;
+  response_snippet?: string;
+  status?: number;
+  error_class?: string;
+  message?: string;
+}
+
+function redactSnippet(text: string, maxLength: number): string {
+  let result = text.slice(0, maxLength);
+  result = result.replace(/sk-[a-zA-Z0-9]+/g, "sk-***");
+  result = result.replace(/key-[a-zA-Z0-9]+/g, "key-***");
+  result = result.replace(/Bearer\s+\S+/gi, "Bearer ***");
+  result = result.replace(/["']?(?:api[_-]?key|token|secret|password|credential)["']?\s*[:=]\s*["']?[^\s"'{},]+/gi, "$&***REDACTED***");
+  return result;
 }
 

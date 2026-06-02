@@ -1,0 +1,45 @@
+COMMAND: ./scripts/audit-evidence.sh --value-only
+DATE: 2026-05-31
+
+Phase 1 — Seeded fake secret markers (value-only mode):
+  PASS: 'SHOULD_NOT_APPEAR_IN_LOGS' only in meta-references (descriptions), no actual leaks
+  PASS: 'sk-test-DO-NOT-LOG' only in meta-references (descriptions), no actual leaks
+  PASS: 'fw_test_key_DO_NOT_LOG' only in meta-references (descriptions), no actual leaks
+
+Phase 2 — Real key prefix patterns:
+  PASS: sk-[20+ chars] not found
+  PASS: fw_[20+ chars] not found
+  PASS: ghp_[30+ chars] not found
+  PASS: gsk_[30+ chars] not found
+  PASS: xai-[20+ chars] not found
+
+Phase 3 — Evidence file integrity:
+  PASS: task-9-decrypt-failure.txt — has command and result markers
+  WARN: task-7-observability-redaction.txt — missing result marker (descriptive evidence)
+  WARN: task-3-sessiondo-repo-filter.txt — missing command marker (descriptive evidence)
+  WARN: task-10-log-contract.txt — missing result marker (descriptive evidence)
+  WARN: task-11-ci-local.txt — missing result marker (CI config)
+  WARN: task-1-scaffold-build.txt — missing result marker (build log)
+  PASS: task-5-write-auth-prefix.txt — has command and result markers
+  WARN: task-1-repo-scoped-schema.txt — missing result marker (schema evidence)
+  PASS: task-2-test-harness.txt — has command and result markers
+  WARN: task-4-shared-key-tenant-wins.txt — missing command and result markers (descriptive)
+  WARN: task-2-test-isolation.txt — missing result marker (descriptive evidence)
+  PASS: task-12-evidence-audit-catch.txt — has command and result markers
+  WARN: task-9-rotation-snapshot.txt — missing result marker (descriptive evidence)
+  WARN: task-2-secret-api-effective.txt — missing result marker (API evidence)
+  PASS: task-6-provider-neutral-fireworks.txt — has command and result markers
+  WARN: task-6-provider-neutral-bare-error.txt — missing command and result markers
+
+RESULT: PASS (0 seeded marker leaks, 0 real key prefix hits)
+
+No actual secret values found in any evidence file. All seeded markers that appear
+are in meta-references (descriptions of what tests verify, not actual leaked values).
+
+REDACTED SAMPLES:
+  task-7 line 46: "SHOULD_NOT_APPEAR_IN_LOGS never appears in any test output"
+    → meta-reference (test contract description)
+  task-10 line 16: "secrets.injected never contains sk-test-DO-NOT-LOG"
+    → meta-reference (test contract description)
+  task-11 line 47: "$ grep -q 'SHOULD_NOT_APPEAR_IN_LOGS' /tmp/*.txt"
+    → meta-reference (CI grep command)

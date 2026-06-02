@@ -175,14 +175,31 @@ class TestBuildPromptRequestBody:
 
         assert body["messageID"] == opencode_id
 
-    def test_with_model_short_form(self, bridge: AgentBridge):
-        """Should expand short model name to provider/model."""
+    def test_with_model_bare_form(self, bridge: AgentBridge):
+        """Bare model without provider prefix maps to 'unknown' provider."""
         body = bridge._build_prompt_request_body("Hello", "claude-haiku-4-5")
 
         assert body["model"] == {
-            "providerID": "anthropic",
+            "providerID": "unknown",
             "modelID": "claude-haiku-4-5",
         }
+
+    def test_with_fireworks_model(self, bridge: AgentBridge):
+        """Fireworks models pass through with correct providerID."""
+        body = bridge._build_prompt_request_body(
+            "Hello",
+            "fireworks-ai/accounts/fireworks/routers/kimi-k2p5-turbo",
+        )
+
+        assert body["model"]["providerID"] == "fireworks-ai"
+        assert body["model"]["modelID"] == "accounts/fireworks/routers/kimi-k2p5-turbo"
+
+    def test_bare_model_logs_unknown(self, bridge: AgentBridge):
+        """Bare model name (no /) defaults to 'unknown', not 'anthropic'."""
+        body = bridge._build_prompt_request_body("Hello", "my-custom-model")
+
+        assert body["model"]["providerID"] == "unknown"
+        assert body["model"]["modelID"] == "my-custom-model"
 
     def test_with_model_full_form(self, bridge: AgentBridge):
         """Should parse provider/model format."""

@@ -1,0 +1,47 @@
+=== Task 7: Observability & Redaction ===
+Date: 2026-05-31T20:07:00Z
+
+## Verified Files
+- src/lib/logger.ts: structured wide-event logger (VERIFIED - unchanged, complete)
+- src/lib/correlation.ts: X-Trace-ID, X-Request-ID propagation (VERIFIED - unchanged, complete)
+- src/lib/audit.ts: EXTENDED with AuditActions constants + logAsync non-blocking helper
+- src/do/session-do.ts: EXTENDED with 11 new structured events
+- src/db/app-schema.ts: ADDED provider_usage table
+- test/observability-redaction.test.ts: NEW 6 tests
+
+## Structured Events Added to session-do.ts
+1. secrets.excluded - when reserved system keys are filtered from tenant secrets
+2. secrets.repo_override - when user secrets try to override reserved keys
+3. secrets.fallback_used - when secrets unavailable (no encryption key or decrypt failure)
+4. secrets.decrypt_failed - on decryption error in fetchTenantSecrets
+5. auth_json.write - when auth config files are written to sandbox
+6. auth_json.cleanup - when auth config file write fails
+7. prompt.start - when prompt dispatched to sandbox bridge (with model/provider)
+8. prompt.run - on step_finish bridge event (with cost/provider/model)
+9. prompt.provider_error - on execution_complete with success=false
+10. smoke_test.run - on smoke_test bridge event
+11. cost.provider_recorded - non-blocking D1 provider_usage insert from step_finish
+
+## provider_usage Table Schema
+- id (PK), organizationId (FK), sessionId, sandboxId, provider, model, amount (real), messageId, createdAt
+- Indexes: org+created_at, session_id
+
+## Already-Present Events (Verified from branch match)
+- secrets.injected (line 1306)
+- secrets.conflict_with_shared (line 1319)
+- model.provider_selected (line 1338)
+- sandbox.spawn.start, sandbox.spawn.ok, sandbox.spawn.error
+- sandbox.connected
+- message.enqueue, message.dispatch
+- execution.complete
+
+## Test Results
+- test/observability-redaction.test.ts: 6/6 passed
+- test/tracing.test.ts: 13/13 passed
+- test/route.test.ts (audit filter): 7/7 passed
+
+## Redaction Contract
+- Logger is a pass-through (by design per MUST NOT #5: Do NOT change core logger emit mechanism)
+- Contract enforced at call sites: structured events only log key names, counts, metadata
+- SHOULD_NOT_APPEAR_IN_LOGS never appears in any test output
+- AuditActions constants provide well-known action names for all secret/multi-tenant events

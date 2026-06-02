@@ -4,6 +4,9 @@ import { admin, organization } from "better-auth/plugins";
 import { apiKey } from "@better-auth/api-key";
 import { createDb, authSchema } from "../db/schema";
 import { Resend } from "resend";
+import { createLogger } from "./logger";
+
+const log = createLogger("auth");
 
 export function createAuth(env: {
   DB: D1Database;
@@ -49,7 +52,7 @@ export function createAuth(env: {
 <p>This invitation expires on ${data.invitation.expiresAt.toLocaleDateString()}.</p>`,
           });
           if (error) {
-            console.error("Failed to send invitation email:", error);
+            log.error("invitation.email.error", { error });
           }
         },
       }),
@@ -100,7 +103,7 @@ export function createAuth(env: {
                 },
               });
             } catch (error) {
-              console.error("Failed to create personal organization:", error);
+              log.error("organization.create.error", { error });
             }
           },
         },

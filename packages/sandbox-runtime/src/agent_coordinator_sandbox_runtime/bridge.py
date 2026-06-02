@@ -37,6 +37,21 @@ configure_logging()
 # Matches the co-author trailer used in generateCommitMessage (shared/git.ts).
 FALLBACK_GIT_USER = GitUser(name="OpenInspect", email="open-inspect@noreply.github.com")
 
+# Provider name → expected env var / secret name mapping.
+# Used in 401/403 error remediation to tell the user which secret is needed.
+_PROVIDER_SECRET_MAP: dict[str, str] = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "fireworks-ai": "FIREWORKS_API_KEY",
+    "google": "GEMINI_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "together": "TOGETHER_API_KEY",
+    "zai-coding-plan": "ZAI_API_KEY",
+    "ollama-cloud": "OLLAMA_API_KEY",
+}
+
 
 class OpenCodeIdentifier:
     """
@@ -161,6 +176,7 @@ class AgentBridge:
         control_plane_url: str,
         auth_token: str,
         opencode_port: int = 4096,
+        trace_id: str = "",
     ):
         self.sandbox_id = sandbox_id
         self.session_id = session_id
@@ -168,14 +184,15 @@ class AgentBridge:
         self.auth_token = auth_token
         self.opencode_port = opencode_port
         self.opencode_base_url = f"http://localhost:{opencode_port}"
+        # Whole-stack trace ID (from the TRACE_ID env injected at spawn). Bound to
+        # the logger and sent on the WS handshake so the DO can correlate.
+        self.trace_id = trace_id
 
         # Logger
-        self.log = get_logger(
-            "bridge",
-            service="sandbox",
-            sandbox_id=sandbox_id,
-            session_id=session_id,
-        )
+        logger_ctx = {"sandbox_id": sandbox_id, "session_id": session_id}
+        if trace_id:
+            logger_ctx["trace_id"] = trace_id
+        self.log = get_logger("bridge", service="sandbox", **logger_ctx)
 
         self.sse_inactivity_timeout = self._resolve_timeout_seconds(
             name="BRIDGE_SSE_INACTIVITY_TIMEOUT",
@@ -332,6 +349,8 @@ class AgentBridge:
             "Authorization": f"Bearer {self.auth_token}",
             "X-Sandbox-ID": self.sandbox_id,
         }
+        if self.trace_id:
+            additional_headers["X-Trace-ID"] = self.trace_id
 
         try:
             async with websockets.connect(
@@ -590,6 +609,8 @@ class AgentBridge:
                 self.log.debug("bridge.ack_received", ack_id=ack_id)
         elif cmd_type == "file_put":
             await self._handle_file_put(cmd)
+        elif cmd_type == "smoke_test":
+            await self._handle_smoke_test(cmd)
         else:
             self.log.debug("bridge.unknown_command", cmd_type=cmd_type)
         return None
@@ -675,10 +696,16 @@ class AgentBridge:
         start_time = time.time()
         outcome = "success"
 
+        # Extract provider from model for multi-tenant observability
+        provider_id = None
+        if model and "/" in model:
+            provider_id = model.split("/", 1)[0]
+
         self.log.info(
             "prompt.start",
             message_id=message_id,
             model=model,
+            provider=provider_id,
             reasoning_effort=reasoning_effort,
         )
 
@@ -708,6 +735,20 @@ class AgentBridge:
             if had_error:
                 outcome = "error"
 
+                # Detect provider auth failure (401/403 from AI provider)
+                provider_auth_event = self._detect_provider_auth_error(
+                    error_message, provider_id, model
+                )
+                if provider_auth_event:
+                    self.log.error(
+                        "prompt.provider_error",
+                        provider=provider_auth_event.get("provider"),
+                        model=provider_auth_event.get("model"),
+                        expected_secret=provider_auth_event.get("expectedSecret"),
+                        remediation=provider_auth_event.get("remediation"),
+                    )
+                    await self._send_event(provider_auth_event)
+
             await self._send_event(
                 {
                     "type": "execution_complete",
@@ -720,6 +761,21 @@ class AgentBridge:
         except Exception as e:
             outcome = "error"
             self.log.error("prompt.error", exc=e, message_id=message_id)
+
+            # Detect provider auth failure even in exception path
+            provider_auth_event = self._detect_provider_auth_error(
+                str(e), provider_id, model
+            )
+            if provider_auth_event:
+                self.log.error(
+                    "prompt.provider_error",
+                    provider=provider_auth_event.get("provider"),
+                    model=provider_auth_event.get("model"),
+                    expected_secret=provider_auth_event.get("expectedSecret"),
+                    remediation=provider_auth_event.get("remediation"),
+                )
+                await self._send_event(provider_auth_event)
+
             await self._send_event(
                 {
                     "type": "execution_complete",
@@ -734,8 +790,91 @@ class AgentBridge:
                 "prompt.run",
                 message_id=message_id,
                 model=model,
+                provider=provider_id,
                 reasoning_effort=reasoning_effort,
                 outcome=outcome,
+                duration_ms=duration_ms,
+            )
+
+    async def _handle_smoke_test(self, cmd: dict[str, Any]) -> None:
+        """Run a minimal provider/model check and report the result.
+
+        Sends a fixed one-word prompt through the same OpenCode path used for
+        real prompts, collects the outcome (without forwarding tokens to
+        clients), and emits a ``smoke_test`` event the control plane awaits
+        (matched by ``requestId``).
+        """
+        request_id = cmd.get("requestId")
+        model = cmd.get("model")
+        provider_id = model.split("/", 1)[0] if model and "/" in model else None
+        start_time = time.time()
+        self.log.info(
+            "smoke_test.start",
+            request_id=request_id,
+            model=model,
+            provider=provider_id,
+        )
+
+        snippet_parts: list[str] = []
+        had_error = False
+        error_message: str | None = None
+
+        try:
+            if not self.opencode_session_id:
+                await self._create_opencode_session()
+
+            async for event in self._stream_opencode_response_sse(
+                f"smoke-{request_id}", "Reply with the single word: OK", model, None
+            ):
+                etype = event.get("type")
+                if etype == "error":
+                    had_error = True
+                    error_message = event.get("error")
+                elif etype == "token":
+                    content = event.get("content")
+                    if isinstance(content, str):
+                        snippet_parts.append(content)
+
+            result: dict[str, Any] = {
+                "type": "smoke_test",
+                "requestId": request_id,
+                "success": not had_error,
+            }
+            snippet = "".join(snippet_parts).strip()
+            if snippet:
+                result["response_snippet"] = snippet[:200]
+            if had_error:
+                auth_event = self._detect_provider_auth_error(
+                    error_message, provider_id, model
+                )
+                if auth_event:
+                    result["error_class"] = "provider_auth_failure"
+                    result["status"] = 401
+                    result["message"] = auth_event.get("remediation")
+                else:
+                    result["error_class"] = "provider_error"
+                    result["message"] = error_message
+            await self._send_event(result)
+
+        except Exception as e:
+            self.log.error("smoke_test.error", exc=e, request_id=request_id)
+            await self._send_event(
+                {
+                    "type": "smoke_test",
+                    "requestId": request_id,
+                    "success": False,
+                    "error_class": "bridge_error",
+                    "message": str(e),
+                }
+            )
+        finally:
+            duration_ms = int((time.time() - start_time) * 1000)
+            self.log.info(
+                "smoke_test.run",
+                request_id=request_id,
+                model=model,
+                provider=provider_id,
+                outcome="success" if not had_error else "error",
                 duration_ms=duration_ms,
             )
 
@@ -771,6 +910,57 @@ class AgentBridge:
             message = error.get("message") or error.get("name")
             return str(message) if message else None
         return str(error) if error else None
+
+    # Provider API error status patterns — any match in an error string
+    # indicates the AI provider rejected the request credential.
+    _PROVIDER_AUTH_PATTERNS: ClassVar[list[str]] = [
+        "401",
+        "403",
+        "Unauthorized",
+        "Forbidden",
+        "invalid_api_key",
+        "authentication_error",
+        "permission_denied",
+        "Access denied",
+        "API key",
+    ]
+
+    @staticmethod
+    def _detect_provider_auth_error(
+        error_msg: str | None,
+        provider: str | None,
+        model: str | None,
+    ) -> dict[str, object] | None:
+        """Check if an error message indicates a provider auth failure (401/403).
+
+        Returns a structured error event dict with provider, model, expected
+        secret name, and remediation text, or None if not an auth error.
+        """
+        if not error_msg:
+            return None
+
+        error_lower = error_msg.lower()
+        for pattern in AgentBridge._PROVIDER_AUTH_PATTERNS:
+            if pattern.lower() in error_lower:
+                # Build expected secret name for this provider
+                provider_name = provider or "unknown"
+                expected_secret = _PROVIDER_SECRET_MAP.get(provider_name, f"{provider_name.upper()}_API_KEY")
+                remediation = (
+                    f"Provider {provider_name} rejected the credential for model '{model or 'unknown'}'. "
+                    f"Expected a valid {expected_secret} environment variable or tenant secret. "
+                    "Check that: 1) the API key has not been revoked, "
+                    "2) the correct provider is selected in the session config, "
+                    "3) the tenant's secret store has a valid key under this name."
+                )
+                return {
+                    "type": "provider_auth_error",
+                    "provider": provider_name,
+                    "model": model or "unknown",
+                    "expectedSecret": expected_secret,
+                    "remediation": remediation,
+                    "error": error_msg,
+                }
+        return None
 
     def _transform_part_to_event(
         self,
@@ -866,7 +1056,14 @@ class AgentBridge:
             if "/" in model:
                 provider_id, model_id = model.split("/", 1)
             else:
-                provider_id, model_id = "anthropic", model
+                # Bare model name without provider prefix — log and pass through
+                # as-is. The caller is responsible for providing a qualified
+                # "provider/model-id" string.
+                self.log.warn(
+                    "bridge.model_missing_provider",
+                    model=model,
+                )
+                provider_id, model_id = "unknown", model
             model_spec: dict[str, Any] = {
                 "providerID": provider_id,
                 "modelID": model_id,
@@ -1898,6 +2095,7 @@ async def main() -> None:
         control_plane_url=args.control_plane,
         auth_token=args.token,
         opencode_port=args.opencode_port,
+        trace_id=os.environ.get("TRACE_ID", ""),
     )
 
     await bridge.run()

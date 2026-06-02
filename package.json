@@ -11,8 +11,10 @@
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "auth:generate": "npx @better-auth/cli generate --output src/db/auth-schema.ts",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "logs": "node scripts/cf-logs.ts"
   },
   "dependencies": {
     "@better-auth/api-key": "^1.6.9",

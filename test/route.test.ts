@@ -140,14 +140,19 @@ CREATE TABLE IF NOT EXISTS \`tenant_secret\` (
   \`key_id\` text NOT NULL,
   \`iv\` text NOT NULL,
   \`tag\` text NOT NULL,
+  \`repo_owner\` text,
+  \`repo_name\` text,
+  \`excluded_repos\` text,
   \`created_by_user_id\` text NOT NULL,
   \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
   \`updated_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
   FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
   FOREIGN KEY (\`created_by_user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
 );
-CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_org_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`key\`);
+CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_org_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`key\`) WHERE \`repo_owner\` IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_repo_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`repo_owner\`,\`repo_name\`,\`key\`) WHERE \`repo_owner\` IS NOT NULL;
 CREATE INDEX IF NOT EXISTS \`tenant_secret_organization_id_idx\` ON \`tenant_secret\` (\`organization_id\`);
+CREATE INDEX IF NOT EXISTS \`tenant_secret_repo_scope_idx\` ON \`tenant_secret\` (\`organization_id\`,\`repo_owner\`,\`repo_name\`);
 
 CREATE TABLE IF NOT EXISTS \`apikey\` (
   \`id\` text PRIMARY KEY NOT NULL,
@@ -1255,6 +1260,152 @@ describe('Secrets', () => {
     });
     expect(res.status).toBe(401);
   });
+
+  it('PUT with malformed repo param returns 400', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/test-key?repo=no-slash', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'test' }),
+    });
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: string };
+    expect(body.error).toContain('Malformed repo');
+  });
+
+  it('PUT repo-scoped secret succeeds', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/repo-token?repo=acme/web', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'repo-scoped-secret' }),
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it('PUT with excluded_repos on org-level secret succeeds', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/org-with-exclusions', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'org-val', excluded_repos: ['acme/private', 'acme/internal'] }),
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it('PUT with excluded_repos and ?repo= returns 400', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/conflict-key?repo=acme/web', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'val', excluded_repos: ['acme/other'] }),
+    });
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: string };
+    expect(body.error).toContain('excluded_repos is only valid for org-level');
+  });
+
+  it('PUT with duplicate excluded_repos returns 400', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/dup-excl', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'val', excluded_repos: ['acme/web', 'acme/web'] }),
+    });
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: string };
+    expect(body.error).toContain('Duplicate exclusion');
+  });
+
+  it('PUT with malformed excluded_repos entry returns 400', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/bad-excl', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'val', excluded_repos: ['not-a-repo'] }),
+    });
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: string };
+    expect(body.error).toContain('Malformed repo slug');
+  });
+
+  it('GET with ?scope=repo returns only repo-scoped secrets', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets?scope=repo', {
+      headers: { Cookie: secretsCookie },
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json() as Array<{ key: string; repoOwner: string; repoName: string }>;
+    expect(Array.isArray(body)).toBe(true);
+    for (const s of body) {
+      expect(s.repoOwner).toBeDefined();
+      expect(s.repoName).toBeDefined();
+    }
+    expect(body.some((s) => s.key === 'repo-token')).toBe(true);
+  });
+
+  it('GET with ?scope=org returns only org-level secrets', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets?scope=org', {
+      headers: { Cookie: secretsCookie },
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json() as Array<{ key: string; repoOwner: null }>;
+    expect(Array.isArray(body)).toBe(true);
+    for (const s of body) {
+      expect(s.repoOwner).toBeNull();
+    }
+  });
+
+  it('GET with ?repo=owner/name returns secrets for that repo', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets?repo=acme/web', {
+      headers: { Cookie: secretsCookie },
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json() as Array<{ key: string }>;
+    expect(Array.isArray(body)).toBe(true);
+    expect(body.some((s) => s.key === 'repo-token')).toBe(true);
+  });
+
+  it('GET with malformed repo returns 400', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets?repo=badformat', {
+      headers: { Cookie: secretsCookie },
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('DELETE with ?repo= targets repo-scoped secret', async () => {
+    // Create a repo-scoped secret first
+    await SELF.fetch('http://localhost/api/secrets/delete-repo-test?repo=acme/web', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: 'to-delete' }),
+    });
+
+    const delRes = await SELF.fetch('http://localhost/api/secrets/delete-repo-test?repo=acme/web', {
+      method: 'DELETE',
+      headers: { Cookie: secretsCookie },
+    });
+    expect(delRes.status).toBe(204);
+
+    // Org-level same key should still exist (if it was set) or 404 if not
+    // Verify the repo-scoped is gone
+    const listRes = await SELF.fetch('http://localhost/api/secrets?repo=acme/web', {
+      headers: { Cookie: secretsCookie },
+    });
+    const list = await listRes.json() as Array<{ key: string }>;
+    expect(list.some((s) => s.key === 'delete-repo-test')).toBe(false);
+  });
+
+  it('DELETE with malformed repo returns 400', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets/some-key?repo=bad', {
+      method: 'DELETE',
+      headers: { Cookie: secretsCookie },
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('cross-org user cannot see secrets from other org', async () => {
+    const res = await SELF.fetch('http://localhost/api/secrets', {
+      headers: { Cookie: otherCookie },
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json() as Array<{ key: string }>;
+    // Other user's secret list should not contain any secrets from primary user
+    expect(body.some((s) => s.key === 'my-api-key')).toBe(false);
+  });
 });
 
 describe('API key auth', () => {
@@ -1790,6 +1941,228 @@ describe('SDK consumer integration — full walkthrough', () => {
     //     .join('');
     //   // → consumer does whatever it wants with outputText (reply, log,
     //   //   forward to another system, etc.)
+  });
+});
+
+describe('POST /api/sessions/:id/smoke-test', () => {
+  let smokeCookie: string;
+  let smokeOrgId: string;
+
+  beforeAll(async () => {
+    const statements = SCHEMA_SQL.split(';')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    for (const sql of statements) {
+      await env.DB.prepare(`${sql};`).run();
+    }
+
+    const user = {
+      email: `smoke-${Date.now()}@example.com`,
+      password: 'smokepass123',
+      name: 'Smoke Tester',
+    };
+    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(user),
+    });
+    expect(signupRes.status).toBe(200);
+
+    let setCookie = signupRes.headers.get('Set-Cookie');
+    if (!setCookie && 'getSetCookie' in signupRes.headers) {
+      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
+    }
+    if (!setCookie) throw new Error('No cookie from smoke test signup');
+    smokeCookie = setCookie;
+
+    const meRes = await SELF.fetch('http://localhost/api/me', {
+      headers: { Cookie: smokeCookie },
+    });
+    const me = (await meRes.json()) as { organizationId: string };
+    smokeOrgId = me.organizationId;
+  });
+
+  it('rejects unauthenticated request to fake session (sandbox DO returns 409)', async () => {
+    const res = await SELF.fetch('http://localhost/api/sessions/fake-id/smoke-test', {
+      method: 'POST',
+    });
+    expect([401, 409]).toContain(res.status);
+  });
+
+  it('returns 409 for unknown session (DO has no session row)', async () => {
+    const res = await SELF.fetch('http://localhost/api/sessions/nonexistent-session/smoke-test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+      body: JSON.stringify({ model: 'groq/llama-3' }),
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it('returns missing_provider_key when tenant has no key for the provider', async () => {
+    const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+      body: JSON.stringify({
+        title: 'Smoke test session',
+        repo_owner: 'test-owner',
+        repo_name: 'test-repo',
+        model: 'groq/llama-3',
+      }),
+    });
+    expect(sessionRes.status).toBe(201);
+    const { id: sessionId } = (await sessionRes.json()) as { id: string };
+
+    const smokeRes = await SELF.fetch(`http://localhost/api/sessions/${sessionId}/smoke-test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+      body: JSON.stringify({ model: 'groq/llama-3' }),
+    });
+
+    expect(smokeRes.status).toBe(422);
+    const body = (await smokeRes.json()) as {
+      success: boolean;
+      provider: string;
+      expected_secret: string;
+      error_class: string;
+    };
+    expect(body.success).toBe(false);
+    expect(body.provider).toBe('groq');
+    expect(body.expected_secret).toBe('GROQ_API_KEY');
+    expect(body.error_class).toBe('missing_provider_key');
+  });
+
+  it('returns missing_provider_key for fireworks-ai model', async () => {
+    const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+      body: JSON.stringify({
+        title: 'Fireworks smoke test',
+        repo_owner: 'test-owner',
+        repo_name: 'test-repo',
+      }),
+    });
+    expect(sessionRes.status).toBe(201);
+    const { id: sessionId } = (await sessionRes.json()) as { id: string };
+
+    const smokeRes = await SELF.fetch(`http://localhost/api/sessions/${sessionId}/smoke-test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+      body: JSON.stringify({ model: 'fireworks-ai/llama-v3' }),
+    });
+
+    expect(smokeRes.status).toBe(422);
+    const body = (await smokeRes.json()) as {
+      success: boolean;
+      provider: string;
+      expected_secret: string;
+      error_class: string;
+    };
+    expect(body.success).toBe(false);
+    expect(body.provider).toBe('fireworks-ai');
+    expect(body.expected_secret).toBe('FIREWORKS_API_KEY');
+    expect(body.error_class).toBe('missing_provider_key');
+  });
+
+  it('uses session model when no model in request body', async () => {
+    const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+      body: JSON.stringify({
+        title: 'Session model smoke',
+        repo_owner: 'test-owner',
+        repo_name: 'test-repo',
+        model: 'anthropic/claude-sonnet-4-6',
+      }),
+    });
+    expect(sessionRes.status).toBe(201);
+    const { id: sessionId } = (await sessionRes.json()) as { id: string };
+
+    const smokeRes = await SELF.fetch(`http://localhost/api/sessions/${sessionId}/smoke-test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+    });
+
+    expect(smokeRes.status).toBe(422);
+    const body = (await smokeRes.json()) as {
+      success: boolean;
+      provider: string;
+      expected_secret: string;
+      error_class: string;
+    };
+    expect(body.success).toBe(false);
+    expect(body.provider).toBe('anthropic');
+    expect(body.expected_secret).toBe('ANTHROPIC_API_KEY');
+    expect(body.error_class).toBe('missing_provider_key');
+  });
+
+  it('returns 400 when no model available', async () => {
+    const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+      body: JSON.stringify({
+        title: 'No model smoke',
+        repo_owner: 'test-owner',
+        repo_name: 'test-repo',
+      }),
+    });
+    expect(sessionRes.status).toBe(201);
+    const { id: sessionId } = (await sessionRes.json()) as { id: string };
+
+    const smokeRes = await SELF.fetch(`http://localhost/api/sessions/${sessionId}/smoke-test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+    });
+
+    expect(smokeRes.status).toBe(400);
+    const body = (await smokeRes.json()) as {
+      success: boolean;
+      error_class: string;
+    };
+    expect(body.success).toBe(false);
+    expect(body.error_class).toBe('no_model');
+  });
+
+  it('forbids cross-org access to another org session', async () => {
+    const otherUser = {
+      email: `smoke-other-${Date.now()}@example.com`,
+      password: 'smokepass456',
+      name: 'Other Org User',
+    };
+    const otherSignup = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(otherUser),
+    });
+    expect(otherSignup.status).toBe(200);
+
+    let otherCookie = otherSignup.headers.get('Set-Cookie');
+    if (!otherCookie && 'getSetCookie' in otherSignup.headers) {
+      const cookies = (otherSignup.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
+      otherCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
+    }
+    if (!otherCookie) throw new Error('No cookie from other user signup');
+
+    const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: smokeCookie },
+      body: JSON.stringify({
+        title: 'Cross-org smoke target',
+        repo_owner: 'test-owner',
+        repo_name: 'test-repo',
+        model: 'groq/llama-3',
+      }),
+    });
+    expect(sessionRes.status).toBe(201);
+    const { id: sessionId } = (await sessionRes.json()) as { id: string };
+
+    const smokeRes = await SELF.fetch(`http://localhost/api/sessions/${sessionId}/smoke-test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: otherCookie },
+      body: JSON.stringify({ model: 'groq/llama-3' }),
+    });
+
+    expect(smokeRes.status).toBe(404);
   });
 });
 

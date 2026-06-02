@@ -1,0 +1,32 @@
+Task 3: SessionDO Repo-Scoped Secret Filtering
+===============================================
+Date: 2025-05-31
+
+Changes made to src/do/session-do.ts:
+
+1. fetchTenantSecrets() signature updated:
+   - Was: (env, organizationId)
+   - Now: (env, organizationId, repoOwner?, repoName?)
+   - When repoOwner+repoName present: calls getEffectiveForRepo()
+   - When absent: falls back to getAllDecrypted() (backward compatible)
+
+2. doSpawn() now passes session.repo_owner and session.repo_name to fetchTenantSecrets
+
+3. secrets.injected log enriched with repo_owner, repo_name, scope fields
+
+4. secrets.repo_scoped_fetch log added when repo-scoped path is taken
+
+5. No snapshot restore path exists in session-do.ts — sandboxes are always
+   freshly created via callModalCreateSandbox. The snapshot flow only stores
+   snapshot_id metadata. No stale auth.json trust issue exists.
+
+Preserved existing logs:
+- secrets.injected (key names + count + repo context)
+- secrets.excluded (reserved system keys filtered out)
+- secrets.repo_override (from buildSandboxEnvVars)
+- secrets.conflict_with_shared (ANTHROPIC_API_KEY / OPENAI_API_KEY warnings)
+
+Test results:
+- test/session-do.test.ts: 7/7 passed
+- test/route.test.ts -t "Secrets": 22/22 passed
+- LSP diagnostics: 0 errors

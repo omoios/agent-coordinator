@@ -1,0 +1,27 @@
+✓ Created objects.
+├── 🔨 Created mount PythonPackage:src
+├── 🔨 Created mount 
+│   /Users/kevinhill/Coding/Projects/agent-coordinator/packages/sandbox-runtime/
+│   src/sandbox_runtime
+├── 🔨 Created function create_sandbox.
+├── 🔨 Created function warm_sandbox.
+├── 🔨 Created function health_check.
+├── 🔨 Created web function api_create_sandbox => 
+│   https://omoios--open-inspect-api-create-sandbox.modal.run
+├── 🔨 Created web function api_warm_sandbox => 
+│   https://omoios--open-inspect-api-warm-sandbox.modal.run
+├── 🔨 Created web function api_health => 
+│   https://omoios--open-inspect-api-health.modal.run
+├── 🔨 Created web function api_snapshot_sandbox => 
+│   https://omoios--open-inspect-api-snapshot-sandbox.modal.run
+├── 🔨 Created web function api_restore_sandbox => 
+│   https://omoios--open-inspect-api-restore-sandbox.modal.run
+├── 🔨 Created web function api_build_repo_image => 
+│   https://omoios--open-inspect-api-build-repo-image.modal.run
+├── 🔨 Created web function api_delete_provider_image => 
+│   https://omoios--open-inspect-api-delete-provider-image.modal.run
+├── 🔨 Created function build_repo_image.
+└── 🔨 Created function rebuild_repo_images.
+✓ App deployed in 4.017s! 🎉
+
+View Deployment: https://modal.com/apps/omoios/main/deployed/open-inspect

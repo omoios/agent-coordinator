@@ -1,0 +1,24 @@
+Task 2: Frontend test harness for packages/chat
+================================================
+
+Command: cd packages/chat && npm run test
+Result: PASS (exit 0)
+
+Output:
+  ✓ src/components/__tests__/shell.test.tsx (2 tests) 13ms
+  Test Files  1 passed (1)
+       Tests  2 passed (2)
+  Duration  546ms
+
+Files created:
+  - packages/chat/vitest.config.ts (happy-dom, setupFiles, scoped include)
+  - packages/chat/src/test-setup.ts (jest-dom matchers)
+  - packages/chat/src/components/chat-shell.tsx (minimal placeholder component)
+  - packages/chat/src/components/__tests__/shell.test.tsx (2 passing tests)
+  - packages/chat/package.json (with test deps)
+  - packages/chat/tsconfig.json (react-jsx, verbatimModuleSyntax)
+
+Root config: Added exclude: ['packages/chat/**'] to root vitest.config.ts
+to prevent Workers pool from picking up DOM-dependent tests.
+
+All LSP diagnostics: clean on all new files.

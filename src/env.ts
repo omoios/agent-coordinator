@@ -12,5 +12,6 @@ export type Env = {
   GITHUB_APP_ID: string;
   GITHUB_APP_PRIVATE_KEY: string;
   ENCRYPTION_KEY: string;
+  ENCRYPTION_KEY_PREVIOUS?: string;
 
 };

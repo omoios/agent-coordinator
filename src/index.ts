@@ -10,7 +10,14 @@ import { createDb } from "./db/schema";
 import { user, organization, member, session as sessionTable, invitation } from "./db/auth-schema";
 import { auditLog } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
-import { createSecretRepo } from "./lib/secret-repo";
+import { createSecretRepo, parseRepoSlug } from "./lib/secret-repo";
+import { createLogger, type Logger } from "./lib/logger";
+import {
+  correlationFromHeaders,
+  correlationHeaderRecord,
+  withCorrelationHeaders,
+  type CorrelationContext,
+} from "./lib/correlation";
 
 export { SessionDO };
 
@@ -31,9 +38,43 @@ type Bindings = {
 type Variables = {
   userId: string;
   organizationId: string;
+  correlation: CorrelationContext;
+  log: Logger;
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+const rootLog = createLogger("router");
+
+// Whole-stack tracing: mint or adopt a trace_id at the edge, expose it on the
+// context for downstream forwards, echo it back to the caller, and emit one
+// wide `http.request` event per request. See src/lib/correlation.ts.
+app.use("*", async (c, next) => {
+  const correlation = correlationFromHeaders(new Headers(c.req.raw.headers));
+  const log = rootLog.child({
+    trace_id: correlation.trace_id,
+    request_id: correlation.request_id,
+  });
+  c.set("correlation", correlation);
+  c.set("log", log);
+
+  const startedAt = Date.now();
+  await next();
+
+  // Don't mutate WebSocket-upgrade (101) responses — only plain HTTP.
+  if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
+    c.header("x-trace-id", correlation.trace_id);
+    c.header("x-request-id", correlation.request_id);
+  }
+
+  log.info("http.request", {
+    method: c.req.method,
+    path: new URL(c.req.url).pathname,
+    status: c.res.status,
+    duration_ms: Date.now() - startedAt,
+    outcome: c.res.status < 400 ? "success" : "error",
+  });
+});
 
 // Browser CORS — opt-in by listing origins in ALLOWED_ORIGINS. Server-to-
 // server callers (no Origin header) are unaffected. The default falls back
@@ -203,7 +244,7 @@ async function requireAuth(
     c.set("organizationId", ctx.organizationId);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    console.error("requireAuth.resolveContext error:", msg);
+    c.get("log")?.error("auth.resolve.error", { error: msg });
     return c.json(
       { error: "Organization context invalid. Membership may have been revoked." },
       403,
@@ -242,7 +283,7 @@ app.post("/api/me/api-key", async (c) => {
   };
   type CreateApiKeyResult = { id: string; key: string; name?: string | null };
 
-  const body = await c.req.json<{ name?: string; expiresIn?: number | null }>().catch(() => ({}));
+  const body: { name?: string; expiresIn?: number | null } = await c.req.json<{ name?: string; expiresIn?: number | null }>().catch(() => ({}));
   const auth = createAuth({
     DB: c.env.DB,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
@@ -278,6 +319,14 @@ app.post("/api/me/api-key", async (c) => {
 // ── DO Route Helper — resolves session + optionally checks auth ─────────────────
 // If the session exists in D1 (real session), requireAuth and verify org.
 // If the session doesn't exist (sandbox), allow passthrough (DO handles auth).
+
+/** Correlation for a session-scoped DO forward — enriches the request's
+ *  trace with the session id so DO logs carry session_id. */
+function sessionCorrelation(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+): CorrelationContext {
+  return { ...c.get("correlation"), session_id: c.req.param("id") };
+}
 
 async function resolveSessionAndDo(
   c: Context<{ Bindings: Bindings; Variables: Variables }>,
@@ -319,7 +368,7 @@ app.get("/api/sessions/:id/messages", async (c) => {
   if (resolved.response) return resolved.response;
   const url = new URL("http://do/messages");
   const forwardReq = new Request(url, c.req.raw);
-  return resolved.doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
 app.get("/api/sessions/:id/messages/:messageId", async (c) => {
@@ -329,7 +378,7 @@ app.get("/api/sessions/:id/messages/:messageId", async (c) => {
   if (resolved.response) return resolved.response;
   const url = new URL(`http://do/messages/${messageId}`);
   const forwardReq = new Request(url, c.req.raw);
-  return resolved.doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
 app.get("/api/sessions/:id/messages/:messageId/events", async (c) => {
@@ -339,7 +388,7 @@ app.get("/api/sessions/:id/messages/:messageId/events", async (c) => {
   if (resolved.response) return resolved.response;
   const url = new URL(`http://do/messages/${messageId}/events`);
   const forwardReq = new Request(url, c.req.raw);
-  return resolved.doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
 app.post("/api/sessions/:id/stop", async (c) => {
@@ -348,7 +397,7 @@ app.post("/api/sessions/:id/stop", async (c) => {
   if (resolved.response) return resolved.response;
   const url = new URL("http://do/stop");
   const forwardReq = new Request(url, c.req.raw);
-  return resolved.doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
 app.post("/api/sessions/:id/start", async (c) => {
@@ -357,7 +406,16 @@ app.post("/api/sessions/:id/start", async (c) => {
   if (resolved.response) return resolved.response;
   const url = new URL("http://do/start");
   const forwardReq = new Request(url, c.req.raw);
-  return resolved.doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
+});
+
+app.post("/api/sessions/:id/smoke-test", async (c) => {
+  const sessionId = c.req.param("id");
+  const resolved = await resolveSessionAndDo(c, sessionId);
+  if (resolved.response) return resolved.response;
+  const url = new URL("http://do/smoke-test");
+  const forwardReq = new Request(url, c.req.raw);
+  return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
 app.post("/api/sessions/:id/messages", async (c) => {
@@ -366,7 +424,7 @@ app.post("/api/sessions/:id/messages", async (c) => {
   if (resolved.response) return resolved.response;
   const url = new URL(`http://do/messages`);
   const forwardReq = new Request(url, c.req.raw);
-  return resolved.doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
 // Drop a file into the running sandbox's /workspace tree.
@@ -379,7 +437,7 @@ app.post("/api/sessions/:id/files", async (c) => {
   if (resolved.response) return resolved.response;
   const url = new URL("http://do/files");
   const forwardReq = new Request(url, c.req.raw);
-  return resolved.doStub.fetch(forwardReq);
+  return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
 app.get("/api/sessions/:id/ws", async (c) => {
@@ -583,7 +641,10 @@ app.post("/api/sessions", async (c) => {
       );
       const initRes = await doStub.fetch("http://do/init", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...correlationHeaderRecord({ ...c.get("correlation"), session_id: row.id }),
+        },
         body: JSON.stringify({
           session_id: row.id,
           organization_id: c.get("organizationId"),
@@ -597,7 +658,7 @@ app.post("/api/sessions", async (c) => {
       });
       if (!initRes.ok) {
         const detail = await initRes.text();
-        console.error("session.init error:", detail);
+        c.get("log")?.error("session.init.error", { error: detail });
         return c.json({ error: "Failed to initialize session" }, 500);
       }
     }
@@ -618,7 +679,7 @@ app.post("/api/sessions", async (c) => {
     return c.json(row, 201);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    console.error("session.create error:", msg);
+    c.get("log")?.error("session.create.error", { error: msg });
     return c.json({ error: msg }, 500);
   }
 });
@@ -722,11 +783,31 @@ app.get("/api/secrets", async (c) => {
 
   try {
     const db = createDb(c.env.DB);
-    const repo = createSecretRepo(db);
-    const secrets = await repo.list({
-      userId: c.get("userId"),
-      organizationId: c.get("organizationId"),
-    });
+    const secretRepo = createSecretRepo(db);
+    const repoParam = c.req.query("repo");
+    const scopeParam = c.req.query("scope") as "org" | "repo" | undefined;
+
+    let listOptions: Parameters<typeof secretRepo.list>[1] | undefined;
+    if (repoParam) {
+      const parsed = parseRepoSlug(repoParam);
+      if (!parsed) {
+        return c.json({ error: "Malformed repo parameter. Expected 'owner/name'." }, 400);
+      }
+      listOptions = { repoOwner: parsed[0], repoName: parsed[1] };
+    } else if (scopeParam) {
+      if (scopeParam !== "org" && scopeParam !== "repo") {
+        return c.json({ error: "scope must be 'org' or 'repo'" }, 400);
+      }
+      listOptions = { scope: scopeParam };
+    }
+
+    const secrets = await secretRepo.list(
+      {
+        userId: c.get("userId"),
+        organizationId: c.get("organizationId"),
+      },
+      listOptions,
+    );
     return c.json(secrets);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -738,9 +819,9 @@ app.put("/api/secrets/:key", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
 
-  let body: { value: string };
+  let body: { value: string; excluded_repos?: string[] };
   try {
-    body = await c.req.json<{ value: string }>();
+    body = await c.req.json<{ value: string; excluded_repos?: string[] }>();
   } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
@@ -755,10 +836,54 @@ app.put("/api/secrets/:key", async (c) => {
   };
 
   const db = createDb(c.env.DB);
-  const repo = createSecretRepo(db);
-  await repo.set(ctx, c.env.ENCRYPTION_KEY, {
+  const secretRepo = createSecretRepo(db);
+
+  const repoParam = c.req.query("repo");
+  let repoOwner: string | undefined;
+  let repoName: string | undefined;
+
+  if (repoParam) {
+    const parsed = parseRepoSlug(repoParam);
+    if (!parsed) {
+      return c.json({ error: "Malformed repo parameter. Expected 'owner/name'." }, 400);
+    }
+    [repoOwner, repoName] = parsed;
+  }
+
+  // Parse excluded_repos: must be valid repo slugs, no duplicates
+  let excludedRepos: string[] | undefined;
+  if (body.excluded_repos) {
+    if (!Array.isArray(body.excluded_repos)) {
+      return c.json({ error: "excluded_repos must be a JSON array of 'owner/name' strings" }, 400);
+    }
+    if (repoOwner) {
+      return c.json({ error: "excluded_repos is only valid for org-level secrets (no ?repo=)" }, 400);
+    }
+    const seen = new Set<string>();
+    excludedRepos = [];
+    for (const entry of body.excluded_repos) {
+      if (typeof entry !== "string") {
+        return c.json({ error: `excluded_repos entry must be a string, got ${typeof entry}` }, 400);
+      }
+      const result = parseRepoSlug(entry);
+      if (!result) {
+        return c.json({ error: `Malformed repo slug in excluded_repos: '${entry}'` }, 400);
+      }
+      const slug = `${result[0]}/${result[1]}`;
+      if (seen.has(slug)) {
+        return c.json({ error: `Duplicate exclusion: '${slug}'` }, 400);
+      }
+      seen.add(slug);
+      excludedRepos.push(slug);
+    }
+  }
+
+  await secretRepo.set(ctx, c.env.ENCRYPTION_KEY, {
     key: c.req.param("key"),
     value: body.value,
+    repoOwner,
+    repoName,
+    excludedRepos,
   });
   return new Response(null, { status: 200 });
 });
@@ -768,13 +893,26 @@ app.delete("/api/secrets/:key", async (c) => {
   if (authError) return authError;
 
   const db = createDb(c.env.DB);
-  const repo = createSecretRepo(db);
-  const deleted = await repo.delete(
+  const secretRepo = createSecretRepo(db);
+
+  const repoParam = c.req.query("repo");
+  let deleteOptions: { repoOwner?: string; repoName?: string } | undefined;
+
+  if (repoParam) {
+    const parsed = parseRepoSlug(repoParam);
+    if (!parsed) {
+      return c.json({ error: "Malformed repo parameter. Expected 'owner/name'." }, 400);
+    }
+    deleteOptions = { repoOwner: parsed[0], repoName: parsed[1] };
+  }
+
+  const deleted = await secretRepo.delete(
     {
       userId: c.get("userId"),
       organizationId: c.get("organizationId"),
     },
     c.req.param("key"),
+    deleteOptions,
   );
   if (!deleted) return c.json({ error: "Secret not found" }, 404);
   return new Response(null, { status: 204 });
@@ -947,7 +1085,7 @@ app.get("/accept-invitation/:id", async (c) => {
     const message = err instanceof Error ? err.message : String(err);
     const lower = message.toLowerCase();
 
-    console.error("accept-invitation error:", message);
+    c.get("log")?.error("invitation.accept.error", { error: message });
 
     if (lower.includes("expired")) {
       return c.html(htmlPage(
@@ -975,10 +1113,14 @@ app.get("/accept-invitation/:id", async (c) => {
 
 // ── Test / Smoke-Test Helper Endpoint ────────────────────────────────────────
 // Creates a test user + session token in D1 for smoke testing.
-// Only accessible when ENVIRONMENT=dev or when run locally.
+// Hard-gated to local/dev: ALLOW_LOCAL_ORIGIN is set in dev/test and is ABSENT
+// from production wrangler.jsonc vars, so this endpoint returns 404 in production.
 app.post("/api/inject-test-session", async (c) => {
+  if (!c.env.ALLOW_LOCAL_ORIGIN) {
+    return c.json({ error: "not found" }, 404);
+  }
   try {
-    const body = await c.req.json<{ email?: string }>().catch(() => ({}));
+    const body: { email?: string } = await c.req.json<{ email?: string }>().catch(() => ({}));
     const email = body.email || `smoke-${crypto.randomUUID().slice(0, 8)}@example.com`;
     const userId = crypto.randomUUID();
     const orgId = crypto.randomUUID();

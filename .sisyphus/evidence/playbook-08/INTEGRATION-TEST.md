@@ -59,7 +59,7 @@ Response time: ~5s (cold start from idle).
 
 ```json
 {
-  "token": "Bearer 1777465216995.a107b74fccab805ea81af7083bc5e7a064b2e4e5ad755a807232d39851afbff9",
+  "token": "Bearer <timestamp>.<hmac-sha256 ***REDACTED***>",
   "allowed_hosts": "agent-coordinator.kevin-c73.workers.dev,localhost:8787,example.com"
 }
 ```
