@@ -15,9 +15,8 @@
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      // PROD: replace with the id from
-      //   wrangler hyperdrive create agent-coordinator-pg --connection-string=<neon-direct-url>
-      "id": "0000000000000000000000000000aaaa",
+      // PROD Hyperdrive config → Neon direct (created via `wrangler hyperdrive create agent-coordinator-pg`).
+      "id": "f3e6f3aa23d9424981259ec4dfb2d0d1",
       // LOCAL DEV ONLY: points at the pg0 instance
       //   pg0 start --name agent-coordinator --port 5440 --database agent_coordinator
       // Not a real credential (localhost). Override with the env var
