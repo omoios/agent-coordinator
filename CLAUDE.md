@@ -113,10 +113,45 @@ Changes to the bridge protocol have to land in both `packages/sandbox-runtime/` 
 - `drizzle.config.ts` — uses Drizzle `d1-http` driver; CLI calls require `CLOUDFLARE_API_TOKEN` in env.
 - `tsconfig.json` — `@/*` alias maps to `./src/*` (rarely used; most code uses relative imports).
 
+## Migration: Void framework adoption
+
+This project is incrementally migrating from raw Hono-on-Workers to the Void framework. See `.sisyphus/plans/void-migration-plan.md` for the full plan. Current phase: **0 — Workflow Integration**.
+
+- **Phase 0** (current): Workflow integration — AGENTS.md, MCP, skills. Config only, no code changes.
+- **Phase 1**: Package migrations (web → Void plugin, chat already on Void).
+- **Phase 2**: Route migrations (src/index.ts Hono routes → routes/ directory).
+- **Phase 3**: D1 migration (c.env.DB → void/db).
+- **Phase 4**: SessionDO HTTP surface extraction.
+- **Phase 5**: Env/types migration.
+- **Phase 6-7**: Deploy decision.
+
+Key fact: Void handlers are Hono handlers — `defineHandler(c)` receives a standard Hono `Context`. All `hono/*` and `@hono/*` packages work unchanged. See `AGENTS.md` for Void quick reference.
+
 ## Conventions specific to this repo
+
+> Always-on enforcement of the safety-critical invariants below lives in `.opencode/rules/` (loaded by OpenCode): `multi-tenant-invariants.md`, `provider-neutrality.md`, and `cross-file-sync.md`. Those files distill these conventions into imperatives; this section stays the source for the "why."
 
 - **Never hand-edit `worker-configuration.d.ts` or `src/db/auth-schema.ts`.** They are regenerated.
 - **DO IDs** are `${orgId}:${sessionId}` (or `sandbox:${id}`); changing this format is a tenant-isolation break.
 - **One auth resolver**, `resolveContext`. Don't bypass it; don't read `member` directly to "figure out the org" — call `resolveContext` instead.
 - **Audit log writes are non-blocking**: failures during `audit.log()` are caught and swallowed. Don't make the primary operation depend on audit success.
 - **`session-do.ts` is large (~1500 lines) on purpose** — it's a single actor and the schema/queue/spawn/event-processing all share private state. Splitting the file would expose internals that are deliberately encapsulated. Add helpers within the class, don't extract modules unless you have a stable boundary.
+
+<!--injected-by-void-v0.9.0-->
+## Void
+
+This project uses [Void](https://void.cloud) — a fullstack Vite plugin + deployment platform for Cloudflare. `voidPlugin()` in `vite.config.ts` gives you file-based API routing on Hono (`routes/`), Inertia-inspired server-rendered pages with co-located loaders/actions (`pages/` + `@void/vue` or `@void/react`), auto-provisioned D1/KV/R2 bindings, first-class Drizzle ORM integration (schema in `db/schema.ts` -> `void/db` Drizzle instance -> typed routes -> typed fetch client), built-in auth, queues, cron jobs, edge caching (ISR), and one-command deploys via `npx void deploy`. For first-time setup, prefer `npx void init`; in an empty directory, install `void` first and let the interactive flow scaffold the starter with Vite+ by default, add the matching framework adapter, configure project files, handle auth, and link or create the deploy project before the first deploy. In an existing app, `void init` configures Void in place by adding missing Vite scripts and creating or patching `vite.config.*` with `voidPlugin()`. Use `void` and `@void/*` package names in source code and package manifests.
+
+Database: define Drizzle tables in `db/schema.ts`, import `db` from `void/db` and tables from `@schema`. Use `void db push` for prototyping, `void db generate` for production migrations. `drizzle-orm` and `drizzle-kit` ship with void (no extra install). Migrations live in `db/migrations/`.
+
+Env: declare every env key in `env.ts` at the project root via `defineEnv({ KEY: string(), ... })` from `void/env`. Read values via `import { env } from "void/env"`. Schema validation runs at dev start (warns) and on `void deploy` (hard error on missing prod secrets). Use `VITE_*` prefix for keys that should be exposed to client code.
+
+CI/editor prep: run `void prepare` to generate `.void/routes.d.ts`, `.void/db.d.ts`, `.void/queues.d.ts`, `.void/env.d.ts`, and `.void/tsconfig.json` without booting Vite. Run it after `npm install` in CI or a fresh clone before typechecking; `vite dev` and `vite build` regenerate these during normal workflows.
+
+Rewrites and redirects: declare static rules in `void.json` under `routing.redirects` / `routing.rewrites` / `routing.fallbacks`, or in a `public/_redirects` file. For dynamic rewrites, call `c.rewrite(path)` in a `defineMiddleware`.
+
+Logs: surface app-level errors that should show up under `void project logs --level error` via `import { logger } from "void/log"` and `logger.error(msg, fields?)` (also `.warn` / `.info`). Anything caught and only persisted to your own DB is invisible to Cloudflare Tail; route it through `logger.*` or `console.*` so the platform can see it.
+
+Full docs are in `node_modules/void/docs/`. If you have the `void` skill available, use it for a complete API reference covering project structure, routing, pages mode, database, auth, typed fetch, KV, storage, queues, cron jobs, CLI, configuration, and deployment.
+
+<!--/injected-by-void-->
