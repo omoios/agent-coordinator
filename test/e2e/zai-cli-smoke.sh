@@ -137,7 +137,8 @@ echo; echo "════════ CHECK 1 — streamed response (CLI ask) ═
 timeout 180 node "$CLI" ask -s "$SID" "Reply with exactly one word: pong" > "$OUT/check1.out" 2>&1
 C1=$(strip_ansi < "$OUT/check1.out")
 echo "$C1" | grep -viE '^\s*$' | tail -8
-if echo "$C1" | grep -qiE 'pong'; then pass "CHECK 1 — glm-5.1 streamed a reply through the CLI"; else fail "CHECK 1 — no streamed reply (see $OUT/check1.out)"; fi
+ERRMARK='BridgeError|did not respond|Reloading local server|Node\.js v|at async |execution failed'
+if echo "$C1" | grep -q 'agent ▸' && echo "$C1" | grep -qiE 'pong' && ! echo "$C1" | grep -qE "$ERRMARK"; then pass "CHECK 1 — glm-5.1 streamed a reply through the CLI"; else fail "CHECK 1 — no clean streamed reply (see $REPO_OUT/check1.out)"; fi
 
 # ── CHECK 2: tool call returns (authoritative, via the SDK the CLI rides on) ─
 echo; echo "════════ CHECK 2 — tool call returns (SDK stream) ════════"
@@ -156,15 +157,15 @@ timeout 180 node "$CLI" ask -s "$SID" \
   "Use the bash tool to run exactly: echo $NONCE3 ; then tell me what it printed." > "$OUT/check3.out" 2>&1
 C3=$(strip_ansi < "$OUT/check3.out")
 echo "$C3" | grep -viE '^\s*$' | tail -10
-if echo "$C3" | grep -q '🔧'; then pass "CHECK 3 — CLI rendered a tool card"; else fail "CHECK 3 — no tool card in CLI output (see $OUT/check3.out)"; fi
+if echo "$C3" | grep -q '🔧' && ! echo "$C3" | grep -qE "$ERRMARK"; then pass "CHECK 3 — CLI rendered a tool card"; else fail "CHECK 3 — no tool card in CLI output (see $REPO_OUT/check3.out)"; fi
 
 echo
 echo "════════════════════════════════════════════════════════════"
 if [ "$FAILED" = 0 ]; then
   echo "✅ ALL CHECKS PASSED — full architecture works via the CLI with zai-coding-plan/glm-5.1"
-  echo "   outputs + logs under $OUT/"
+  echo "   outputs + logs under $REPO_OUT/"
   exit 0
 else
-  echo "❌ SMOKE FAILED — inspect $OUT/{worker.log,data-plane.log,check*.out}"
+  echo "❌ SMOKE FAILED — inspect $REPO_OUT/{worker.log,data-plane.log,check*.out}"
   exit 1
 fi
