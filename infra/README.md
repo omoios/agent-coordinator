@@ -77,4 +77,4 @@ this when the sandbox→LiteLLM leg is wired in Slice 6.)
 ## Prod
 
 `./dev.sh provision-prod` prints the Neon + Hyperdrive runbook (it creates nothing).
-Full design + rationale: `docs/design/postgres-litellm-environment-setup-plan.md`.
+Full design + rationale: `docs/design/postgres-litellm-environment/README.md`.
