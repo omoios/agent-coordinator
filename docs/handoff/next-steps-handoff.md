@@ -1,7 +1,8 @@
 # Handoff — what to build next (single-terminal plan)
 
-Date: 2026-06-02. Audience: one developer / one agent session working sequentially
-(no parallel fan-out). Each task below is self-contained, leaves the app working
+Date: 2026-06-02. Audience: one developer / one agent session driving the **sequential
+task spine** (T1→T6) — using subagent fan-out *within* tasks and for research/review (see
+the Execution playbook below). Each task below is self-contained, leaves the app working
 and demoable, and ends at a clean stopping point so you can pause between tasks.
 
 Goal driving the order: **make the governance layer visible** so the platform can be
@@ -281,10 +282,62 @@ only once T1–T5 are solid.
 
 ---
 
+## Execution playbook — parallel, effective, thorough
+
+The task spine T1→T6 is **sequential by dependency** (T2 needs T1's `agent_runs`; T3 needs
+T2's API; …) — do **not** run the tasks themselves in parallel. But *within* a task and for
+research/review/verification, lean hard on the harness fan-out. Mechanisms:
+
+- **`task` swarms (parallel delegation).** Batch N self-contained items, one agent type,
+  run concurrently (`task.maxConcurrency`). Agent types: `explore` (read-only scout),
+  `plan`, `reviewer` (`report_finding`), `designer` (UI), `oracle` (senior consult/impl),
+  `librarian` (source-grounded API research), `task`/`quick_task` (workers). Outputs at
+  `agent://<id>`. For **concurrent edits**, pass `isolated: true` (git worktree/patch/branch
+  per worker, merged back) so workers don't clobber each other.
+- **`eval` workflows (deterministic orchestration — the `workflow` keyword).** Python/JS
+  cells with `agent(prompt, schema=…)`, `parallel(thunks, concurrency)`,
+  `pipeline(items, *stages)`, `llm(prompt)`. Use for scout→synthesize, review-by-dimension
+  → adversarial-verify-each-finding, loop-until-dry discovery, judge panels. `schema=`
+  forces structured output you branch on.
+- **`irc` coordination (the supervisor / "babysitter" pattern).** Concurrent agents message
+  each other (`list`/`send`, `awaitReply`); a supervisor dispatches workers, watches
+  progress, course-corrects, and resolves collisions live instead of a rigid waterfall.
+  (Main-agent IRC needs async mode.)
+
+How this maps onto T1–T6:
+- **Scout first (every task):** fan out `explore` agents to map the surface before editing
+  (T1: DO flush points in `session-do.ts`, the `provider_usage` / `session.total_cost`
+  sources, `src/db/pg/client.ts`). Parallel reads → one structured map.
+- **T1 (durable run):** the core (schema → migration → flush) edits `session-do.ts`, a hot
+  shared file — keep it in **one** agent. Fan out only the scout, the schema ADR comment,
+  and the test.
+- **T2 (API+SDK):** once T1's columns are fixed, `GET /api/runs` (index.ts), `RunsResource`
+  (sdk), and `RunRow` are near-independent → a small `isolated` swarm, or just do them
+  sequentially (they're quick).
+- **T3 (web page):** `designer` agent for the table; independent once the SDK shape is set.
+- **T5 (LiteLLM):** touches `session-do.ts` `doSpawn` again → **one** agent; fan out only
+  the `sandbox-runtime` change + tests.
+- **Verify (every task):** fan out a `reviewer` + an adversarial verify pass before
+  declaring done; then run the gates yourself.
+
+Repo-specific caveats (learned the hard way):
+- **Hot shared files** — `src/do/session-do.ts` and `src/index.ts` are touched by several
+  tasks. Never let two un-sandboxed subagents edit the same file; sequence those edits or
+  use `isolated: true` + merge.
+- **Subagents skip gates** — workers don't lint/format/verify. Run `npm test` +
+  `npm run typecheck` **once** yourself across the union of changes.
+- **Don't fan out the dependency spine** — parallelism is *within* a task and for
+  research/review, not across dependent tasks.
+- **Non-blocking** — keep the flush/audit `try/catch` pattern; orchestration must never
+  block or fail the live run.
+
+---
+
 ## 2. Guardrails (single terminal)
 
-- One task at a time; finish green before the next. Don't start T2 before T1's flush is
-  proven, etc. (each task consumes the previous task's output).
+- Sequential **task spine**: finish each task green before the next — T1→T6 each consumes
+  the previous task's output (don't start T2 before T1's flush is proven). Parallelize
+  *within* a task and for research/review only (Execution playbook), never the spine.
 - **Never** weaken: fail-closed `resolveContext`, DO-ID tenant isolation
   (`${orgId}:${sessionId}`), grandfathered scope-less keys, the positive `=== "1"` dev gate.
 - Audit + flush calls must be best-effort (try/catch + log), never blocking the live run —
