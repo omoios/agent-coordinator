@@ -1,0 +1,34 @@
+# LiteLLM proxy config for LOCAL DEV.
+#
+# `dev-mock` lets you exercise the full path (virtual key -> proxy -> response)
+# with zero real provider keys: send a request with `"mock_response": "..."` and
+# LiteLLM short-circuits before calling the provider. `acdev verify` uses this.
+#
+# To exercise real providers locally, drop your keys into infra/litellm/.env and
+# uncomment the route(s) below. The route *names* (coding.default, planning.deep,
+# …) follow docs/design/background-agent-platform/04-secrets-byok-litellm/
+# model-routing-policy.md and are filled in for real during Slice 6.
+model_list:
+  - model_name: dev-mock
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: os.environ/OPENAI_API_KEY
+      # Config-level mock: this route always returns the mock string without
+      # calling any provider, so `acdev verify` needs zero real keys.
+      mock_response: "pong-from-litellm"
+
+  # - model_name: coding.default
+  #   litellm_params:
+  #     model: anthropic/claude-3-5-sonnet-20241022
+  #     api_key: os.environ/ANTHROPIC_API_KEY
+  # - model_name: planning.deep
+  #   litellm_params:
+  #     model: anthropic/claude-3-7-sonnet-20250219
+  #     api_key: os.environ/ANTHROPIC_API_KEY
+
+general_settings:
+  # Admin key used to mint per-run virtual keys (POST /key/generate).
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+litellm_settings:
+  drop_params: true

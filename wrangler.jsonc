@@ -12,6 +12,19 @@
       "migrations_dir": "./drizzle"
     }
   ],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      // PROD: replace with the id from
+      //   wrangler hyperdrive create agent-coordinator-pg --connection-string=<neon-direct-url>
+      "id": "0000000000000000000000000000aaaa",
+      // LOCAL DEV ONLY: points at the pg0 instance
+      //   pg0 start --name agent-coordinator --port 5440 --database agent_coordinator
+      // Not a real credential (localhost). Override with the env var
+      // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE if you prefer.
+      "localConnectionString": "postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator"
+    }
+  ],
   "observability": {
     "enabled": true
   },
