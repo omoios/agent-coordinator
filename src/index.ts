@@ -343,9 +343,16 @@ app.post("/api/me/api-key", async (c) => {
     requestedScopes = requestedScopes.filter((s) => hasScopes(own, [s]));
   }
 
-  // Default to a 90-day expiry (was: never). Caller may override; reject >365d as 400.
+  // Default to a 90-day expiry (was: never). Caller may override; reject >365d as
+  // 400. An explicit null means never-expire; a non-positive value (incl. 0) is
+  // NOT a valid "forever" backdoor — it falls back to the default (review SCOPE-2).
   const DEFAULT_EXPIRES_IN = 90 * 24 * 3600; // seconds
-  const expiresIn = body.expiresIn === null ? null : (body.expiresIn ?? DEFAULT_EXPIRES_IN);
+  const expiresIn =
+    body.expiresIn === null
+      ? null
+      : typeof body.expiresIn === "number" && body.expiresIn > 0
+        ? body.expiresIn
+        : DEFAULT_EXPIRES_IN;
 
   const auth = createAuth({
     DB: c.env.DB,
@@ -1316,6 +1323,15 @@ app.get("/accept-invitation/:id", async (c) => {
 app.get("/api/github/setup", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
+  // Setup is a browser redirect completed by a human admin (cookie/Bearer
+  // session), not an API-key operation — binding org entitlement must not be
+  // reachable by a least-privilege machine key (review SCOPE-1).
+  if (c.get("principalKind") === "apiKey") {
+    return c.json(
+      { error: "GitHub App setup must be completed in a browser session, not via API key." },
+      403,
+    );
+  }
 
   const installationId = Number(c.req.query("installation_id"));
   if (!Number.isInteger(installationId) || installationId <= 0) {

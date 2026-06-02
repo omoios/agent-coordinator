@@ -1434,7 +1434,19 @@ export class SessionDO implements DurableObject {
         // installation at create (installation_id present). The binding may have
         // been revoked between create and /start. Grandfathered sessions
         // (installation_id null) keep today's by-repo behavior — reversible.
-        if (session.installation_id != null) {
+        const enforced = env.ENTITLEMENT_ENFORCE === "enforce";
+        const hasRealRepo =
+          !!session.repo_owner &&
+          session.repo_owner !== "null" &&
+          !!session.repo_name &&
+          session.repo_name !== "null";
+        // Re-check entitlement when the session is bound to an installation, OR
+        // (in enforce mode) whenever a real repo is present. The enforce-mode
+        // branch fail-closes shadow-era sessions (installation_id null because
+        // entitlement was denied at create) that are spawned AFTER an operator
+        // flips ENTITLEMENT_ENFORCE=enforce — otherwise they would mint a token
+        // via the repo-based lookup with no entitlement check (review ENT-1).
+        if (hasRealRepo && (session.installation_id != null || enforced)) {
           const ent = await isRepoEntitled(
             createDb(env.DB),
             session.organization_id,
@@ -1442,7 +1454,6 @@ export class SessionDO implements DurableObject {
             session.repo_name,
           );
           if (!ent.allowed) {
-            const enforced = env.ENTITLEMENT_ENFORCE === "enforce";
             this.log.warn("entitlement.spawn_recheck_failed", {
               organization_id: session.organization_id,
               repo: `${session.repo_owner}/${session.repo_name}`,
@@ -1454,7 +1465,7 @@ export class SessionDO implements DurableObject {
               );
               this.broadcastToClients({
                 type: "sandbox_error",
-                error: "Repository entitlement was revoked; spawn refused.",
+                error: "Organization is not entitled to this repository; spawn refused.",
               });
               return;
             }

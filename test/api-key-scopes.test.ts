@@ -112,4 +112,26 @@ describe("API-key scopes", () => {
     const res = await mint({ expiresIn: 400 * 24 * 3600 });
     expect(res.status).toBe(400);
   });
+
+  it("treats expiresIn:0 as the 90d default, not never-expire (SCOPE-2)", async () => {
+    const m = await mint({ expiresIn: 0 });
+    expect(m.status).toBe(200);
+    const { id } = (await m.json()) as { id: string };
+    const row = await env.DB.prepare("SELECT expires_at FROM apikey WHERE id = ?")
+      .bind(id)
+      .first<{ expires_at: number | null }>();
+    expect(row?.expires_at).not.toBeNull();
+    const days = (Number(row!.expires_at) - Date.now()) / (24 * 3600 * 1000);
+    expect(days).toBeGreaterThan(80);
+    expect(days).toBeLessThan(100);
+  });
+
+  it("rejects api-key principals on GET /api/github/setup (SCOPE-1)", async () => {
+    const m = await mint(); // default-scope key (no keys:mint, but any key is rejected here)
+    const { key } = (await m.json()) as { key: string };
+    const res = await withKey("GET", "/api/github/setup?installation_id=12345", key);
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toMatch(/browser session/i);
+  });
 });
