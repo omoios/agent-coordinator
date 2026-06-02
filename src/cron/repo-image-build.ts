@@ -1,5 +1,7 @@
 import type { Env } from "../env";
 import { modalEndpointUrl } from "../lib/modal";
+import { createLogger, type Logger } from "../lib/logger";
+import { correlationHeaderRecord } from "../lib/correlation";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -36,14 +38,6 @@ interface RepoImage {
   updated_at: number;
 }
 
-interface Snapshot {
-  id: string;
-  session_id: string;
-  provider_image_id: string;
-  created_at: number;
-  last_used_at: number;
-}
-
 interface ActiveSession {
   session_id: string;
   snapshot_id: string | null;
@@ -56,35 +50,39 @@ export async function handleRepoImageCron(
   env: Env,
 ): Promise<void> {
   const startTime = Date.now();
-  console.log(`[repo-image-cron] Starting daily repo image build at ${new Date().toISOString()}`);
+  // One trace_id ties together every log line from this cron run, and is
+  // propagated to Modal so the build can be followed across the stack.
+  const traceId = crypto.randomUUID();
+  const log = createLogger("repo-image-cron").child({ trace_id: traceId });
+  log.info("cron.start", { cron: event.cron });
 
   try {
-    // 1. Build repo images for active repositories
-    await buildRepoImages(env);
-
-    // 2. Clean up stale snapshots and images
-    await cleanupStaleArtifacts(env);
-
-    const duration = Date.now() - startTime;
-    console.log(`[repo-image-cron] Completed in ${duration}ms`);
+    await buildRepoImages(env, log, traceId);
+    await cleanupStaleArtifacts(env, log);
+    log.info("cron.complete", { duration_ms: Date.now() - startTime });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error(`[repo-image-cron] Failed: ${errorMessage}`);
+    log.error("cron.error", { error, duration_ms: Date.now() - startTime });
     throw error;
   }
 }
 
-// ── Repo Image Building ──────────────────────────────────────────────────────
-async function buildRepoImages(env: Env): Promise<void> {
-  console.log("[repo-image-cron] Building repo images for active repositories");
+/** x-trace-id (+ x-request-id) headers for Modal calls made by the cron run. */
+function cronModalHeaders(traceId: string): Record<string, string> {
+  return correlationHeaderRecord({ trace_id: traceId, request_id: traceId.slice(0, 8) });
+}
 
-  // Get unique active repositories from sessions
+// ── Repo Image Building ──────────────────────────────────────────────────────
+async function buildRepoImages(env: Env, log: Logger, traceId: string): Promise<void> {
   const repos = await getActiveRepositories(env);
-  console.log(`[repo-image-cron] Found ${repos.length} active repositories`);
+  log.info("repo_image.scan", { active_repos: repos.length });
 
   for (const repo of repos) {
+    const repoLog = log.child({
+      repo_owner: repo.repo_owner,
+      repo_name: repo.repo_name,
+      branch: repo.branch,
+    });
     try {
-      // Check if we already have a recent repo image for this SHA
       const existingImage = await getLatestRepoImage(
         env,
         repo.repo_owner,
@@ -94,26 +92,15 @@ async function buildRepoImages(env: Env): Promise<void> {
       );
 
       if (existingImage && existingImage.status === "ready") {
-        console.log(
-          `[repo-image-cron] Skipping build for ${repo.repo_owner}/${repo.repo_name}:${repo.branch} - ` +
-          `already have ready image for SHA ${repo.current_sha.substring(0, 8)}`,
-        );
+        repoLog.info("repo_image.build.skip", { base_sha: repo.current_sha.substring(0, 8) });
         continue;
       }
 
-      // Trigger repo image build
-      console.log(
-        `[repo-image-cron] Triggering build for ${repo.repo_owner}/${repo.repo_name}:${repo.branch} ` +
-        `at SHA ${repo.current_sha.substring(0, 8)}`,
-      );
-
-      await triggerRepoImageBuild(env, repo);
+      repoLog.info("repo_image.build.trigger", { base_sha: repo.current_sha.substring(0, 8) });
+      await triggerRepoImageBuild(env, repo, repoLog, traceId);
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      console.error(
-        `[repo-image-cron] Failed to build image for ${repo.repo_owner}/${repo.repo_name}: ${errorMessage}`,
-      );
-      // Continue with next repo - don't fail entire cron
+      // Continue with next repo — don't fail the entire cron.
+      repoLog.error("repo_image.build.error", { error });
     }
   }
 }
@@ -169,6 +156,8 @@ async function getLatestRepoImage(
 async function triggerRepoImageBuild(
   env: Env,
   repo: { repo_owner: string; repo_name: string; branch: string; current_sha: string },
+  log: Logger,
+  traceId: string,
 ): Promise<void> {
   const modalApiUrl = env.MODAL_API_URL;
   if (!modalApiUrl) {
@@ -200,6 +189,7 @@ async function triggerRepoImageBuild(
     headers: {
       "Content-Type": "application/json",
       Authorization: authToken,
+      ...cronModalHeaders(traceId),
     },
     body: JSON.stringify({
       repo_owner: repo.repo_owner,
@@ -232,9 +222,7 @@ async function triggerRepoImageBuild(
       WHERE id = ?
     `).bind(result.data.provider_image_id, imageId).run();
 
-    console.log(
-      `[repo-image-cron] Repo image built successfully: ${result.data.provider_image_id}`,
-    );
+    log.info("repo_image.build.ok", { image_id: imageId, provider_image_id: result.data.provider_image_id });
   } else {
     // Mark as building - Modal will update when complete
     await db.prepare(`
@@ -243,14 +231,12 @@ async function triggerRepoImageBuild(
       WHERE id = ?
     `).bind(imageId).run();
 
-    console.log(`[repo-image-cron] Repo image build started: ${imageId}`);
+    log.info("repo_image.build.started", { image_id: imageId });
   }
 }
 
 // ── Retention Cleanup ────────────────────────────────────────────────────────
-async function cleanupStaleArtifacts(env: Env): Promise<void> {
-  console.log("[repo-image-cron] Starting retention cleanup");
-
+async function cleanupStaleArtifacts(env: Env, log: Logger): Promise<void> {
   const cutoffTime = Date.now() - RETENTION_MS;
   const cutoffSeconds = Math.floor(cutoffTime / 1000);
 
@@ -263,16 +249,13 @@ async function cleanupStaleArtifacts(env: Env): Promise<void> {
     activeSessions.map((s) => s.repo_image_id).filter(Boolean) as string[],
   );
 
-  console.log(
-    `[repo-image-cron] Protecting ${protectedSnapshotIds.size} active snapshots ` +
-    `and ${protectedRepoImageIds.size} active repo images`,
-  );
+  log.info("cleanup.start", {
+    protected_snapshots: protectedSnapshotIds.size,
+    protected_repo_images: protectedRepoImageIds.size,
+  });
 
-  // Clean up old snapshots
-  await cleanupOldSnapshots(env, cutoffSeconds, protectedSnapshotIds);
-
-  // Clean up old repo images
-  await cleanupOldRepoImages(env, cutoffSeconds, protectedRepoImageIds);
+  await cleanupOldSnapshots(env, cutoffSeconds, protectedSnapshotIds, log);
+  await cleanupOldRepoImages(env, cutoffSeconds, protectedRepoImageIds, log);
 }
 
 async function getActiveSessions(env: Env): Promise<ActiveSession[]> {
@@ -294,6 +277,7 @@ async function cleanupOldSnapshots(
   env: Env,
   cutoffSeconds: number,
   protectedIds: Set<string>,
+  log: Logger,
 ): Promise<void> {
   const db = env.DB;
 
@@ -319,27 +303,25 @@ async function cleanupOldSnapshots(
     try {
       // Delete from Modal if provider image exists
       if (snapshot.provider_image_id) {
-        await deleteModalImage(env, snapshot.provider_image_id);
+        await deleteModalImage(env, snapshot.provider_image_id, log);
       }
 
       // Delete from database
       await db.prepare("DELETE FROM session_snapshots WHERE id = ?").bind(snapshot.id).run();
       deletedCount++;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      console.error(`[repo-image-cron] Failed to delete snapshot ${snapshot.id}: ${errorMessage}`);
+      log.error("cleanup.snapshot.error", { snapshot_id: snapshot.id, error });
     }
   }
 
-  console.log(
-    `[repo-image-cron] Snapshot cleanup: ${deletedCount} deleted, ${protectedCount} protected`,
-  );
+  log.info("cleanup.snapshots", { deleted: deletedCount, protected: protectedCount });
 }
 
 async function cleanupOldRepoImages(
   env: Env,
   cutoffSeconds: number,
   protectedIds: Set<string>,
+  log: Logger,
 ): Promise<void> {
   const db = env.DB;
 
@@ -366,27 +348,24 @@ async function cleanupOldRepoImages(
     try {
       // Delete from Modal if provider image exists
       if (image.provider_image_id) {
-        await deleteModalImage(env, image.provider_image_id);
+        await deleteModalImage(env, image.provider_image_id, log);
       }
 
       // Delete from database
       await db.prepare("DELETE FROM repo_images WHERE id = ?").bind(image.id).run();
       deletedCount++;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      console.error(`[repo-image-cron] Failed to delete repo image ${image.id}: ${errorMessage}`);
+      log.error("cleanup.repo_image.error", { image_id: image.id, error });
     }
   }
 
-  console.log(
-    `[repo-image-cron] Repo image cleanup: ${deletedCount} deleted, ${protectedCount} protected`,
-  );
+  log.info("cleanup.repo_images", { deleted: deletedCount, protected: protectedCount });
 }
 
-async function deleteModalImage(env: Env, providerImageId: string): Promise<void> {
+async function deleteModalImage(env: Env, providerImageId: string, log: Logger): Promise<void> {
   const modalApiUrl = env.MODAL_API_URL;
   if (!modalApiUrl || !env.MODAL_API_SECRET) {
-    console.warn("[repo-image-cron] Modal API not configured, skipping image deletion");
+    log.warn("image.delete.skip", { reason: "modal_not_configured", provider_image_id: providerImageId });
     return;
   }
 
@@ -407,10 +386,9 @@ async function deleteModalImage(env: Env, providerImageId: string): Promise<void
       throw new Error(`Modal API error: ${response.status} ${errorText}`);
     }
 
-    console.log(`[repo-image-cron] Deleted Modal image: ${providerImageId}`);
+    log.info("image.delete.ok", { provider_image_id: providerImageId });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error(`[repo-image-cron] Failed to delete Modal image ${providerImageId}: ${errorMessage}`);
-    // Don't throw - continue with cleanup
+    // Don't throw — continue with cleanup.
+    log.error("image.delete.error", { provider_image_id: providerImageId, error });
   }
 }

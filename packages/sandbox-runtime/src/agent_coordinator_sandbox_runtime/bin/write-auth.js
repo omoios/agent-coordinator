@@ -4,54 +4,70 @@
  * variables. Scans for known LLM provider API keys and OAuth tokens, reads
  * any existing auth.json, merges, and writes with secure 0600 permissions.
  *
+ * Supports TENANT_-prefixed environment variables with precedence over
+ * unprefixed counterparts.  Tenant vars always win when both forms exist.
+ *
  * Usage:
  *   write-auth                     rebuild auth.json (merge with existing)
  *   write-auth --dry-run           preview changes (no write)
+ *   write-auth --cleanup           remove stale API entries not backed by env vars
+ *   write-auth --smoke <model>     rebuild + send test prompt
  *   write-auth --help              show help
  *
- * Supported env var → provider mapping:
- *   ANTHROPIC_API_KEY         → anthropic       (api)
- *   OPENAI_API_KEY            → openai          (api)
- *   FIREWORKS_API_KEY         → fireworks-ai    (api)
- *   GEMINI_API_KEY            → google          (api)
- *   GROQ_API_KEY              → groq            (api)
- *   OPENROUTER_API_KEY        → openrouter      (api)
- *   DEEPSEEK_API_KEY          → deepseek        (api)
- *   TOGETHER_API_KEY          → together        (api)
- *   ZAI_API_KEY               → zai-coding-plan (api)
- *   OLLAMA_API_KEY            → ollama-cloud    (api)
+ * Env var → provider mapping (both TENANT_* and direct forms):
+ *   [TENANT_]ANTHROPIC_API_KEY         → anthropic       (api)
+ *   [TENANT_]OPENAI_API_KEY            → openai          (api)
+ *   [TENANT_]FIREWORKS_API_KEY         → fireworks-ai    (api)
+ *   [TENANT_]GEMINI_API_KEY            → google          (api)
+ *   [TENANT_]GROQ_API_KEY              → groq            (api)
+ *   [TENANT_]OPENROUTER_API_KEY        → openrouter      (api)
+ *   [TENANT_]DEEPSEEK_API_KEY          → deepseek        (api)
+ *   [TENANT_]TOGETHER_API_KEY          → together        (api)
+ *   [TENANT_]ZAI_API_KEY               → zai-coding-plan (api)
+ *   [TENANT_]ZAI_CODING_PLAN           → zai-coding-plan (api)  (alias)
+ *   [TENANT_]OLLAMA_API_KEY            → ollama-cloud    (api)
  *
  * OAuth tokens (written as sentinel, real token stays in env):
  *   OPENAI_OAUTH_REFRESH_TOKEN → openai         (oauth)
  */
 
-const { readFileSync, writeFileSync, mkdirSync, chmodSync, renameSync } = require("node:fs");
-const { dirname, join } = require("node:path");
-const { request: httpReq } = require("node:http");
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, renameSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { request as httpReq } from "node:http";
 
-// ── Mapping table ────────────────────────────────────────────────────────────
-const ENV_TO_PROVIDER = [
-  // API-key providers
-  { var: "ANTHROPIC_API_KEY", provider: "anthropic", build: apiEntry },
-  { var: "OPENAI_API_KEY", provider: "openai", build: apiEntry },
-  { var: "FIREWORKS_API_KEY", provider: "fireworks-ai", build: apiEntry },
-  { var: "GEMINI_API_KEY", provider: "google", build: apiEntry },
-  { var: "GROQ_API_KEY", provider: "groq", build: apiEntry },
-  { var: "OPENROUTER_API_KEY", provider: "openrouter", build: apiEntry },
-  { var: "DEEPSEEK_API_KEY", provider: "deepseek", build: apiEntry },
-  { var: "TOGETHER_API_KEY", provider: "together", build: apiEntry },
-  { var: "ZAI_API_KEY", provider: "zai-coding-plan", build: apiEntry },
-  { var: "OLLAMA_API_KEY", provider: "ollama-cloud", build: apiEntry },
-  // OAuth providers
-  {
-    var: "OPENAI_OAUTH_REFRESH_TOKEN",
-    provider: "openai",
-    build: () => oauthEntry("managed-by-control-plane", process.env.OPENAI_OAUTH_ACCOUNT_ID ?? null),
-  },
+const API_KEY_MAPPINGS = [
+  { var: "ANTHROPIC_API_KEY",  provider: "anthropic" },
+  { var: "OPENAI_API_KEY",     provider: "openai" },
+  { var: "FIREWORKS_API_KEY",  provider: "fireworks-ai" },
+  { var: "GEMINI_API_KEY",     provider: "google" },
+  { var: "GROQ_API_KEY",       provider: "groq" },
+  { var: "OPENROUTER_API_KEY", provider: "openrouter" },
+  { var: "DEEPSEEK_API_KEY",   provider: "deepseek" },
+  { var: "TOGETHER_API_KEY",   provider: "together" },
+  { var: "ZAI_API_KEY",        provider: "zai-coding-plan" },
+  { var: "ZAI_CODING_PLAN",    provider: "zai-coding-plan" },
+  { var: "OLLAMA_API_KEY",     provider: "ollama-cloud" },
 ];
 
-function apiEntry() {
-  return { type: "api" };
+function buildScanList() {
+  const entries = [];
+  for (const m of API_KEY_MAPPINGS) {
+    entries.push({ var: `TENANT_${m.var}`, provider: m.provider, isTenant: true });
+    entries.push({ var: m.var, provider: m.provider, isTenant: false });
+  }
+  entries.push({
+    var: "OPENAI_OAUTH_REFRESH_TOKEN",
+    provider: "openai",
+    isTenant: false,
+    isOAuth: true,
+  });
+  return entries;
+}
+
+const SCAN_LIST = buildScanList();
+
+function apiEntry(key) {
+  return { type: "api", key };
 }
 
 function oauthEntry(refresh, accountId) {
@@ -60,7 +76,16 @@ function oauthEntry(refresh, accountId) {
   return entry;
 }
 
-// ── Path helpers ─────────────────────────────────────────────────────────────
+function mask(val) {
+  if (!val || typeof val !== "string" || val.length < 8) return "***";
+  return val.slice(0, 4) + "***" + val.slice(-4);
+}
+
+function redact(text) {
+  return text.replace(/(key["']?\s*[:=]\s*["']?)([\w\-+/=]{8,})/gi, "$1***")
+    .replace(/(refresh["']?\s*[:=]\s*["']?)([\w\-+/=]{8,})/gi, "$1***");
+}
+
 function authJsonPath() {
   const home = process.env.HOME || process.env.USERPROFILE;
   if (!home) throw new Error("Cannot determine home directory");
@@ -84,12 +109,145 @@ function writeAtomically(filePath, data) {
   chmodSync(filePath, 0o600);
 }
 
-function mask(val) {
-  if (!val || val.length < 8) return "***";
-  return val.slice(0, 4) + "***" + val.slice(-4);
+function resolveFromEnv() {
+  const resolved = {};
+  const warnings = [];
+  let foundCount = 0;
+  const providerSeen = new Map();
+
+  for (const entry of SCAN_LIST) {
+    const raw = process.env[entry.var];
+    if (!raw) continue;
+
+    if (entry.isOAuth) {
+      const accountId = process.env.OPENAI_OAUTH_ACCOUNT_ID ?? null;
+      resolved[entry.provider] = oauthEntry("managed-by-control-plane", accountId);
+      foundCount++;
+      continue;
+    }
+
+    const prev = providerSeen.get(entry.provider);
+    if (prev) {
+      if (entry.isTenant) {
+        warnings.push(
+          `Both TENANT_${entry.var} and ${entry.var} set for provider "${entry.provider}"; ` +
+          `TENANT_ takes precedence`
+        );
+        resolved[entry.provider] = apiEntry(raw);
+        providerSeen.set(entry.provider, { varName: entry.var, value: raw });
+      } else {
+        warnings.push(
+          `Both TENANT_${entry.var} and ${entry.var} set for provider "${entry.provider}"; ` +
+          `TENANT_ takes precedence`
+        );
+      }
+    } else {
+      resolved[entry.provider] = apiEntry(raw);
+      providerSeen.set(entry.provider, { varName: entry.var, value: raw });
+      foundCount++;
+    }
+  }
+
+  return { resolved, warnings, foundCount };
 }
 
-// ── Main ─────────────────────────────────────────────────────────────────────
+function cleanupStale(existing) {
+  const backedProviders = new Set();
+  for (const m of API_KEY_MAPPINGS) {
+    if (process.env[`TENANT_${m.var}`] || process.env[m.var]) {
+      backedProviders.add(m.provider);
+    }
+  }
+  if (process.env.OPENAI_OAUTH_REFRESH_TOKEN) {
+    backedProviders.add("openai");
+  }
+
+  const cleaned = {};
+  const kept = {};
+
+  for (const [provider, entry] of Object.entries(existing)) {
+    if (entry.type === "oauth") {
+      kept[provider] = entry;
+    } else if (entry.type === "api" && !backedProviders.has(provider)) {
+      cleaned[provider] = entry;
+    } else {
+      kept[provider] = entry;
+    }
+  }
+
+  return { cleaned, kept };
+}
+
+function smokeTest(smokeModel, resolved) {
+  const [providerId, ...rest] = smokeModel.split("/");
+  const modelId = rest.join("/");
+  if (!providerId || !modelId) {
+    console.error(`write-auth: invalid model "${redact(smokeModel)}" — use "provider/model" format`);
+    process.exit(1);
+  }
+
+  const providerEntry = resolved[providerId];
+  if (!providerEntry) {
+    console.error(`write-auth: provider "${providerId}" has no credentials in auth.json`);
+    process.exit(1);
+  }
+
+  const ocPort = process.env.OPENCODE_PORT || "4096";
+  const base = `http://localhost:${ocPort}`;
+  const start = Date.now();
+
+  httpReq(`${base}/session`, { method: "POST", headers: { "Content-Type": "application/json" } }, (createRes) => {
+    let createData = "";
+    createRes.on("data", (c) => { createData += c; });
+    createRes.on("end", () => {
+      let sessionId;
+      try { sessionId = JSON.parse(createData).id; } catch {}
+      if (!sessionId) {
+        console.log(`write-auth: smoke test ✗ FAIL — could not create session`);
+        console.log(`  Raw: ${redact(createData.slice(0, 200))}`);
+        process.exit(1);
+        return;
+      }
+
+      const promptBody = JSON.stringify({
+        parts: [{ type: "text", text: "Reply with one word: pong" }],
+        model: { providerID: providerId, modelID: modelId },
+      });
+
+      httpReq(
+        `${base}/session/${sessionId}/prompt_async`,
+        { method: "POST", headers: { "Content-Type": "application/json" } },
+        (promptRes) => {
+          let promptData = "";
+          promptRes.on("data", (c) => { promptData += c; });
+          promptRes.on("end", () => {
+            const elapsed = Date.now() - start;
+            try {
+              const j = JSON.parse(promptData);
+              const ok = j.success !== false;
+              const text = (j.parts || []).map((p) => p.text || "").join("").trim();
+              console.log(`write-auth: smoke test ${ok ? "✓ PASS" : "✗ FAIL"} (${elapsed}ms)`);
+              console.log(`  Provider: ${providerId}`);
+              if (text) console.log(`  Response: ${redact(text.slice(0, 200))}`);
+              process.exit(ok ? 0 : 1);
+            } catch {
+              console.log(`write-auth: smoke test ? UNKNOWN (${elapsed}ms)`);
+              console.log(`  Raw: ${redact(promptData.slice(0, 200))}`);
+              process.exit(1);
+            }
+          });
+        },
+      ).on("error", (err) => {
+        console.error(`write-auth: smoke test ✗ FAIL — ${err.message}`);
+        process.exit(1);
+      }).end(promptBody);
+    });
+  }).on("error", (err) => {
+    console.error(`write-auth: smoke test ✗ FAIL — ${err.message}`);
+    process.exit(1);
+  }).end("{}");
+}
+
 function main() {
   const args = process.argv.slice(2);
 
@@ -99,57 +257,85 @@ function main() {
 Usage:
   write-auth                     rebuild auth.json (merge)
   write-auth --dry-run           preview changes (no write)
-  write-auth --smoke <model>     rebuild + send test prompt (e.g. anthropic/claude-sonnet-4-6)
+  write-auth --cleanup           remove stale API entries not in env
+  write-auth --smoke <model>     rebuild + send test prompt (e.g. anthropic/claude-sonnet-4)
   write-auth --help              show help
 
-Scans env vars and writes matching entries to ~/.local/share/opencode/auth.json.
-Existing entries are preserved; matching entries are overwritten with current
-env values. File is written with 0600 permissions via atomic rename.
+TENANT_ prefix:
+  Variables prefixed with TENANT_ take precedence over unprefixed forms.
+  Example: TENANT_FIREWORKS_API_KEY beats FIREWORKS_API_KEY.
 
-With --smoke, after writing auth.json, sends a test prompt to the specified
-model via OpenCode's local HTTP API. Reports pass/fail with timing.
+Cleanup:
+  --cleanup removes API-key entries from auth.json that have no matching
+  env var.  OAuth entries are always preserved.
 
-Supported vars:
-${ENV_TO_PROVIDER.map((e) => `  \$${e.var}  →  ${e.provider}`).join("\n")}
+Supported vars ([TENANT_] prefix optional):
+${API_KEY_MAPPINGS.map((m) => `  [TENANT_]${m.var}  →  ${m.provider}`).join("\n")}
+  OPENAI_OAUTH_REFRESH_TOKEN → openai (oauth)
 `);
     return;
   }
 
+  const dryRun = args.includes("--dry-run");
+  const doCleanup = args.includes("--cleanup");
   const smokeIdx = args.indexOf("--smoke");
   const smokeModel = smokeIdx !== -1 && args[smokeIdx + 1] ? args[smokeIdx + 1] : null;
 
-  const dryRun = args.includes("--dry-run");
   const filePath = authJsonPath();
   const existing = readExisting(filePath);
-  const resolved = { ...existing };
-  let changedCount = 0;
 
-  for (const entry of ENV_TO_PROVIDER) {
-    const raw = process.env[entry.var];
-    if (!raw) continue;
+  const { resolved: envEntries, warnings, foundCount } = resolveFromEnv();
 
-    const value = entry.build();
-    if (entry.var.endsWith("_API_KEY")) value.key = raw;
+  for (const w of warnings) {
+    console.error(`write-auth: WARNING: ${w}`);
+  }
 
-    const existingStr = JSON.stringify(existing[entry.provider] ?? {});
-    const newStr = JSON.stringify(value);
+  const resolved = { ...existing, ...envEntries };
 
-    if (existingStr !== newStr) {
-      resolved[entry.provider] = value;
-      changedCount++;
+  let staleRemoved = {};
+  if (doCleanup) {
+    const result = cleanupStale(existing);
+    staleRemoved = result.cleaned;
+    const merged = { ...result.kept, ...envEntries };
+    for (const k of Object.keys(merged)) {
+      if (!merged[k]) delete merged[k];
     }
+    for (const k of Object.keys(resolved)) {
+      delete resolved[k];
+    }
+    Object.assign(resolved, merged);
+  }
+
+  let changedCount = 0;
+  for (const [provider, entry] of Object.entries(resolved)) {
+    const oldStr = JSON.stringify(existing[provider] ?? null);
+    const newStr = JSON.stringify(entry);
+    if (oldStr !== newStr) changedCount++;
   }
 
   if (dryRun) {
     console.log(`write-auth [dry-run]`);
     console.log(`  File: ${filePath}`);
-    console.log(`  Found ${ENV_TO_PROVIDER.filter((e) => process.env[e.var]).length} variable(s)`);
+    console.log(`  Found ${foundCount} variable(s) from env`);
     console.log(`  ${changedCount} entry/entries would change`);
+    if (doCleanup && Object.keys(staleRemoved).length > 0) {
+      console.log(`  ${Object.keys(staleRemoved).length} stale entry/entries would be removed:`);
+      for (const k of Object.keys(staleRemoved)) {
+        console.log(`    - ${k}`);
+      }
+    }
     for (const key of Object.keys(resolved)) {
       const e = resolved[key];
-      const summary = e.type === "api" ? `api key=${mask(e.key)}` : `${e.type} refresh=${mask(e.refresh)}`;
+      const summary = e.type === "api"
+        ? `api key=${mask(e.key)}`
+        : `${e.type} refresh=${mask(e.refresh)}`;
       console.log(`  ${key}: ${summary}`);
     }
+    return;
+  }
+
+  if (Object.keys(resolved).length === 0 && !existsSync(filePath)) {
+    console.log("write-auth: no providers found and no existing auth.json — nothing to do");
     return;
   }
 
@@ -159,82 +345,14 @@ ${ENV_TO_PROVIDER.map((e) => `  \$${e.var}  →  ${e.provider}`).join("\n")}
   if (changedCount > 0) {
     console.log(`write-auth: ${changedCount} entry/entries updated`);
   }
+  if (doCleanup && Object.keys(staleRemoved).length > 0) {
+    console.log(`write-auth: ${Object.keys(staleRemoved).length} stale entry/entries removed`);
+  }
 
-  // ── Smoke test: send a test prompt via OpenCode local API ─────────
   if (smokeModel) {
-    const [providerId, ...rest] = smokeModel.split("/");
-    const modelId = rest.join("/");
-    if (!providerId || !modelId) {
-      console.error(`write-auth: invalid model "${smokeModel}" — use "provider/model" format`);
-      process.exit(1);
-    }
-
-    const providerEntry = resolved[providerId];
-    if (!providerEntry) {
-      console.error(`write-auth: provider "${providerId}" has no credentials in auth.json`);
-      console.error(`  Store the API key via env var (e.g. ${providerId.toUpperCase().replace(/-/g, "_")}_API_KEY) and re-run`);
-      process.exit(1);
-    }
-
-    const ocPort = process.env.OPENCODE_PORT || "4096";
-    const base = `http://localhost:${ocPort}`;
-    const start = Date.now();
-
-    // 1. Create a temporary OpenCode session
-    httpReq(`${base}/session`, { method: "POST", headers: { "Content-Type": "application/json" } }, (createRes) => {
-      let createData = "";
-      createRes.on("data", (c) => { createData += c; });
-      createRes.on("end", () => {
-        let sessionId;
-        try { sessionId = JSON.parse(createData).id; } catch {}
-        if (!sessionId) {
-          console.log(`write-auth: smoke test ✗ FAIL — could not create session`);
-          console.log(`  Raw: ${createData.slice(0, 200)}`);
-          process.exit(1);
-          return;
-        }
-
-        // 2. Send test prompt to the session
-        const promptBody = JSON.stringify({
-          parts: [{ type: "text", text: "Reply with one word: pong" }],
-          model: { providerID: providerId, modelID: modelId },
-        });
-
-        httpReq(
-          `${base}/session/${sessionId}/prompt_async`,
-          { method: "POST", headers: { "Content-Type": "application/json" } },
-          (promptRes) => {
-            let promptData = "";
-            promptRes.on("data", (c) => { promptData += c; });
-            promptRes.on("end", () => {
-              const elapsed = Date.now() - start;
-              try {
-                const j = JSON.parse(promptData);
-                const ok = j.success !== false;
-                const text = (j.parts || []).map((p) => p.text || "").join("").trim();
-                console.log(`write-auth: smoke test ${ok ? "✓ PASS" : "✗ FAIL"} (${elapsed}ms)`);
-                if (text) console.log(`  Response: ${text.slice(0, 200)}`);
-                process.exit(ok ? 0 : 1);
-              } catch {
-                console.log(`write-auth: smoke test ? UNKNOWN (${elapsed}ms)`);
-                console.log(`  Raw: ${promptData.slice(0, 200)}`);
-                process.exit(1);
-              }
-            });
-          },
-        ).on("error", (err) => {
-          console.error(`write-auth: smoke test ✗ FAIL — ${err.message}`);
-          process.exit(1);
-        }).end(promptBody);
-      });
-    }).on("error", (err) => {
-      console.error(`write-auth: smoke test ✗ FAIL — ${err.message}`);
-      process.exit(1);
-    }).end("{}");
-    return; // keep process alive for HTTP response
+    smokeTest(smokeModel, resolved);
+    return;
   }
 }
 
-if (require.main === module) {
-  main();
-}
+main();

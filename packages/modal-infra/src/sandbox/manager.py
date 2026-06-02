@@ -24,10 +24,28 @@ from sandbox_runtime.constants import CODE_SERVER_PORT, TTYD_PROXY_PORT
 from sandbox_runtime.log_config import get_logger
 from sandbox_runtime.types import SandboxStatus, SessionConfig
 
-from ..app import app, llm_secrets
+from ..app import app
 from ..images.base import base_image
 
 log = get_logger("manager")
+
+# Provider API key names that are tenant-specific.
+# These come from D1 (user_env_vars) and MUST NOT be silently
+# overridden by the shared llm-secrets Modal secret. The shared
+# secret acts only as a platform fallback when a tenant hasn't
+# provided their own key for a given provider.
+PROVIDER_FALLBACK_KEYS = [
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "ZAI_CODING_PLAN",
+    "FIREWORKS_API_KEY",
+    "GROQ_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "TOGETHER_API_KEY",
+    "OLLAMA_API_KEY",
+]
 
 DEFAULT_SANDBOX_TIMEOUT_SECONDS = 7200  # 2 hours
 MAX_TUNNEL_PORTS = 10
@@ -47,6 +65,7 @@ class SandboxConfig:
     timeout_seconds: int = DEFAULT_SANDBOX_TIMEOUT_SECONDS
     clone_token: str | None = None  # VCS clone token for git operations
     user_env_vars: dict[str, str] | None = None  # User-provided env vars (repo secrets)
+    trace_id: str | None = None  # Whole-stack trace ID, surfaced as TRACE_ID in the sandbox
     repo_image_id: str | None = None  # Pre-built repo image ID from provider
     repo_image_sha: str | None = None  # Git SHA the repo image was built from
     code_server_enabled: bool = False  # Whether to start code-server in the sandbox
@@ -101,6 +120,32 @@ class SandboxManager:
     def _generate_code_server_password() -> str:
         """Generate a random code-server password."""
         return secrets.token_urlsafe(16)
+
+    @staticmethod
+    def _inject_fallback_secrets(env_vars: dict[str, str]) -> None:
+        """Inject shared provider API keys as fallback when tenant hasn't set them.
+
+        Tenant-owned provider keys are provided via user_env_vars (from D1)
+        and already populate env_vars at this point. For any key that is still
+        missing, we check os.environ (which reads from Modal secrets bound to
+        the calling function — llm-secrets in web_api.py). If found, we inject
+        it and log that a shared fallback was used so operators can audit which
+        tenants are relying on the platform default rather than their own key.
+
+        This is opt-in: tenant-set keys always win. The shared secret
+        (llm-secrets) is never passed to Sandbox.create() directly;
+        it's only available via os.environ on the caller side.
+        """
+        for key in PROVIDER_FALLBACK_KEYS:
+            if key not in env_vars:
+                value = os.environ.get(key)
+                if value:
+                    env_vars[key] = value
+                    log.warn(
+                        "secrets.fallback_used",
+                        key=key,
+                        detail=f"Tenant did not provide {key}; injected shared fallback",
+                    )
 
     @staticmethod
     async def _resolve_tunnels(
@@ -263,6 +308,11 @@ class SandboxManager:
             }
         )
 
+        # Whole-stack tracing: surface the spawn's trace_id so the supervisor and
+        # bridge log under it and re-emit it on the control-plane WS handshake.
+        if config.trace_id:
+            env_vars["TRACE_ID"] = config.trace_id
+
         self._inject_vcs_env_vars(env_vars, config.clone_token)
 
         code_server_password: str | None = None
@@ -276,6 +326,18 @@ class SandboxManager:
 
         if config.session_config:
             env_vars["SESSION_CONFIG"] = config.session_config.model_dump_json()
+
+        # Inject shared provider keys as fallback only when tenant hasn't set them.
+        # This runs AFTER user_env_vars (tenant keys) and system vars are merged,
+        # so tenant-owned keys always win. The fallback reads from Modal secrets
+        # bound to the calling function (llm-secrets on web_api.py handlers).
+        # We do NOT pass llm_secrets to Sandbox.create() directly — Modal's
+        # infrastructure-level secrets injection would unconditionally shadow
+        # env vars with the same name.
+        try:
+            self._inject_fallback_secrets(env_vars)
+        except Exception:
+            log.warn("secrets.fallback_failed", detail="Fallback injection failed; continuing without shared secrets")
 
         # Determine image to use (priority: session snapshot > repo image > base image)
         if config.snapshot_id:
@@ -292,7 +354,7 @@ class SandboxManager:
         create_kwargs: dict = {
             "image": image,
             "app": app,
-            "secrets": [llm_secrets],
+            "secrets": [],
             "timeout": config.timeout_seconds,
             "workdir": "/workspace",
             "env": env_vars,
@@ -595,6 +657,10 @@ class SandboxManager:
 
         self._inject_vcs_env_vars(env_vars, clone_token)
 
+        # Inject shared provider keys as fallback only when tenant hasn't set them.
+        # Same logic as create_sandbox — tenant keys from user_env_vars win.
+        self._inject_fallback_secrets(env_vars)
+
         code_server_password: str | None = None
         if code_server_enabled:
             code_server_password = self._generate_code_server_password()
@@ -608,7 +674,7 @@ class SandboxManager:
         create_kwargs: dict = {
             "image": image,  # Use the snapshot image directly
             "app": app,
-            "secrets": [llm_secrets],
+            "secrets": [],
             "timeout": timeout_seconds,
             "workdir": "/workspace",
             "env": env_vars,

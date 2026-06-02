@@ -39,7 +39,7 @@
     "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk",
     "GITHUB_APP_ID": "3542682",
     "CONTROL_PLANE_URL": "https://agent-coordinator.kevin-c73.workers.dev",
-    "MODAL_API_URL": "https://kivo360--open-inspect",
+    "MODAL_API_URL": "https://omoios--open-inspect",
     "ALLOWED_ORIGINS": "http://localhost:5173"
   }
 }

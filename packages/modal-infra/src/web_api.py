@@ -22,6 +22,7 @@ from .app import (
     function_image,
     github_app_secrets,
     internal_api_secret,
+    llm_secrets,
     validate_control_plane_url,
 )
 from .auth import AuthConfigurationError, verify_internal_token
@@ -109,7 +110,7 @@ def require_valid_control_plane_url(url: str | None) -> None:
 
 @app.function(
     image=function_image,
-    secrets=[github_app_secrets, internal_api_secret],
+    secrets=[github_app_secrets, internal_api_secret, llm_secrets],
 )
 @fastapi_endpoint(method="POST")
 async def api_create_sandbox(
@@ -400,7 +401,7 @@ async def api_snapshot_sandbox(
         )
 
 
-@app.function(image=function_image, secrets=[github_app_secrets, internal_api_secret])
+@app.function(image=function_image, secrets=[github_app_secrets, internal_api_secret, llm_secrets])
 @fastapi_endpoint(method="POST")
 async def api_restore_sandbox(
     request: dict,

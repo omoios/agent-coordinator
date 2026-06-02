@@ -1,6 +1,8 @@
 import { type Env } from "../env";
 import { createDb } from "../db/schema";
+import { providerUsage } from "../db/app-schema";
 import { createSecretRepo } from "../lib/secret-repo";
+import { SecretError } from "../lib/crypto";
 import {
   resolveInstallationToken,
   type GitHubAppCredentials,
@@ -344,6 +346,12 @@ export class SessionDO implements DurableObject {
     { resolve: (v: FilePutResult) => void; timer: number }
   >();
 
+  // Outstanding smoke test requests waiting for bridge response.
+  private pendingSmokeTests = new Map<
+    string,
+    { resolve: (v: SmokeTestBridgeResult) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     this.lastActivity = Date.now();
     const tags = this.ctx.getTags(ws);
@@ -357,15 +365,22 @@ export class SessionDO implements DurableObject {
       // pending HTTP request that's waiting on it.
       if (event.type === "file_put_ack") {
         const requestId = String(event.requestId ?? "");
+        const ackPath = typeof event.path === "string" ? event.path : "";
         const pending = this.pendingFileOps.get(requestId);
         if (pending) {
           this.pendingFileOps.delete(requestId);
           clearTimeout(pending.timer);
+          if (!event.success && (ackPath.includes("auth.json") || ackPath.includes("credentials.json"))) {
+            this.log.info("auth_json.cleanup", {
+              path: ackPath,
+              reason: "write_failed",
+            });
+          }
           pending.resolve({
             success: event.success === true,
             error: typeof event.error === "string" ? event.error : undefined,
             bytes: typeof event.bytes === "number" ? event.bytes : undefined,
-            path: typeof event.path === "string" ? event.path : undefined,
+            path: ackPath,
           });
         }
         return;
@@ -485,6 +500,13 @@ export class SessionDO implements DurableObject {
 
       case "step_finish":
         this.addSessionCost(event);
+        this.log.info("prompt.run", {
+          message_id: (event.messageId as string) ?? null,
+          cost: event.cost ?? 0,
+          provider: (event.provider as string) ?? null,
+          model: (event.model as string) ?? null,
+        });
+        this.recordProviderUsage(event);
         break;
 
       case "artifact": {
@@ -508,10 +530,17 @@ export class SessionDO implements DurableObject {
         break;
 
       case "execution_complete": {
+        const execSuccess = event.success !== false;
         this.log.info("execution.complete", {
           message_id: (event.messageId as string) ?? null,
-          success: event.success !== false,
+          success: execSuccess,
         });
+        if (!execSuccess) {
+          this.log.warn("prompt.provider_error", {
+            message_id: (event.messageId as string) ?? null,
+            error: (event.error as string) ?? "execution failed",
+          });
+        }
         this.clearProcessingMessage();
         // Broadcast that processing is complete so connected clients know
         this.broadcastToClients({
@@ -526,6 +555,14 @@ export class SessionDO implements DurableObject {
 
       case "ack":
         this.handleAck(event);
+        break;
+
+      case "smoke_test":
+        this.log.info("smoke_test.run", {
+          message_id: (event.messageId as string) ?? null,
+          result: (event.result as string) ?? "unknown",
+        });
+        this.handleSmokeTestResult(event);
         break;
 
       default:
@@ -721,6 +758,9 @@ export class SessionDO implements DurableObject {
           if (segments.length === 1 && segments[0] === "start") {
             return this.handleStart();
           }
+          if (segments.length === 1 && segments[0] === "smoke-test") {
+            return this.handleSmokeTest(request);
+          }
           return new Response("Not found", { status: 404 });
         }
         default:
@@ -771,6 +811,41 @@ export class SessionDO implements DurableObject {
         "UPDATE sandbox_state SET total_cost = COALESCE(total_cost, 0) + ? WHERE id = 'default'",
         cost,
       );
+    }
+  }
+
+  /** Non-blocking provider usage record. Persists cost data from step_finish. */
+  private recordProviderUsage(event: Record<string, unknown>): void {
+    const cost = event.cost as number | undefined;
+    if (cost === undefined || cost <= 0) return;
+
+    const session = this.getSession();
+    if (!session) return;
+
+    this.log.info("cost.provider_recorded", {
+      organization_id: session.organization_id,
+      session_id: session.id,
+      sandbox_id: this.sandboxId ?? null,
+      provider: (event.provider as string) ?? null,
+      model: (event.model as string) ?? null,
+      amount: cost,
+      message_id: (event.messageId as string) ?? null,
+    });
+
+    try {
+      const db = createDb(this.env.DB);
+      void db.insert(providerUsage).values({
+        id: crypto.randomUUID(),
+        organizationId: session.organization_id,
+        sessionId: session.id,
+        sandboxId: this.sandboxId ?? null,
+        provider: (event.provider as string) ?? "unknown",
+        model: (event.model as string) ?? "unknown",
+        amount: cost,
+        messageId: (event.messageId as string) ?? null,
+      }).catch(() => {});
+    } catch {
+      // Non-blocking — never let cost persistence fail the prompt path
     }
   }
 
@@ -975,6 +1050,14 @@ export class SessionDO implements DurableObject {
 
     // Send prompt to sandbox bridge
     const session = this.getSession();
+
+    this.log.info("prompt.start", {
+      message_id: messageId,
+      author_id: authorId,
+      model: session?.model ?? null,
+      provider: session?.model?.includes("/") ? session.model.split("/")[0] : null,
+    });
+
     const promptPayload: Record<string, unknown> = {
       type: "prompt",
       messageId,
@@ -1170,15 +1253,23 @@ export class SessionDO implements DurableObject {
     userSecrets: Record<string, string>,
     systemVars: Record<string, string>,
   ): Record<string, string> {
-    // Start with user secrets, filtering out any reserved keys
     const envVars: Record<string, string> = {};
+    const overriddenKeys: string[] = [];
     for (const [key, value] of Object.entries(userSecrets)) {
       if (!RESERVED_SYSTEM_KEYS.has(key)) {
         envVars[key] = value;
+      } else {
+        overriddenKeys.push(key);
       }
     }
 
-    // System vars override everything (including any reserved keys that user tried to set)
+    if (overriddenKeys.length > 0) {
+      this.log.info("secrets.repo_override", {
+        keys: overriddenKeys,
+        count: overriddenKeys.length,
+      });
+    }
+
     for (const [key, value] of Object.entries(systemVars)) {
       envVars[key] = value;
     }
@@ -1187,19 +1278,37 @@ export class SessionDO implements DurableObject {
   }
 
   /**
-   * Fetch and decrypt all tenant secrets for the session's organization.
+   * Fetch and decrypt tenant secrets for the session's organization.
+   * When repoOwner and repoName are both provided, returns only the
+   * effective secrets for that repo (org secrets minus exclusions,
+   * plus repo-scoped overrides). Otherwise falls back to all org secrets.
+   *
+   * Provider key decryption failures propagate (throw) to halt spawn.
+   * Non-provider key failures are silently skipped.
+   * Supports ENCRYPTION_KEY_PREVIOUS for key rotation fallback.
    */
   private async fetchTenantSecrets(
     env: Env,
     organizationId: string,
+    repoOwner?: string,
+    repoName?: string,
   ): Promise<Record<string, string>> {
     if (!organizationId || !env.ENCRYPTION_KEY) {
+      if (!env.ENCRYPTION_KEY && organizationId) {
+        this.log.info("secrets.fallback_used", {
+          organization_id: organizationId,
+          reason: "no_encryption_key",
+        });
+      }
       return {};
     }
 
     try {
       const db = createDb(env.DB);
-      const secretRepo = createSecretRepo(db);
+      const secretRepo = createSecretRepo(db, {
+        previousKey: env.ENCRYPTION_KEY_PREVIOUS,
+        logger: this.log,
+      });
 
       // Create a minimal context for secret retrieval
       const ctx = {
@@ -1207,10 +1316,34 @@ export class SessionDO implements DurableObject {
         organizationId,
       };
 
-      return await secretRepo.getAllDecrypted(ctx, env.ENCRYPTION_KEY);
+      if (repoOwner && repoName) {
+        this.log.info("secrets.repo_scoped_fetch", {
+          organization_id: organizationId,
+          repo_owner: repoOwner,
+          repo_name: repoName,
+        });
+        return await secretRepo.getEffectiveForRepo(
+          ctx, env.ENCRYPTION_KEY, repoOwner, repoName, env.ENCRYPTION_KEY_PREVIOUS,
+        );
+      }
+
+      return await secretRepo.getAllDecrypted(
+        ctx, env.ENCRYPTION_KEY, env.ENCRYPTION_KEY_PREVIOUS,
+      );
     } catch (error) {
-      // Log error but don't fail spawn - secrets are optional enhancement
+      // Re-throw SecretError (provider key failures) — caller must halt spawn
+      if (error instanceof SecretError) {
+        throw error;
+      }
+      this.log.error("secrets.decrypt_failed", {
+        error,
+        organization_id: organizationId,
+      });
       this.log.error("secrets.fetch.error", { error });
+      this.log.warn("secrets.fallback_used", {
+        organization_id: organizationId,
+        reason: "decrypt_failed",
+      });
       return {};
     }
   }
@@ -1287,8 +1420,13 @@ export class SessionDO implements DurableObject {
           this.log.warn("github.token.error", { error: tokenError });
         }
       }
-      // Fetch tenant secrets for injection
-      const tenantSecrets = await this.fetchTenantSecrets(env, session.organization_id);
+      // Fetch tenant secrets for injection (repo-scoped when repo info available)
+      const tenantSecrets = await this.fetchTenantSecrets(
+        env,
+        session.organization_id,
+        session.repo_owner,
+        session.repo_name,
+      );
 
       // Build system vars (reserved keys)
       const systemVars: Record<string, string> = {
@@ -1308,21 +1446,33 @@ export class SessionDO implements DurableObject {
           keys: secretKeys,
           sandbox_id: sbxId,
           organization_id: session.organization_id,
+          repo_owner: session.repo_owner,
+          repo_name: session.repo_name,
+          scope: (session.repo_owner && session.repo_name) ? "repo" : "org",
         });
-        // Check for potential credential conflicts with the shared Modal
-        // llm-secrets secret (ANTHROPIC_API_KEY, OPENAI_API_KEY). When a tenant
-        // stores their own key under the same name, the Modal infrastructure-level
-        // secret injection may override the tenant's user_env_var value silently.
         const sharedKeys = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
         for (const shared of sharedKeys) {
           if (tenantSecrets[shared]) {
             this.log.warn("secrets.conflict_with_shared", {
               key: shared,
               sandbox_id: sbxId,
+              organization_id: session.organization_id,
               message: `Tenant ${shared} may be overridden by shared Modal llm-secrets`,
             });
           }
         }
+      }
+
+      const excludedKeys = Object.keys(tenantSecrets).filter((k) =>
+        RESERVED_SYSTEM_KEYS.has(k),
+      );
+      if (excludedKeys.length > 0) {
+        this.log.info("secrets.excluded", {
+          count: excludedKeys.length,
+          keys: excludedKeys,
+          sandbox_id: sbxId,
+          organization_id: session.organization_id,
+        });
       }
 
       // Merge tenant secrets into a user_env_vars payload filtered through
@@ -1508,6 +1658,213 @@ export class SessionDO implements DurableObject {
       codeServerPassword: result.data?.code_server_password as string | undefined,
       ttydUrl: result.data?.ttyd_url as string | undefined,
     };
+  }
+
+  private async handleSmokeTest(request: Request): Promise<Response> {
+    const session = this.getSession();
+    if (!session) {
+      return new Response(
+        JSON.stringify({ error: "session not initialized" }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    let body: { model?: string };
+    try {
+      body = await request.json();
+    } catch {
+      body = {};
+    }
+
+    const model = body.model || session.model;
+    if (!model) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error_class: "no_model",
+          message: "No model specified and session has no default model",
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    const provider = model.includes("/") ? model.split("/")[0] : null;
+    const traceId = request.headers.get("x-trace-id") ?? crypto.randomUUID();
+
+    // Resolve which env var name this provider needs
+    const providerKeyMap: Record<string, string> = {
+      "anthropic": "ANTHROPIC_API_KEY",
+      "openai": "OPENAI_API_KEY",
+      "fireworks-ai": "FIREWORKS_API_KEY",
+      "gemini": "GEMINI_API_KEY",
+      "groq": "GROQ_API_KEY",
+      "openrouter": "OPENROUTER_API_KEY",
+      "deepseek": "DEEPSEEK_API_KEY",
+      "together": "TOGETHER_API_KEY",
+      "zai": "ZAI_API_KEY",
+    };
+    const expectedSecret = provider ? providerKeyMap[provider] : null;
+
+    // Check if the provider key exists in tenant secrets
+    let tenantSecrets: Record<string, string>;
+    try {
+      tenantSecrets = await this.fetchTenantSecrets(
+        this.env,
+        session.organization_id,
+        session.repo_owner,
+        session.repo_name,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return new Response(
+        JSON.stringify({
+          success: false,
+          provider: provider ?? "unknown",
+          error_class: "secret_error",
+          message,
+        }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (expectedSecret && !tenantSecrets[expectedSecret]) {
+      this.log.info("smoke_test.missing_key", {
+        trace_id: traceId,
+        organization_id: session.organization_id,
+        provider,
+        model,
+        expected_secret: expectedSecret,
+      });
+      return new Response(
+        JSON.stringify({
+          success: false,
+          provider: provider ?? "unknown",
+          expected_secret: expectedSecret,
+          error_class: "missing_provider_key",
+        }),
+        { status: 422, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    // Attempt smoke test via connected sandbox bridge
+    const sandboxSockets = this.ctx.getWebSockets("sandbox");
+    if (sandboxSockets.length === 0) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          provider: provider ?? "unknown",
+          model,
+          error_class: "sandbox_not_connected",
+          message: "No sandbox is running for this session. Start a sandbox first.",
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    const ws = sandboxSockets[0];
+    const requestId = crypto.randomUUID();
+    const SMOKE_TIMEOUT_MS = 30_000;
+    const startedAt = Date.now();
+
+    const bridgeResult = await new Promise<SmokeTestBridgeResult>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingSmokeTests.delete(requestId);
+        resolve({
+          success: false,
+          error_class: "timeout",
+          message: "Smoke test timed out waiting for bridge response",
+        });
+      }, SMOKE_TIMEOUT_MS);
+      this.pendingSmokeTests.set(requestId, { resolve, timer });
+
+      try {
+        ws.send(JSON.stringify({
+          type: "smoke_test",
+          requestId,
+          model,
+        }));
+      } catch (e) {
+        clearTimeout(timer);
+        this.pendingSmokeTests.delete(requestId);
+        resolve({
+          success: false,
+          error_class: "bridge_error",
+          message: e instanceof Error ? e.message : String(e),
+        });
+      }
+    });
+
+    const latencyMs = Date.now() - startedAt;
+
+    this.log.info("smoke_test.run", {
+      trace_id: traceId,
+      organization_id: session.organization_id,
+      provider: provider ?? "unknown",
+      model,
+      result: bridgeResult.success ? "pass" : bridgeResult.error_class ?? "fail",
+      latency_ms: latencyMs,
+    });
+
+    if (!bridgeResult.success) {
+      const isAuthFailure = bridgeResult.error_class === "provider_auth_failure"
+        || (bridgeResult.status && [401, 403].includes(bridgeResult.status));
+
+      if (isAuthFailure) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            provider: provider ?? "unknown",
+            model,
+            status: bridgeResult.status,
+            error_class: "provider_auth_failure",
+            remediation: `Verify your ${expectedSecret ?? "API key"} is correct and has not expired`,
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: false,
+          provider: provider ?? "unknown",
+          model,
+          error_class: bridgeResult.error_class ?? "unknown",
+          message: bridgeResult.message ?? "Smoke test failed",
+        }),
+        { status: 502, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    const snippet = redactSnippet(bridgeResult.response_snippet ?? "", 200);
+
+    return new Response(
+      JSON.stringify({
+        success: true,
+        provider: provider ?? "unknown",
+        model,
+        latency_ms: latencyMs,
+        response_snippet: snippet,
+      }),
+      { headers: { "Content-Type": "application/json" } },
+    );
+  }
+
+  private handleSmokeTestResult(event: Record<string, unknown>): void {
+    const requestId = String(event.requestId ?? "");
+    if (!requestId) return;
+    const pending = this.pendingSmokeTests.get(requestId);
+    if (!pending) return;
+
+    this.pendingSmokeTests.delete(requestId);
+    clearTimeout(pending.timer);
+
+    pending.resolve({
+      success: event.success === true,
+      response_snippet: typeof event.response_snippet === "string" ? event.response_snippet : undefined,
+      status: typeof event.status === "number" ? event.status : undefined,
+      error_class: typeof event.error_class === "string" ? event.error_class : undefined,
+      message: typeof event.message === "string" ? event.message : undefined,
+    });
   }
 
   async stopSandbox(env: Env): Promise<void> {
@@ -1715,6 +2072,14 @@ private async handleFilePut(request: Request): Promise<Response> {
     }, FILE_PUT_TIMEOUT_MS) as unknown as number;
     this.pendingFileOps.set(requestId, { resolve, timer });
 
+    if (body.path && (body.path.includes("auth.json") || body.path.includes("credentials.json"))) {
+      this.log.info("auth_json.write", {
+        path: body.path,
+        sandbox_id: this.sandboxId ?? null,
+        session_id: this.sessionId ?? null,
+      });
+    }
+
     try {
       ws.send(JSON.stringify({
         type: "file_put",
@@ -1787,5 +2152,22 @@ interface SessionInfo {
   reasoning_effort: string | null;
   current_sha: string;
   organization_id: string;
+}
+
+interface SmokeTestBridgeResult {
+  success: boolean;
+  response_snippet?: string;
+  status?: number;
+  error_class?: string;
+  message?: string;
+}
+
+function redactSnippet(text: string, maxLength: number): string {
+  let result = text.slice(0, maxLength);
+  result = result.replace(/sk-[a-zA-Z0-9]+/g, "sk-***");
+  result = result.replace(/key-[a-zA-Z0-9]+/g, "key-***");
+  result = result.replace(/Bearer\s+\S+/gi, "Bearer ***");
+  result = result.replace(/["']?(?:api[_-]?key|token|secret|password|credential)["']?\s*[:=]\s*["']?[^\s"'{},]+/gi, "$&***REDACTED***");
+  return result;
 }
 

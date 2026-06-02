@@ -37,6 +37,21 @@ configure_logging()
 # Matches the co-author trailer used in generateCommitMessage (shared/git.ts).
 FALLBACK_GIT_USER = GitUser(name="OpenInspect", email="open-inspect@noreply.github.com")
 
+# Provider name → expected env var / secret name mapping.
+# Used in 401/403 error remediation to tell the user which secret is needed.
+_PROVIDER_SECRET_MAP: dict[str, str] = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "fireworks-ai": "FIREWORKS_API_KEY",
+    "google": "GEMINI_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "together": "TOGETHER_API_KEY",
+    "zai-coding-plan": "ZAI_API_KEY",
+    "ollama-cloud": "OLLAMA_API_KEY",
+}
+
 
 class OpenCodeIdentifier:
     """
@@ -718,6 +733,20 @@ class AgentBridge:
             if had_error:
                 outcome = "error"
 
+                # Detect provider auth failure (401/403 from AI provider)
+                provider_auth_event = self._detect_provider_auth_error(
+                    error_message, provider_id, model
+                )
+                if provider_auth_event:
+                    self.log.error(
+                        "prompt.provider_error",
+                        provider=provider_auth_event.get("provider"),
+                        model=provider_auth_event.get("model"),
+                        expected_secret=provider_auth_event.get("expectedSecret"),
+                        remediation=provider_auth_event.get("remediation"),
+                    )
+                    await self._send_event(provider_auth_event)
+
             await self._send_event(
                 {
                     "type": "execution_complete",
@@ -730,6 +759,21 @@ class AgentBridge:
         except Exception as e:
             outcome = "error"
             self.log.error("prompt.error", exc=e, message_id=message_id)
+
+            # Detect provider auth failure even in exception path
+            provider_auth_event = self._detect_provider_auth_error(
+                str(e), provider_id, model
+            )
+            if provider_auth_event:
+                self.log.error(
+                    "prompt.provider_error",
+                    provider=provider_auth_event.get("provider"),
+                    model=provider_auth_event.get("model"),
+                    expected_secret=provider_auth_event.get("expectedSecret"),
+                    remediation=provider_auth_event.get("remediation"),
+                )
+                await self._send_event(provider_auth_event)
+
             await self._send_event(
                 {
                     "type": "execution_complete",
@@ -782,6 +826,57 @@ class AgentBridge:
             message = error.get("message") or error.get("name")
             return str(message) if message else None
         return str(error) if error else None
+
+    # Provider API error status patterns — any match in an error string
+    # indicates the AI provider rejected the request credential.
+    _PROVIDER_AUTH_PATTERNS = [
+        "401",
+        "403",
+        "Unauthorized",
+        "Forbidden",
+        "invalid_api_key",
+        "authentication_error",
+        "permission_denied",
+        "Access denied",
+        "API key",
+    ]
+
+    @staticmethod
+    def _detect_provider_auth_error(
+        error_msg: str | None,
+        provider: str | None,
+        model: str | None,
+    ) -> dict[str, object] | None:
+        """Check if an error message indicates a provider auth failure (401/403).
+
+        Returns a structured error event dict with provider, model, expected
+        secret name, and remediation text, or None if not an auth error.
+        """
+        if not error_msg:
+            return None
+
+        error_lower = error_msg.lower()
+        for pattern in AgentBridge._PROVIDER_AUTH_PATTERNS:
+            if pattern.lower() in error_lower:
+                # Build expected secret name for this provider
+                provider_name = provider or "unknown"
+                expected_secret = _PROVIDER_SECRET_MAP.get(provider_name, f"{provider_name.upper()}_API_KEY")
+                remediation = (
+                    f"Provider {provider_name} rejected the credential for model '{model or 'unknown'}'. "
+                    f"Expected a valid {expected_secret} environment variable or tenant secret. "
+                    "Check that: 1) the API key has not been revoked, "
+                    "2) the correct provider is selected in the session config, "
+                    "3) the tenant's secret store has a valid key under this name."
+                )
+                return {
+                    "type": "provider_auth_error",
+                    "provider": provider_name,
+                    "model": model or "unknown",
+                    "expectedSecret": expected_secret,
+                    "remediation": remediation,
+                    "error": error_msg,
+                }
+        return None
 
     def _transform_part_to_event(
         self,

@@ -30,6 +30,9 @@ export interface SecretSummary {
   key: string;
   createdAt: string;
   updatedAt: string;
+  repoOwner?: string | null;
+  repoName?: string | null;
+  excludedRepos?: string | null;
 }
 
 /** Shorthand for repo info in `sessions.create()`. Either:

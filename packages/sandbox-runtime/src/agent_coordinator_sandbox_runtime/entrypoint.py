@@ -718,10 +718,14 @@ class SandboxSupervisor:
 
         # Rewrite auth.json from environment variables so the API keys
         # that reached this sandbox (via Modal secrets or user_env_vars)
-        # are available to OpenCode's credential store.
+        # are available to OpenCode's credential store.  Always pass
+        # --cleanup to remove stale entries from the previous tenant or
+        # from a previous snapshot restore.
+        write_auth_args = ["write-auth", "--cleanup"]
+
         try:
             result = subprocess.run(
-                ["write-auth"], capture_output=True, text=True, timeout=10,
+                write_auth_args, capture_output=True, text=True, timeout=10,
             )
             if result.returncode == 0:
                 self.log.info("auth.rewritten", output=result.stdout.strip())

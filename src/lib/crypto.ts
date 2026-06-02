@@ -4,9 +4,79 @@
  * Key derivation: HKDF-expand(ENCRYPTION_KEY, organization_id) to produce
  * a per-tenant key. This ensures tenants cannot decrypt each other's data
  * even with the same master key.
+ *
+ * Key rotation: ENCRYPTION_KEY_PREVIOUS can be set as a fallback. When
+ * decryption with the current key fails (e.g. data was encrypted before a
+ * key rotation), the previous key is tried automatically. Logs which key
+ * version succeeded so operators can verify rotation progress.
  */
 
 const KEY_VERSION = 1;
+
+/** Error codes for secret-related failures. */
+export const SecretErrorCode = {
+  /** Decryption of a stored secret failed (key mismatch, corruption). */
+  DECRYPTION_FAILED: "secret_decryption_failed",
+  /** A required provider key is missing (no env var, no DB row). */
+  MISSING_PROVIDER_KEY: "missing_provider_key",
+  /** Access to a repo-scoped secret was denied by exclusion rules. */
+  REPO_SCOPE_DENIED: "repo_scope_denied",
+  /** Tenant provider key conflicts with a shared/injected key. */
+  SHARED_KEY_CONFLICT: "shared_key_conflict",
+  /** Provider API rejected the credential (401/403). */
+  PROVIDER_AUTH_FAILURE: "provider_auth_failure",
+  /** Model string is invalid or unsupported. */
+  INVALID_MODEL: "invalid_model",
+  /** Snapshot credential is stale (previous tenant's auth). */
+  STALE_SNAPSHOT_CREDENTIAL: "stale_snapshot_credential",
+} as const;
+
+export type SecretErrorCodeValue = (typeof SecretErrorCode)[keyof typeof SecretErrorCode];
+
+/**
+ * Application-level error for secret pipeline failures.
+ * Carries a machine-readable code alongside the human message.
+ */
+export class SecretError extends Error {
+  constructor(
+    message: string,
+    public readonly code: SecretErrorCodeValue,
+  ) {
+    super(message);
+    this.name = "SecretError";
+  }
+
+  /** Create a SecretError from a decrypt operation error. */
+  static fromDecryptError(error: unknown, organizationId: string): SecretError {
+    const message =
+      error instanceof Error
+        ? `Decryption failed for org ${organizationId}: ${error.message}`
+        : `Decryption failed for org ${organizationId}`;
+    return new SecretError(message, SecretErrorCode.DECRYPTION_FAILED);
+  }
+
+  /** Create a SecretError for a missing provider API key. */
+  static missingProviderKey(key: string): SecretError {
+    return new SecretError(
+      `Provider API key "${key}" is missing or not configured for this organization`,
+      SecretErrorCode.MISSING_PROVIDER_KEY,
+    );
+  }
+}
+
+/** The set of provider API keys that, if missing or undecryptable, must halt spawn. */
+export const PROVIDER_API_KEYS = new Set([
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "FIREWORKS_API_KEY",
+  "GEMINI_API_KEY",
+  "GROQ_API_KEY",
+  "OPENROUTER_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "TOGETHER_API_KEY",
+  "ZAI_API_KEY",
+  "OLLAMA_API_KEY",
+]);
 
 function textEncoder(): TextEncoder {
   return new TextEncoder();
@@ -150,4 +220,43 @@ export async function decrypt(
   );
 
   return new TextDecoder().decode(plaintext);
+}
+
+export interface DecryptResult {
+  value: string;
+  /** Which key was used: "current" or "previous". */
+  usedKey: "current" | "previous";
+}
+
+/**
+ * Decrypt with automatic fallback to ENCRYPTION_KEY_PREVIOUS.
+ * If decryption with the primary key fails and a previous key is provided,
+ * it retries with the previous key. Returns which key succeeded.
+ *
+ * Throws SecretError if both keys fail.
+ */
+export async function decryptWithFallback(
+  encryptionKeyHex: string,
+  previousKeyHex: string | undefined,
+  organizationId: string,
+  payload: {
+    encryptedValue: string;
+    iv: string;
+    tag: string;
+  },
+): Promise<DecryptResult> {
+  try {
+    const value = await decrypt(encryptionKeyHex, organizationId, payload);
+    return { value, usedKey: "current" };
+  } catch (primaryError) {
+    if (!previousKeyHex) {
+      throw SecretError.fromDecryptError(primaryError, organizationId);
+    }
+    try {
+      const value = await decrypt(previousKeyHex, organizationId, payload);
+      return { value, usedKey: "previous" };
+    } catch {
+      throw SecretError.fromDecryptError(primaryError, organizationId);
+    }
+  }
 }

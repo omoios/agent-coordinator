@@ -11,6 +11,28 @@ export type AuditEvent = {
   metadata?: string;
 };
 
+/** Well-known audit action names for secret/multi-tenant operations. */
+export const AuditActions = {
+  SECRET_CREATED: "secret.created",
+  SECRET_UPDATED: "secret.updated",
+  SECRET_DELETED: "secret.deleted",
+  SECRET_DECRYPT_FAILED: "secret.decrypt_failed",
+  SECRET_INJECTED: "secret.injected",
+  SECRET_EXCLUDED: "secret.excluded",
+  SECRET_REPO_OVERRIDE: "secret.repo_override",
+  SECRET_CONFLICT_SHARED: "secret.conflict_shared",
+  SECRET_FALLBACK_USED: "secret.fallback_used",
+  AUTH_JSON_WRITE: "auth_json.write",
+  AUTH_JSON_CLEANUP: "auth_json.cleanup",
+  PROVIDER_SELECTED: "model.provider_selected",
+  PROMPT_EXECUTED: "prompt.executed",
+  PROMPT_ERROR: "prompt.provider_error",
+  SMOKE_TEST_RUN: "smoke_test.run",
+  COST_RECORDED: "cost.provider_recorded",
+} as const;
+
+export type AuditAction = (typeof AuditActions)[keyof typeof AuditActions];
+
 export function createAuditLogger(db: DrizzleD1Database<Schema>) {
   return {
     async log(event: AuditEvent): Promise<void> {
@@ -22,6 +44,15 @@ export function createAuditLogger(db: DrizzleD1Database<Schema>) {
         targetType: event.targetType,
         targetId: event.targetId,
         metadata: event.metadata ?? null,
+      });
+    },
+
+    /** Log a secret/multi-tenant event without blocking the caller. */
+    logAsync(event: AuditEvent): void {
+      this.log(event).catch(() => {
+        // Intentionally swallowed — audit persistence must not block or crash
+        // the request path. The structured log line already emitted via the
+        // logger provides a fallback record.
       });
     },
   };

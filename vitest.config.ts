@@ -1,11 +1,12 @@
 import { defineWorkersConfig, readD1Migrations } from '@cloudflare/vitest-pool-workers/config';
+import { configDefaults } from 'vitest/config';
 
 export default defineWorkersConfig(async () => {
   const migrations = await readD1Migrations('./drizzle');
 
   return {
     test: {
-      exclude: ['packages/chat/**'],
+      exclude: [...configDefaults.exclude, 'packages/**'],
       pool: '@cloudflare/vitest-pool-workers',
       poolOptions: {
         workers: {

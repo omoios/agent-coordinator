@@ -1,34 +1,59 @@
 import type { AgentCoordinator } from "./client.js";
 import type { SecretSummary } from "./types.js";
 
-/**
- * Per-org tenant secrets. Encrypted server-side under the org's HKDF-derived
- * AES-GCM key — values are never returned by `list()`. The agent receives
- * decrypted values as env vars when the sandbox spawns.
- */
+export interface ListSecretsOptions {
+  repo?: string;
+  scope?: "org" | "repo";
+}
+
+export interface SetSecretOptions {
+  excluded_repos?: string[];
+}
+
 export class SecretsResource {
   constructor(private client: AgentCoordinator) {}
 
-  async list(): Promise<SecretSummary[]> {
-    return this.client._call<SecretSummary[]>("/api/secrets");
+  async list(options?: ListSecretsOptions): Promise<SecretSummary[]> {
+    const params = new URLSearchParams();
+    if (options?.repo) params.set("repo", options.repo);
+    if (options?.scope) params.set("scope", options.scope);
+    const qs = params.toString();
+    return this.client._call<SecretSummary[]>(
+      `/api/secrets${qs ? `?${qs}` : ""}`,
+    );
   }
 
-  async set(key: string, value: string): Promise<void> {
-    await this.client._call(`/api/secrets/${encodeURIComponent(key)}`, {
+  async set(
+    key: string,
+    value: string,
+    options?: { repo?: string } & SetSecretOptions,
+  ): Promise<void> {
+    const qs = options?.repo ? `?repo=${encodeURIComponent(options.repo)}` : "";
+    await this.client._call(`/api/secrets/${encodeURIComponent(key)}${qs}`, {
       method: "PUT",
-      body: JSON.stringify({ value }),
+      body: JSON.stringify({
+        value,
+        ...(options?.excluded_repos
+          ? { excluded_repos: options.excluded_repos }
+          : {}),
+      }),
     });
   }
 
-  async delete(key: string): Promise<boolean> {
+  async delete(key: string, options?: { repo?: string }): Promise<boolean> {
+    const qs = options?.repo ? `?repo=${encodeURIComponent(options.repo)}` : "";
     try {
-      await this.client._call(`/api/secrets/${encodeURIComponent(key)}`, {
-        method: "DELETE",
-      });
+      await this.client._call(
+        `/api/secrets/${encodeURIComponent(key)}${qs}`,
+        { method: "DELETE" },
+      );
       return true;
     } catch (e) {
-      // 404 means the key didn't exist — surface as `false` rather than throwing.
-      if (e instanceof Error && "status" in e && (e as { status?: number }).status === 404) {
+      if (
+        e instanceof Error &&
+        "status" in e &&
+        (e as { status?: number }).status === 404
+      ) {
         return false;
       }
       throw e;
