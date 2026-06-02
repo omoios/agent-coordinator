@@ -13,5 +13,8 @@ export type Env = {
   GITHUB_APP_PRIVATE_KEY: string;
   ENCRYPTION_KEY: string;
   ENCRYPTION_KEY_PREVIOUS?: string;
-
+  // Set in dev/test (`.dev.vars`, vitest bindings); ABSENT in production
+  // wrangler.jsonc. Gates local-only surfaces (inject-test-session, DO `__`
+  // debug actions) to 404 in production.
+  ALLOW_LOCAL_ORIGIN?: string;
 };

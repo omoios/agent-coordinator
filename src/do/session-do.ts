@@ -11,6 +11,8 @@ import {
 import { modalEndpointUrl } from "../lib/modal";
 import { correlationHeaderRecord, type CorrelationContext } from "../lib/correlation";
 import { createLogger, type Logger } from "../lib/logger";
+import { redactSnippet } from "../lib/redact-snippet";
+import { isProductionBlockedDebugAction } from "../lib/debug-action-gate";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -689,6 +691,14 @@ export class SessionDO implements DurableObject {
 
     try {
       const action = url.searchParams.get("action");
+
+      // Test/debug-only `__`-prefixed actions are hard-gated to local/dev. The
+      // /ws routes forward the raw query string to this DO, so without this gate
+      // an authenticated tenant could reach __init (and rewrite their session's
+      // organization_id + auth_token_hash) in production.
+      if (isProductionBlockedDebugAction(action, this.env)) {
+        return new Response("Not found", { status: 404 });
+      }
 
       switch (request.method) {
         case "GET": {
@@ -2166,14 +2176,5 @@ interface SmokeTestBridgeResult {
   status?: number;
   error_class?: string;
   message?: string;
-}
-
-function redactSnippet(text: string, maxLength: number): string {
-  let result = text.slice(0, maxLength);
-  result = result.replace(/sk-[a-zA-Z0-9]+/g, "sk-***");
-  result = result.replace(/key-[a-zA-Z0-9]+/g, "key-***");
-  result = result.replace(/Bearer\s+\S+/gi, "Bearer ***");
-  result = result.replace(/["']?(?:api[_-]?key|token|secret|password|credential)["']?\s*[:=]\s*["']?[^\s"'{},]+/gi, "$&***REDACTED***");
-  return result;
 }
 
