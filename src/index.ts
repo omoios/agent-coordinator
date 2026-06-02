@@ -635,8 +635,53 @@ app.post("/api/sessions", async (c) => {
     return c.json({ error: "repo_owner and repo_name must be provided together" }, 400);
   }
 
+  let entitledInstallationId: number | undefined;
   try {
     const db = createDb(c.env.DB);
+
+    // Repo entitlement: the org must have a GitHub App installation covering this
+    // repo (source of truth that "this is the dev's own code"). Shadow mode
+    // (default) logs the would-be denial but allows; ENTITLEMENT_ENFORCE=enforce
+    // hard-denies. Shadow is the default because no installations are bound until
+    // tenants complete the Setup flow — hard-enforcing immediately would block all
+    // repo sessions.
+    if (hasOwner && hasName) {
+      const ent = await isRepoEntitled(
+        db,
+        c.get("organizationId"),
+        body.repo_owner!,
+        body.repo_name!,
+      );
+      entitledInstallationId = ent.installationId;
+      if (!ent.allowed) {
+        try {
+          await createAuditLogger(db).log({
+            organizationId: c.get("organizationId"),
+            userId: c.get("userId"),
+            action: AuditActions.ENTITLEMENT_DENIED,
+            targetType: "repo",
+            targetId: `${body.repo_owner}/${body.repo_name}`,
+            metadata: JSON.stringify({ enforced: c.env.ENTITLEMENT_ENFORCE === "enforce" }),
+          });
+        } catch {
+          /* audit must not block */
+        }
+        if (c.env.ENTITLEMENT_ENFORCE === "enforce") {
+          return c.json(
+            {
+              error:
+                "Organization is not entitled to this repository. Install the GitHub App on it.",
+            },
+            403,
+          );
+        }
+        c.get("log").warn("entitlement.shadow_allow", {
+          organization_id: c.get("organizationId"),
+          repo: `${body.repo_owner}/${body.repo_name}`,
+        });
+      }
+    }
+
     const repo = createSessionRepo(db);
     const row = await repo.create(
       { userId: c.get("userId"), organizationId: c.get("organizationId") },
@@ -664,6 +709,7 @@ app.post("/api/sessions", async (c) => {
           base_branch: body.base_branch ?? "main",
           model: body.model ?? null,
           reasoning_effort: body.reasoning_effort ?? null,
+          installation_id: entitledInstallationId ?? null,
         }),
       });
       if (!initRes.ok) {

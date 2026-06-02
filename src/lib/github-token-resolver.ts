@@ -144,8 +144,10 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
 
 // ── Cache Key Generation ──────────────────────────────────────────────────────
 
-function generateCacheKey(owner: string, repo: string): string {
-  return `${owner}/${repo}`;
+function generateCacheKey(owner: string, repo: string, installationId?: number): string {
+  // Installation tokens are installation-scoped, so the installation id is the
+  // correct cache identity. Include owner/repo for the repo-restricted token case.
+  return `${installationId ?? "byrepo"}:${owner}/${repo}`;
 }
 
 // ── Token Resolution ──────────────────────────────────────────────────────────
@@ -167,7 +169,7 @@ export async function resolveInstallationToken(
   credentials: GitHubAppCredentials,
   context: TokenResolutionContext,
 ): Promise<ResolvedToken> {
-  const cacheKey = generateCacheKey(context.owner, context.repo);
+  const cacheKey = generateCacheKey(context.owner, context.repo, context.installationId);
   const now = Date.now();
 
   // Check cache first

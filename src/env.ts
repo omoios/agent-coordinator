@@ -20,4 +20,7 @@ export type Env = {
   // wrangler.jsonc. Gates local-only surfaces (inject-test-session, DO `__`
   // debug actions) to 404 in production.
   ALLOW_LOCAL_ORIGIN?: string;
+  // "enforce" → hard-deny on failed repo entitlement; anything else → shadow
+  // (log-only). Read by both the Worker (session create) and the DO (spawn re-check).
+  ENTITLEMENT_ENFORCE?: string;
 };
