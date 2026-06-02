@@ -1175,6 +1175,41 @@ describe('Secrets', () => {
     expect(text).toBe('');
   });
 
+  it('PUT then DELETE /api/secrets/:key writes audit rows without the secret value', async () => {
+    const auditKey = `audit-probe-${Date.now()}`;
+    const secretValue = 'sk-audit-probe-do-not-leak';
+
+    const putRes = await SELF.fetch(`http://localhost/api/secrets/${auditKey}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: secretsCookie },
+      body: JSON.stringify({ value: secretValue }),
+    });
+    expect(putRes.status).toBe(200);
+
+    const updatedRow = await env.DB.prepare(
+      'SELECT action, target_type, metadata FROM audit_log WHERE target_id = ? AND action = ?',
+    )
+      .bind(auditKey, 'secret.updated')
+      .first<{ action: string; target_type: string; metadata: string | null }>();
+    expect(updatedRow).not.toBeNull();
+    expect(updatedRow?.target_type).toBe('secret');
+    // The value must never reach the audit log (key name + scope only).
+    expect(updatedRow?.metadata ?? '').not.toContain(secretValue);
+
+    const delRes = await SELF.fetch(`http://localhost/api/secrets/${auditKey}`, {
+      method: 'DELETE',
+      headers: { Cookie: secretsCookie },
+    });
+    expect(delRes.status).toBe(204);
+
+    const deletedRow = await env.DB.prepare(
+      'SELECT action FROM audit_log WHERE target_id = ? AND action = ?',
+    )
+      .bind(auditKey, 'secret.deleted')
+      .first<{ action: string }>();
+    expect(deletedRow).not.toBeNull();
+  });
+
   it('PUT /api/secrets/:key with bad JSON returns 400', async () => {
     const res = await SELF.fetch('http://localhost/api/secrets/test-key', {
       method: 'PUT',

@@ -58,7 +58,15 @@ export function createAuth(env: {
       }),
       apiKey({
         enableMetadata: true,
-        rateLimit: { enabled: false },
+        // A safety valve against runaway/abusive callers, not a product quota.
+        // Generous on purpose (the streaming CLI verifies the key per WS/HTTP
+        // call); tune down if a tighter quota is wanted. These values are the
+        // per-key defaults applied at key creation.
+        rateLimit: {
+          enabled: true,
+          timeWindow: 60_000, // 1 minute
+          maxRequests: 1000,
+        },
       }),
     ],
     emailAndPassword: {

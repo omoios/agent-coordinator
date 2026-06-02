@@ -1921,7 +1921,11 @@ export class SessionDO implements DurableObject {
 private async getSandboxStateJson(): Promise<Response> {
   const sandbox = this.getSandboxState();
   const session = this.getSession();
-  return new Response(JSON.stringify({ sandbox, session }), {
+  // auth_token_hash is the internal bridge-handshake credential and has no
+  // client-facing use. Omit it from the response so the session owner cannot
+  // read it via GET/POST /ws?action=state.
+  const { auth_token_hash: _authTokenHash, ...sandboxPublic } = sandbox;
+  return new Response(JSON.stringify({ sandbox: sandboxPublic, session }), {
     headers: { "Content-Type": "application/json" },
   });
 }
