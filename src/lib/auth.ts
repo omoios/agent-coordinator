@@ -5,6 +5,7 @@ import { apiKey } from "@better-auth/api-key";
 import { createDb, authSchema } from "../db/schema";
 import { Resend } from "resend";
 import { createLogger } from "./logger";
+import { ac, owner, admin as adminRole, member as memberRole } from "./permissions";
 
 const log = createLogger("auth");
 
@@ -49,7 +50,9 @@ export function createAuth(env: {
         adminRoles: ["admin"],
       }),
       organization({
-        teams: { enabled: false },
+        ac,
+        roles: { owner, admin: adminRole, member: memberRole },
+        teams: { enabled: true, maximumTeams: 50, allowRemovingAllTeams: false },
         sendInvitationEmail: async (data) => {
           const resend = new Resend(env.RESEND_API_KEY);
           const invitationLink = `${env.BETTER_AUTH_URL}/accept-invitation/${data.id}`;

@@ -2,15 +2,96 @@
   "version": "7",
   "dialect": "sqlite",
   "entries": [
-    { "idx": 0, "version": "6", "when": 1777309938511, "tag": "0000_needy_roughhouse", "breakpoints": true },
-    { "idx": 1, "version": "6", "when": 1777311534198, "tag": "0001_cold_unicorn", "breakpoints": true },
-    { "idx": 2, "version": "6", "when": 1777344721759, "tag": "0002_slippery_lockheed", "breakpoints": true },
-    { "idx": 3, "version": "6", "when": 1777345184990, "tag": "0003_talented_marvex", "breakpoints": true },
-    { "idx": 4, "version": "6", "when": 1778349000000, "tag": "0004_add_apikey_table", "breakpoints": true },
-    { "idx": 5, "version": "6", "when": 1778349500000, "tag": "0005_add_admin_columns", "breakpoints": true },
-    { "idx": 6, "version": "6", "when": 1778349800000, "tag": "0006_add_impersonated_by", "breakpoints": true },
-    { "idx": 7, "version": "6", "when": 1778350000000, "tag": "0007_repo_scoped_secrets", "breakpoints": true },
-    { "idx": 8, "version": "6", "when": 1778600000000, "tag": "0008_provider_usage", "breakpoints": true },
-    { "idx": 9, "version": "6", "when": 1778700000000, "tag": "0009_github_installations", "breakpoints": true }
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1777309938511,
+      "tag": "0000_needy_roughhouse",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1777311534198,
+      "tag": "0001_cold_unicorn",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1777344721759,
+      "tag": "0002_slippery_lockheed",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1777345184990,
+      "tag": "0003_talented_marvex",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1778349000000,
+      "tag": "0004_add_apikey_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1778349500000,
+      "tag": "0005_add_admin_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1778349800000,
+      "tag": "0006_add_impersonated_by",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1778350000000,
+      "tag": "0007_repo_scoped_secrets",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1778600000000,
+      "tag": "0008_provider_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1778700000000,
+      "tag": "0009_github_installations",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1780410785402,
+      "tag": "0010_teams",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1780411962926,
+      "tag": "0011_environments",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1780413965708,
+      "tag": "0012_fix_teams_session",
+      "breakpoints": true
+    }
   ]
 }

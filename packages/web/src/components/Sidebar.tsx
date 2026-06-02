@@ -52,6 +52,13 @@ export function Sidebar() {
           <Link to="/secrets" title="Secrets" className="hover:text-zinc-300">
             ⊞
           </Link>
+          <Link
+            to="/environments"
+            title="Environments"
+            className="hover:text-zinc-300"
+          >
+            ❏
+          </Link>
           <Link to="/settings" title="Settings" className="hover:text-zinc-300">
             ⚙
           </Link>

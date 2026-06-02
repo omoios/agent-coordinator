@@ -35,6 +35,33 @@ export interface SecretSummary {
   excludedRepos?: string | null;
 }
 
+export interface EnvironmentProfile {
+  id: string;
+  organizationId: string;
+  teamId?: string | null;
+  repoOwner: string;
+  repoName: string;
+  name: string;
+  baseImage?: string | null;
+  packageManager?: string | null;
+  installCommands?: string[] | null;
+  setupCommands?: string[] | null;
+  testCommands?: string[] | null;
+  lintCommands?: string[] | null;
+  buildCommands?: string[] | null;
+  startCommands?: string[] | null;
+  servicesJson?: string | null;
+  requiredSecrets?: string[] | null;
+  generatedFilesJson?: string | null;
+  networkPolicyJson?: string | null;
+  validationStatus: string;
+  lastVerifiedCommit?: string | null;
+  lastVerifiedAt?: string | null;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** A durable run record (T1/T2). Mirrors the worker's `agent_runs` row. */
 export interface RunRow {
   runId: string;
@@ -53,6 +80,32 @@ export interface RunRow {
   traceId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface EnvironmentInput {
+  repoOwner: string;
+  repoName: string;
+  name: string;
+  teamId?: string | null;
+  baseImage?: string | null;
+  packageManager?: string | null;
+  installCommands?: string[] | null;
+  setupCommands?: string[] | null;
+  testCommands?: string[] | null;
+  lintCommands?: string[] | null;
+  buildCommands?: string[] | null;
+  startCommands?: string[] | null;
+  servicesJson?: string | null;
+  requiredSecrets?: string[] | null;
+  generatedFilesJson?: string | null;
+  networkPolicyJson?: string | null;
+}
+
+export interface EnvironmentSecretStatus {
+  environmentId: string;
+  required: string[];
+  present: string[];
+  missing: string[];
 }
 
 /** One flushed event in a run's log (`agent_run_events`). */

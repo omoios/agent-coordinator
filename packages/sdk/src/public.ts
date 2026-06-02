@@ -10,6 +10,8 @@ export { FilesResource } from "./files.js";
 export { SecretsResource } from "./secrets.js";
 export { AuthResource, ApiKeysResource } from "./auth.js";
 export { RunsResource } from "./runs.js";
+export { EnvironmentsResource } from "./environments.js";
+export type { ListEnvironmentsOptions } from "./environments.js";
 export type {
   CreateApiKeyInput,
   CreateApiKeyResult,
@@ -35,6 +37,9 @@ export type {
   RunApproval,
   RunDecision,
   ApproveRunInput,
+  EnvironmentProfile,
+  EnvironmentInput,
+  EnvironmentSecretStatus,
   SecretSummary,
   RepoSpec,
   CreateSessionInput,

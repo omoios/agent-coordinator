@@ -2,6 +2,7 @@ import { fromResponse } from "./errors.js";
 import type { Me, StreamEvent } from "./types.js";
 import { SessionsResource } from "./sessions.js";
 import { SecretsResource } from "./secrets.js";
+import { EnvironmentsResource } from "./environments.js";
 import { AuthResource } from "./auth.js";
 import { RunsResource } from "./runs.js";
 
@@ -42,6 +43,7 @@ export class AgentCoordinator {
   readonly apiKey: string;
   readonly sessions: SessionsResource;
   readonly secrets: SecretsResource;
+  readonly environments: EnvironmentsResource;
   readonly auth: AuthResource;
   readonly runs: RunsResource;
 
@@ -66,6 +68,7 @@ export class AgentCoordinator {
 
     this.sessions = new SessionsResource(this);
     this.secrets = new SecretsResource(this);
+    this.environments = new EnvironmentsResource(this);
     this.auth = new AuthResource(this);
     this.runs = new RunsResource(this);
   }

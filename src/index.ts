@@ -14,7 +14,15 @@ import { user, organization, member, session as sessionTable, invitation, accoun
 import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
 import { auditLog, githubInstallation, installationRepository } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
-import { createSecretRepo, parseRepoSlug } from "./lib/secret-repo";
+import { createSecretRepo, parseRepoSlug, parseExcludedRepos } from "./lib/secret-repo";
+import { owner as ownerRole, admin as adminRole, member as memberRole } from "./lib/permissions";
+import {
+  createEnvironmentRepo,
+  EnvironmentConflictError,
+  EnvironmentValidationError,
+  type EnvironmentProfileInput,
+  type EnvironmentProfilePatch,
+} from "./lib/environment-repo";
 import { isRepoEntitled } from "./lib/repo-entitlement";
 import { getInstallation, listInstallationRepositories } from "./lib/github-app-client";
 import { verifyGithubSignature, handleGithubWebhookEvent } from "./lib/github-webhook";
@@ -351,6 +359,34 @@ async function requireAuth(
       403,
     );
   }
+}
+
+// Capability gate derived from the RBAC roles in lib/permissions.ts (single source
+// of truth). Runs AFTER requireAuth. Fails closed: no membership, unknown role, or a
+// role whose grant lacks `resource:action` => 403. Mirrors Better Auth role.authorize
+// (target-architecture.md §3.3) rather than a hardcoded per-route role list.
+const ROLE_STATEMENTS: Record<string, Record<string, readonly string[]>> = {
+  owner: ownerRole.statements,
+  admin: adminRole.statements,
+  member: memberRole.statements,
+};
+
+async function requireCapability(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+  resource: string,
+  action: string,
+): Promise<Response | undefined> {
+  const organizationId = c.get("organizationId");
+  const userId = c.get("userId");
+  const db = createDb(c.env.DB);
+  const membership = await db.query.member.findFirst({
+    where: and(eq(member.organizationId, organizationId), eq(member.userId, userId)),
+  });
+  const grants = membership ? ROLE_STATEMENTS[membership.role] : undefined;
+  if (!grants || !grants[resource]?.includes(action)) {
+    return c.json({ error: "insufficient_role", required: `${resource}:${action}` }, 403);
+  }
+  return undefined;
 }
 
 app.get("/api/me", async (c) => {
@@ -1286,6 +1322,8 @@ app.get("/api/secrets", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("secrets:read")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "read_metadata");
+  if (roleError) return roleError;
 
   try {
     const db = createDb(c.env.DB);
@@ -1326,6 +1364,8 @@ app.put("/api/secrets/:key", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("secrets:write")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "create");
+  if (roleError) return roleError;
 
   let body: { value: string; excluded_repos?: string[] };
   try {
@@ -1419,6 +1459,8 @@ app.delete("/api/secrets/:key", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("secrets:write")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "delete");
+  if (roleError) return roleError;
 
   const db = createDb(c.env.DB);
   const secretRepo = createSecretRepo(db);
@@ -1466,6 +1508,206 @@ app.delete("/api/secrets/:key", async (c) => {
   }
 
   return new Response(null, { status: 204 });
+});
+
+// ── Environments ──────────────────────────────────────────────────────────────
+// Tenant-scoped environment profiles. Layered gates: api-key scope AND org role.
+// read_metadata (any member) for reads; create/update/delete for owner|admin.
+app.get("/api/environments", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "environment", "read");
+  if (roleError) return roleError;
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const repoParam = c.req.query("repo");
+  let options: { repoOwner?: string; repoName?: string } | undefined;
+  if (repoParam) {
+    const parsed = parseRepoSlug(repoParam);
+    if (!parsed) {
+      return c.json({ error: "Malformed repo parameter. Expected 'owner/name'." }, 400);
+    }
+    options = { repoOwner: parsed[0], repoName: parsed[1] };
+  }
+  return c.json(await repo.list(ctx, options));
+});
+
+app.post("/api/environments", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "environment", "create");
+  if (roleError) return roleError;
+
+  let body: EnvironmentProfileInput;
+  try {
+    body = await c.req.json<EnvironmentProfileInput>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+  if (!body.repoOwner || !body.repoName || !body.name) {
+    return c.json({ error: "repoOwner, repoName, and name are required" }, 400);
+  }
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  try {
+    const created = await repo.create(ctx, body);
+    createAuditLogger(db).logAsync({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.ENVIRONMENT_CREATED,
+      targetType: "environment",
+      targetId: created.id,
+      metadata: JSON.stringify({
+        repoOwner: created.repoOwner,
+        repoName: created.repoName,
+        name: created.name,
+      }),
+    });
+    return c.json(created, 201);
+  } catch (e) {
+    if (e instanceof EnvironmentValidationError) {
+      return c.json({ error: e.message }, 400);
+    }
+    if (e instanceof EnvironmentConflictError) {
+      return c.json({ error: e.message }, 409);
+    }
+    return c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+});
+
+app.get("/api/environments/:id", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "environment", "read");
+  if (roleError) return roleError;
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const env = await repo.get(ctx, c.req.param("id"));
+  if (!env) return c.json({ error: "Environment not found" }, 404);
+  return c.json(env);
+});
+
+app.put("/api/environments/:id", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "environment", "update");
+  if (roleError) return roleError;
+
+  let body: EnvironmentProfilePatch;
+  try {
+    body = await c.req.json<EnvironmentProfilePatch>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  try {
+    const updated = await repo.update(ctx, c.req.param("id"), body);
+    if (!updated) return c.json({ error: "Environment not found" }, 404);
+    createAuditLogger(db).logAsync({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.ENVIRONMENT_UPDATED,
+      targetType: "environment",
+      targetId: updated.id,
+      metadata: JSON.stringify({
+        repoOwner: updated.repoOwner,
+        repoName: updated.repoName,
+        name: updated.name,
+      }),
+    });
+    return c.json(updated);
+  } catch (e) {
+    if (e instanceof EnvironmentValidationError) {
+      return c.json({ error: e.message }, 400);
+    }
+    return c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+});
+
+app.delete("/api/environments/:id", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "environment", "delete");
+  if (roleError) return roleError;
+
+  const db = createDb(c.env.DB);
+  const repo = createEnvironmentRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const ok = await repo.remove(ctx, c.req.param("id"));
+  if (!ok) return c.json({ error: "Environment not found" }, 404);
+  createAuditLogger(db).logAsync({
+    organizationId: ctx.organizationId,
+    userId: ctx.userId,
+    action: AuditActions.ENVIRONMENT_DELETED,
+    targetType: "environment",
+    targetId: c.req.param("id"),
+  });
+  return new Response(null, { status: 204 });
+});
+
+// Reconcile an environment's declared required_secrets against what the org
+// actually has for that repo (org-level minus exclusions + repo-scoped). Returns
+// KEY NAMES only — never values. Requires both env + secret read scopes so it
+// can't be used to enumerate secret keys without secrets:read.
+app.get("/api/environments/:id/secret-status", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:read", "secrets:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "read_metadata");
+  if (roleError) return roleError;
+
+  const db = createDb(c.env.DB);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const env = await createEnvironmentRepo(db).get(ctx, c.req.param("id"));
+  if (!env) return c.json({ error: "Environment not found" }, 404);
+
+  const all = await createSecretRepo(db).list(ctx);
+  const slug = `${env.repoOwner}/${env.repoName}`;
+  const available = new Set<string>();
+  for (const s of all) {
+    if (s.repoOwner === env.repoOwner && s.repoName === env.repoName) {
+      available.add(s.key); // repo-scoped to this env's repo
+      continue;
+    }
+    if (!s.repoOwner) {
+      let excluded: string[] = [];
+      if (s.excludedRepos) {
+        try {
+          excluded = parseExcludedRepos(s.excludedRepos);
+        } catch {
+          excluded = [];
+        }
+      }
+      if (!excluded.includes(slug)) available.add(s.key); // org-level, not excluded here
+    }
+  }
+  const required = env.requiredSecrets ?? [];
+  return c.json({
+    environmentId: env.id,
+    required,
+    present: required.filter((k) => available.has(k)),
+    missing: required.filter((k) => !available.has(k)),
+  });
 });
 
 app.get("/accept-invitation/:id", async (c) => {

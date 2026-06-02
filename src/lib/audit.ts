@@ -35,6 +35,9 @@ export const AuditActions = {
   INSTALLATION_RELINK_BLOCKED: "installation.relink_blocked",
   ENTITLEMENT_DENIED: "entitlement.denied",
   ENTITLEMENT_ALLOWED: "entitlement.allowed",
+  ENVIRONMENT_CREATED: "environment.created",
+  ENVIRONMENT_UPDATED: "environment.updated",
+  ENVIRONMENT_DELETED: "environment.deleted",
 } as const;
 
 export type AuditAction = (typeof AuditActions)[keyof typeof AuditActions];

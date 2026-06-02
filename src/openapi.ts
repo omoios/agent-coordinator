@@ -46,6 +46,7 @@ export function buildOpenApiDocument(serverUrl: string) {
       { name: "meta", description: "Health and identity" },
       { name: "sessions", description: "Session lifecycle and messaging" },
       { name: "secrets", description: "Per-tenant encrypted secrets" },
+      { name: "environments", description: "Repo-bound execution environment profiles" },
       { name: "audit", description: "Organization audit log (owners only)" },
     ],
     paths: {
@@ -423,6 +424,114 @@ export function buildOpenApiDocument(serverUrl: string) {
           },
         },
       },
+      "/api/environments": {
+        get: {
+          tags: ["environments"],
+          summary: "List environment profiles for the caller's organization",
+          description: "Requires environments:read scope and the environment:read capability.",
+          security: anyAuth,
+          parameters: [
+            {
+              name: "repo",
+              in: "query",
+              required: false,
+              schema: { type: "string" },
+              description: "Filter to environments for 'owner/name'.",
+            },
+          ],
+          responses: {
+            "200": { description: "Environment profiles" },
+            "400": errorResponse("Malformed repo parameter"),
+            "401": errorResponse("Unauthorized"),
+            "403": errorResponse("Insufficient scope or role"),
+          },
+        },
+        post: {
+          tags: ["environments"],
+          summary: "Create an environment profile",
+          description:
+            "Requires environments:write scope and the environment:create capability " +
+            "(owner/admin). An optional teamId must belong to the caller's organization.",
+          security: anyAuth,
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/EnvironmentCreate" },
+              },
+            },
+          },
+          responses: {
+            "201": ok("Created", "#/components/schemas/EnvironmentProfile"),
+            "400": errorResponse("Missing required fields or cross-org teamId"),
+            "403": errorResponse("Insufficient scope or role"),
+            "409": errorResponse("An environment with this name already exists for the repo"),
+          },
+        },
+      },
+      "/api/environments/{id}": {
+        parameters: [{ $ref: "#/components/parameters/EnvironmentId" }],
+        get: {
+          tags: ["environments"],
+          summary: "Get an environment profile",
+          security: anyAuth,
+          responses: {
+            "200": ok("Environment profile", "#/components/schemas/EnvironmentProfile"),
+            "403": errorResponse("Insufficient scope or role"),
+            "404": errorResponse("Not found"),
+          },
+        },
+        put: {
+          tags: ["environments"],
+          summary: "Update an environment profile",
+          description:
+            "Partial update (any subset of the create fields, plus validationStatus). " +
+            "Requires environments:write scope and the environment:update capability. " +
+            "Appends a version snapshot.",
+          security: anyAuth,
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: { type: "object", description: "Partial EnvironmentCreate fields." },
+              },
+            },
+          },
+          responses: {
+            "200": ok("Updated", "#/components/schemas/EnvironmentProfile"),
+            "400": errorResponse("Cross-org teamId"),
+            "403": errorResponse("Insufficient scope or role"),
+            "404": errorResponse("Not found"),
+          },
+        },
+        delete: {
+          tags: ["environments"],
+          summary: "Delete an environment profile",
+          security: anyAuth,
+          responses: {
+            "204": { description: "Deleted" },
+            "403": errorResponse("Insufficient scope or role"),
+            "404": errorResponse("Not found"),
+          },
+        },
+      },
+      "/api/environments/{id}/secret-status": {
+        parameters: [{ $ref: "#/components/parameters/EnvironmentId" }],
+        get: {
+          tags: ["environments"],
+          summary: "Reconcile an environment's required_secrets against the org's secrets",
+          description:
+            "Returns which declared required secrets are present (org-level minus " +
+            "exclusions + repo-scoped) vs missing. KEY NAMES only — never values. " +
+            "Requires both environments:read and secrets:read.",
+          security: anyAuth,
+          responses: {
+            "200": ok("Required/present/missing key lists"),
+            "403": errorResponse("Insufficient scope or role"),
+            "404": errorResponse("Not found"),
+          },
+        },
+      },
       "/api/audit": {
         get: {
           tags: ["audit"],
@@ -465,6 +574,13 @@ export function buildOpenApiDocument(serverUrl: string) {
           required: true,
           schema: { type: "string" },
           description: "Secret key name",
+        },
+        EnvironmentId: {
+          name: "id",
+          in: "path",
+          required: true,
+          schema: { type: "string" },
+          description: "Environment profile id",
         },
       },
       schemas: {
@@ -510,6 +626,52 @@ export function buildOpenApiDocument(serverUrl: string) {
             title: { type: "string" },
             status: { type: "string" },
             organizationId: { type: "string" },
+            createdByUserId: { type: "string" },
+            createdAt: { type: "string", format: "date-time" },
+            updatedAt: { type: "string", format: "date-time" },
+          },
+        },
+        EnvironmentCreate: {
+          type: "object",
+          properties: {
+            repoOwner: { type: "string" },
+            repoName: { type: "string" },
+            name: { type: "string", description: "e.g. 'staging', 'production', 'default'" },
+            teamId: {
+              type: ["string", "null"],
+              description: "Optional; must belong to the caller's organization.",
+            },
+            baseImage: { type: ["string", "null"] },
+            packageManager: { type: ["string", "null"] },
+            installCommands: { type: "array", items: { type: "string" } },
+            setupCommands: { type: "array", items: { type: "string" } },
+            testCommands: { type: "array", items: { type: "string" } },
+            lintCommands: { type: "array", items: { type: "string" } },
+            buildCommands: { type: "array", items: { type: "string" } },
+            startCommands: { type: "array", items: { type: "string" } },
+            requiredSecrets: {
+              type: "array",
+              items: { type: "string" },
+              description: "Declared secret keys this environment needs.",
+            },
+            servicesJson: { type: ["string", "null"] },
+            generatedFilesJson: { type: ["string", "null"] },
+            networkPolicyJson: { type: ["string", "null"] },
+          },
+          required: ["repoOwner", "repoName", "name"],
+        },
+        EnvironmentProfile: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            organizationId: { type: "string" },
+            teamId: { type: ["string", "null"] },
+            repoOwner: { type: "string" },
+            repoName: { type: "string" },
+            name: { type: "string" },
+            validationStatus: { type: "string" },
+            installCommands: { type: ["array", "null"], items: { type: "string" } },
+            requiredSecrets: { type: ["array", "null"], items: { type: "string" } },
             createdByUserId: { type: "string" },
             createdAt: { type: "string", format: "date-time" },
             updatedAt: { type: "string", format: "date-time" },
