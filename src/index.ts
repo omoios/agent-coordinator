@@ -1243,7 +1243,20 @@ app.post("/api/environments", async (c) => {
   const repo = createEnvironmentRepo(db);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   try {
-    return c.json(await repo.create(ctx, body), 201);
+    const created = await repo.create(ctx, body);
+    createAuditLogger(db).logAsync({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.ENVIRONMENT_CREATED,
+      targetType: "environment",
+      targetId: created.id,
+      metadata: JSON.stringify({
+        repoOwner: created.repoOwner,
+        repoName: created.repoName,
+        name: created.name,
+      }),
+    });
+    return c.json(created, 201);
   } catch (e) {
     if (e instanceof EnvironmentValidationError) {
       return c.json({ error: e.message }, 400);
@@ -1292,6 +1305,18 @@ app.put("/api/environments/:id", async (c) => {
   try {
     const updated = await repo.update(ctx, c.req.param("id"), body);
     if (!updated) return c.json({ error: "Environment not found" }, 404);
+    createAuditLogger(db).logAsync({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.ENVIRONMENT_UPDATED,
+      targetType: "environment",
+      targetId: updated.id,
+      metadata: JSON.stringify({
+        repoOwner: updated.repoOwner,
+        repoName: updated.repoName,
+        name: updated.name,
+      }),
+    });
     return c.json(updated);
   } catch (e) {
     if (e instanceof EnvironmentValidationError) {
@@ -1314,6 +1339,13 @@ app.delete("/api/environments/:id", async (c) => {
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   const ok = await repo.remove(ctx, c.req.param("id"));
   if (!ok) return c.json({ error: "Environment not found" }, 404);
+  createAuditLogger(db).logAsync({
+    organizationId: ctx.organizationId,
+    userId: ctx.userId,
+    action: AuditActions.ENVIRONMENT_DELETED,
+    targetType: "environment",
+    targetId: c.req.param("id"),
+  });
   return new Response(null, { status: 204 });
 });
 

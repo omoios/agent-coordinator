@@ -267,3 +267,34 @@ describe("Environments team binding (cross-org rejected)", () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe("Environment mutations are audited", () => {
+  let cookie: string;
+
+  beforeAll(async () => {
+    await applySchema();
+    cookie = await signup(`envaudit-${SFX}@example.com`);
+  });
+
+  it("writes an environment.created audit row (best-effort, non-blocking)", async () => {
+    const res = await withCookie("POST", "/api/environments", cookie, {
+      repoOwner: "acme",
+      repoName: "aud",
+      name: `aud-${SFX}`,
+    });
+    expect(res.status).toBe(201);
+    const id = ((await res.json()) as EnvBody).id;
+
+    // logAsync is fire-and-forget; poll for the row.
+    let row: { action: string } | null = null;
+    for (let i = 0; i < 25 && !row; i++) {
+      row = await env.DB.prepare(
+        "SELECT action FROM audit_log WHERE target_type = 'environment' AND target_id = ?",
+      )
+        .bind(id)
+        .first<{ action: string }>();
+      if (!row) await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(row?.action).toBe("environment.created");
+  });
+});
