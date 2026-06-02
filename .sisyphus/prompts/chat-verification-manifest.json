@@ -1,0 +1,162 @@
+{
+  "project": "@agent-coordinator/chat",
+  "created": "2026-05-31",
+  "updated": "2026-05-31",
+  "description": "Multi-wave verification system for the chat package UI and integration. Each wave is self-contained — an agent should pull its wave file, execute, and produce evidence.",
+  "modeArchitecture": {
+    "note": "The package has THREE distinct modes, not two. Each verification wave must use the correct mode.",
+    "modes": [
+      {
+        "name": "mock",
+        "activation": "default (no env var) — npm run dev",
+        "adapter": "mock-adapter.ts",
+        "produces": ["text", "reasoning", "agentctl-tool"],
+        "useInWaves": ["wave-1", "wave-2"]
+      },
+      {
+        "name": "demo",
+        "activation": "VITE_DEMO_MODE=true — npm run dev:demo",
+        "adapter": "demo-adapter.ts (+ pages/index.tsx replay logic)",
+        "produces": "ALL 16 card types from SAMPLE_CONVERSATION",
+        "useInWaves": ["wave-3"]
+      },
+      {
+        "name": "real",
+        "activation": "VITE_CHAT_MODE=real — npm run dev:real",
+        "adapter": "real-adapter.ts (requires @agent-coordinator/sdk)",
+        "produces": "Live LLM output via SDK",
+        "useInWaves": ["wave-4"]
+      }
+    ]
+  },
+  "skillDependencies": {
+    "required": [
+      "agent-browser (OpenCode — Playwright-based browser automation CLI)",
+      "playwright-best-practices (Currents-dev — Playwright patterns and best practices)"
+    ],
+    "recommended": [
+      "assistant-ui (project-local)",
+      "vitest (project-local)"
+    ]
+  },
+  "waves": [
+    {
+      "id": "wave-1",
+      "file": "wave-1-visual-baseline.txt",
+      "description": "Establish visual baselines in mock mode — verify empty state, dark/light themes, message bubbles, responsive layout",
+      "mode": "mock",
+      "dependsOn": [],
+      "outcomes": [
+        "Baseline screenshots of all component states saved to .sisyphus/evidence/wave-1/",
+        "Catalog of visual regressions from expected polished-agent look",
+        "Dark mode / light mode rendering verification",
+        "Confirmation that streamdown markdown renders correctly"
+      ],
+      "headingToward": [
+        "Polished agent-chat feel (Claude/Codex/OpenCode-like)",
+        "Dark-first design with warm brown-red palette",
+        "Clean message bubbles with surface hierarchy",
+        "Graceful empty/welcome state with suggestions"
+      ],
+      "headingAgainst": [
+        "Unstyled raw HTML or unstyled text blocks",
+        "Broken layouts at common viewport sizes",
+        "Missing or broken tool-card rendering",
+        "CSS-in-JS hacks or inline style soup"
+      ]
+    },
+    {
+      "id": "wave-2",
+      "file": "wave-2-interaction-verification.txt",
+      "description": "Verify core interaction flows in mock mode: send, cancel, double-send prevention, scroll-to-bottom",
+      "mode": "mock",
+      "dependsOn": ["wave-1"],
+      "outcomes": [
+        "Send message → stream response flow verified end-to-end",
+        "Cancel mid-stream behavior verified (UI returns to stable state)",
+        "Double-send prevention verified",
+        "Scroll-to-bottom behavior verified on message arrival"
+      ],
+      "headingToward": [
+        "Real-time streaming feel (token-by-token arrival)",
+        "Responsive controls that react to generation state",
+        "Smooth scroll anchoring that keeps user oriented",
+        "Deterministic test outcomes for every interaction path"
+      ],
+      "headingAgainst": [
+        "Stale UI state after cancel (dangling spinners, partial content)",
+        "Double-send or duplicate message bugs",
+        "Scroll position jumping on new messages",
+        "Hidden error states that should surface to user"
+      ]
+    },
+    {
+      "id": "wave-3",
+      "file": "wave-3-tool-card-rendering.txt",
+      "description": "Verify all 16+ tool card types render correctly in demo mode (which replays sample-conversation.ts)",
+      "mode": "demo",
+      "dependsOn": ["wave-1"],
+      "outcomes": [
+        "Every tool card type in sample-conversation.ts renders correctly",
+        "Reasoning blocks expand/collapse with correct metadata",
+        "File read/edit/create cards show correct line counts and diffs",
+        "Terminal cards show stdout/stderr/exit codes correctly",
+        "Interactive question cards render options with correct labels",
+        "Error cards show message and optional stack traces",
+        "Sub-agent and skill-load cards show correct status indicators"
+      ],
+      "headingToward": [
+        "Tool results that feel informative and professional",
+        "Collapsible sections for long tool output",
+        "Distinct visual treatment for each card type",
+        "Empty/null-safe rendering for optional fields"
+      ],
+      "headingAgainst": [
+        "Tool cards that look identical or generic",
+        "Missing data fields causing layout collapse",
+        "Long stdout/result text overflowing card boundaries",
+        "Missing or incorrect status badges"
+      ]
+    },
+    {
+      "id": "wave-4",
+      "file": "wave-4-integration-verification.txt",
+      "description": "Verify mode switching (mock↔real), SDK integration prerequisites, and guardrail enforcement",
+      "mode": "mock + real",
+      "dependsOn": ["wave-2", "wave-3"],
+      "outcomes": [
+        "Mock mode runs complete conversation without backend",
+        "Real mode connects to SDK and streams live responses (with API key)",
+        "Mode switching doesn't break component render paths",
+        "Package guardrails verified: no auth, no sidebar, no multi-session"
+      ],
+      "headingToward": [
+        "Seamless mock↔real swap at the runtime layer",
+        "Deterministic mock behavior for reliable testing",
+        "Self-contained package that doesn't leak dependencies",
+        "Clean mode switch via VITE_CHAT_MODE env var"
+      ],
+      "headingAgainst": [
+        "Backend coupling in mock mode",
+        "Mock data leakage into real mode",
+        "Auth or session state management in this phase",
+        "Cross-package dependency creep (root workspace changes)"
+      ]
+    }
+  ],
+  "inputs": {
+    "targetPackage": "packages/chat/",
+    "testFramework": "vitest (happy-dom)",
+    "componentLibrary": "assistant-ui/react v0.12.28",
+    "markdownRenderer": "streamdown v2.5.0 (with @streamdown/math and @streamdown/mermaid plugins)",
+    "framework": "Void React Pages (Cloudflare SPA target)",
+    "styling": "Tailwind v4",
+    "evidenceDir": ".sisyphus/evidence/",
+    "planReference": ".sisyphus/plans/separate-chat-page-bootstrap.md",
+    "siblingDependencies": [
+      "packages/sdk (browser client)",
+      "packages/assistant-adapter (real adapter factory)",
+      "packages/tool-renderers (tool result summaries)"
+    ]
+  }
+}

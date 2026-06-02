@@ -100,6 +100,30 @@
 - `config.ts` already existed with `getChatConfig()` + `setChatMode()` + `RealModeConfig` — just needed a `getChatMode()` convenience export
 - `VITE_CHAT_MODE` env var is the mechanism; mock is default (no env var), real requires `VITE_CHAT_MODE=real`
 - `getChatMode()` uses `import.meta.env.VITE_CHAT_MODE` which is baked at Vite build time — mode switch requires dev server restart
-- `vitest` caches modules across `await import()` calls; `vi.stubEnv` + fresh `import` works for testing env-var-dependent config
+- `vitest` caches modules across `await import(use the skill dogfood
+
+Run a full exploratory QA pass on [PASTE URL] covering [e.g. "signup + checkout flows only"].
+
+CRITICAL — enable browser session recording: before starting, run `hermes recording start --output ~/.hermes/browser_recordings/` to capture a video of the entire session. Keep recording active until the final summary.
+
+DOGFOOD INSTRUCTIONS:
+- Navigate through every page/flow in the scope. After each navigation, open the browser console and log any errors, warnings, or network failures.
+- Test every form/interactive element with valid inputs first, then invalid/empty/malformed inputs (e.g. empty strings, long text >500 chars, special characters, SQL-like injection patterns).
+- Cover edge cases: empty states (no data), loading states, error toasts, 404/500 pages, responsiveness at 1280px and 375px widths.
+- For each issue found, classify by severity (Critical / High / Medium / Low / Info) and category (Functional / UI / Accessibility / Security / Console Error / Performance).
+- Save all screenshots and the final report.md to [e.g. ./qa-run] (default: ./dogfood-output).
+
+When done:
+1. Stop the recording and note the exact path of the video file from ~/.hermes/browser_recordings/.
+2. Write a one-paragraph executive summary covering total issues found, severity breakdown, and top 2-3 actionable findings.
+3. Output the final report path and the video file path in a single visible line.)` calls; `vi.stubEnv` + fresh `import` works for testing env-var-dependent config
 - `getChatMode()` returns `"mock"` for any `VITE_CHAT_MODE` value other than `"real"` — fail-closed, not fail-open
 - `mode-guard.test.ts` verifies: default mock, explicit real, mock runs without backend, mock adapter doesn't export SDK symbols, config caching
+
+## Void Agent Integration (for next iteration)
+- `npx void init --agents` detects Claude/Cursor/Codex/Gemini and symlinks Void skills + writes MCP config automatically
+- Two skills shipped: `void` (main dev workflow) and `migrate-vite-cloudflare-to-void`
+- `npx void mcp` — stdio MCP server with `list_pages`, `get_page`, `search_docs` tools
+- Manual for Claude: `claude mcp add void -- npx void mcp`
+- Void handlers use Hono internally — `defineMiddleware`, `defineHandler`, all `hono/*` packages work
+- Could wire `npx void mcp` into this repo's agent config for context-aware Void docs during development

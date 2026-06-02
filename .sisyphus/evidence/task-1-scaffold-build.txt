@@ -1,0 +1,48 @@
+npm warn Unknown user config "store-dir". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> @agent-coordinator/chat@0.1.0 build
+> vite build
+
+vite v8.0.14 building void_worker environment for production...
+[2Ktransforming...✓ 65 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/ssr/wrangler.json                          1.25 kB │ gzip:   0.66 kB
+dist/ssr/.vite/manifest.json                    3.18 kB │ gzip:   0.58 kB
+dist/ssr/assets/layout-Dbsp3MZE.css             6.91 kB │ gzip:   2.18 kB
+dist/ssr/assets/react-B9Yom4eN.js               0.09 kB │ gzip:   0.09 kB
+dist/ssr/assets/client-D0GmTO1i.js              0.09 kB │ gzip:   0.09 kB
+dist/ssr/assets/layout-CNwFihQF.js              0.32 kB │ gzip:   0.22 kB
+dist/ssr/islands-client.js                      0.64 kB │ gzip:   0.36 kB
+dist/ssr/assets/context-CBGCQE3p-GU1ak8HC.js    0.74 kB │ gzip:   0.32 kB
+dist/ssr/assets/chunk-FDOR9p9I.js               1.14 kB │ gzip:   0.57 kB
+dist/ssr/assets/jsx-runtime-CzvpX4gW.js         1.40 kB │ gzip:   0.65 kB
+dist/ssr/assets/pages-BXlywaZy.js               1.64 kB │ gzip:   0.59 kB
+dist/ssr/assets/react-dom-BfhPUT4i.js           6.55 kB │ gzip:   1.94 kB
+dist/ssr/pages-client.js                       14.99 kB │ gzip:   3.87 kB
+dist/ssr/assets/react-mGMuLX75.js              15.59 kB │ gzip:   4.28 kB
+dist/ssr/assets/client-JlxaBHPU.js             36.53 kB │ gzip:   9.01 kB
+dist/ssr/assets/client-DzK30zdO.js            464.17 kB │ gzip:  87.89 kB
+dist/ssr/index.js                             532.32 kB │ gzip: 110.92 kB
+
+✓ built in 138ms
+vite v8.0.14 building client environment for production...
+[2Ktransforming...✓ 23 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/client/.assetsignore                        0.02 kB
+dist/client/.vite/manifest.json                  2.36 kB │ gzip:  0.50 kB
+dist/client/assets/layout-Dbsp3MZE.css           6.91 kB │ gzip:  2.18 kB
+dist/client/assets/react-BJY_F9wk.js             0.05 kB │ gzip:  0.07 kB
+dist/client/assets/client-BvyA0sIk.js            0.06 kB │ gzip:  0.07 kB
+dist/client/assets/layout-CUDIkPs5.js            0.14 kB │ gzip:  0.14 kB
+dist/client/assets/jsx-runtime-BpRO-UL9.js       0.42 kB │ gzip:  0.29 kB
+dist/client/assets/chunk-Bh1tDfsg.js             0.56 kB │ gzip:  0.36 kB
+dist/client/assets/islands-client-VkSHDL0m.js    0.68 kB │ gzip:  0.38 kB
+dist/client/assets/pages-B_zag1cS.js             1.00 kB │ gzip:  0.45 kB
+dist/client/assets/pages-client-D5J3R-h7.js      7.46 kB │ gzip:  2.79 kB
+dist/client/assets/react-DwdvQi08.js             7.52 kB │ gzip:  2.87 kB
+dist/client/assets/preload-helper-BjIp5zWo.js   18.83 kB │ gzip:  6.67 kB
+dist/client/assets/client-B4IyNQ8t.js          182.36 kB │ gzip: 57.33 kB
+
+✓ built in 71ms

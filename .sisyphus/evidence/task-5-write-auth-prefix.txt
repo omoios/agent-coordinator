@@ -1,0 +1,57 @@
+Task 5: write-auth TENANT_ prefix hardening
+================================================
+
+Date: 2026-05-31
+Branch: (current)
+Status: COMPLETE
+
+Changes
+-------
+1. write-auth.js — ported from multi-tenant-model-analysis branch and hardened:
+   - ESM module format (was CJS; root package.json has "type": "module")
+   - TENANT_-prefixed env vars with precedence over direct vars
+   - --dry-run: preview changes without writing
+   - --cleanup: removes stale API entries not backed by env vars (preserves OAuth)
+   - --smoke <model>: test prompt via OpenCode HTTP API with PASS/FAIL/timing
+   - Atomic write with 0600 permissions (tmp file + rename)
+   - Key values redacted in all stdout/stderr output (mask() + redact())
+
+2. entrypoint.py — start_opencode():
+   - write-auth called after _setup_openai_oauth() (OAuth entries preserved)
+   - On snapshot_restore boot mode: passes --cleanup flag
+   - Non-blocking: logs warning on failure, continues startup
+
+3. tests/test_write_auth.py — 21 tests:
+   - TestTenantPrecedence: TENANT_ wins, direct fallback, both-set warning
+   - TestDryRun: no file written, redacted keys shown
+   - TestCleanup: stale removed, OAuth preserved, backed kept, dry-run combo
+   - TestAtomicWrite: 0600 permissions, no tmp file left
+   - TestRedaction: stdout/stderr never contain raw keys (all modes)
+   - TestMergePreservesOAuth: existing OAuth preserved on merge
+   - TestEntrypointIntegration: correct args for fresh vs snapshot_restore
+   - TestNoSecretsInOutput: parametrized across all modes
+
+Test Results
+------------
+21/21 new tests PASS
+306/307 total tests PASS (1 pre-existing failure in test_codex_auth_plugin_setup unrelated)
+
+Files Changed
+-------------
+- packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/bin/write-auth.js
+- packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/entrypoint.py
+- packages/sandbox-runtime/tests/test_write_auth.py (new)
+
+Provider Mapping
+----------------
+[TENANT_]ANTHROPIC_API_KEY   → anthropic
+[TENANT_]OPENAI_API_KEY      → openai
+[TENANT_]FIREWORKS_API_KEY   → fireworks-ai
+[TENANT_]GEMINI_API_KEY      → google
+[TENANT_]GROQ_API_KEY        → groq
+[TENANT_]OPENROUTER_API_KEY  → openrouter
+[TENANT_]DEEPSEEK_API_KEY    → deepseek
+[TENANT_]TOGETHER_API_KEY    → together
+[TENANT_]ZAI_API_KEY         → zai-coding-plan
+[TENANT_]OLLAMA_API_KEY      → ollama-cloud
+OPENAI_OAUTH_REFRESH_TOKEN   → openai (oauth sentinel)
