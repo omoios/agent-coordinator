@@ -9,6 +9,8 @@ const statement = {
   session: ["create", "read", "update", "delete"],
   project: ["create", "read", "update", "delete"],
   billing: ["manage"],
+  secret: ["read_metadata", "use_runtime", "create", "update", "delete"],
+  environment: ["read", "use", "create", "update", "delete"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -22,6 +24,8 @@ export const owner = ac.newRole({
   session: ["create", "read", "update", "delete"],
   project: ["create", "read", "update", "delete"],
   billing: ["manage"],
+  secret: ["read_metadata", "use_runtime", "create", "update", "delete"],
+  environment: ["read", "use", "create", "update", "delete"],
 });
 
 export const admin = ac.newRole({
@@ -32,10 +36,14 @@ export const admin = ac.newRole({
   session: ["create", "read", "update"],
   project: ["create", "read", "update"],
   billing: ["manage"],
+  secret: ["read_metadata", "create", "update", "delete"],
+  environment: ["read", "use", "create", "update", "delete"],
 });
 
 export const member = ac.newRole({
   session: ["read"],
   project: ["read"],
   team: ["read"],
+  secret: ["read_metadata"],
+  environment: ["read", "use"],
 });

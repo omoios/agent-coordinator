@@ -324,6 +324,24 @@ async function requireAuth(
   }
 }
 
+// Layered org-role gate. Runs AFTER requireAuth (which set organizationId+userId).
+// Fails closed: no membership OR role not in `allowed` => 403.
+async function requireOrgRole(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+  allowed: readonly string[],
+): Promise<Response | undefined> {
+  const organizationId = c.get("organizationId");
+  const userId = c.get("userId");
+  const db = createDb(c.env.DB);
+  const membership = await db.query.member.findFirst({
+    where: and(eq(member.organizationId, organizationId), eq(member.userId, userId)),
+  });
+  if (!membership || !allowed.includes(membership.role)) {
+    return c.json({ error: "insufficient_role", required: allowed }, 403);
+  }
+  return undefined;
+}
+
 app.get("/api/me", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
@@ -971,6 +989,8 @@ app.get("/api/secrets", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("secrets:read")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireOrgRole(c, ["owner", "admin", "member"]);
+  if (roleError) return roleError;
 
   try {
     const db = createDb(c.env.DB);
@@ -1011,6 +1031,8 @@ app.put("/api/secrets/:key", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("secrets:write")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  if (roleError) return roleError;
 
   let body: { value: string; excluded_repos?: string[] };
   try {
@@ -1104,6 +1126,8 @@ app.delete("/api/secrets/:key", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("secrets:write")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireOrgRole(c, ["owner", "admin"]);
+  if (roleError) return roleError;
 
   const db = createDb(c.env.DB);
   const secretRepo = createSecretRepo(db);

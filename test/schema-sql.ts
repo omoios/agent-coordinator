@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS \`invitation\` (
   \`expires_at\` integer NOT NULL,
   \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
   \`inviter_id\` text NOT NULL,
+  \`team_id\` text,
   FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
   FOREIGN KEY (\`inviter_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
 );
@@ -77,6 +78,27 @@ CREATE TABLE IF NOT EXISTS \`member\` (
 );
 CREATE INDEX IF NOT EXISTS \`member_organizationId_idx\` ON \`member\` (\`organization_id\`);
 CREATE INDEX IF NOT EXISTS \`member_userId_idx\` ON \`member\` (\`user_id\`);
+
+CREATE TABLE IF NOT EXISTS \`team\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`name\` text NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`created_at\` integer NOT NULL,
+  \`updated_at\` integer,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE INDEX IF NOT EXISTS \`team_organizationId_idx\` ON \`team\` (\`organization_id\`);
+
+CREATE TABLE IF NOT EXISTS \`team_member\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`team_id\` text NOT NULL,
+  \`user_id\` text NOT NULL,
+  \`created_at\` integer NOT NULL,
+  FOREIGN KEY (\`team_id\`) REFERENCES \`team\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE INDEX IF NOT EXISTS \`team_member_teamId_idx\` ON \`team_member\` (\`team_id\`);
+CREATE INDEX IF NOT EXISTS \`team_member_userId_idx\` ON \`team_member\` (\`user_id\`);
 
 CREATE TABLE IF NOT EXISTS \`session\` (
   \`id\` text PRIMARY KEY NOT NULL,
