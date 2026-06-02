@@ -1,0 +1,214 @@
+/**
+ * Shared test schema. The drizzle migrations are not auto-applied in the
+ * vitest-pool-workers setup, so tests create the schema explicitly in their
+ * beforeAll. This is the single source of truth (previously inlined in
+ * route.test.ts). All statements use IF NOT EXISTS so it is safe to apply
+ * across the shared (isolatedStorage: false) D1.
+ *
+ * Keep in sync with src/db/{auth-schema,app-schema}.ts + drizzle/*.sql.
+ */
+export const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS \`user\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`name\` text NOT NULL,
+  \`email\` text NOT NULL,
+  \`email_verified\` integer DEFAULT false NOT NULL,
+  \`image\` text,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`updated_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`role\` text DEFAULT 'user',
+  \`banned\` integer DEFAULT false,
+  \`ban_reason\` text,
+  \`ban_expires\` integer
+);
+CREATE UNIQUE INDEX IF NOT EXISTS \`user_email_unique\` ON \`user\` (\`email\`);
+
+CREATE TABLE IF NOT EXISTS \`organization\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`name\` text NOT NULL,
+  \`slug\` text NOT NULL,
+  \`logo\` text,
+  \`created_at\` integer NOT NULL,
+  \`metadata\` text
+);
+CREATE UNIQUE INDEX IF NOT EXISTS \`organization_slug_unique\` ON \`organization\` (\`slug\`);
+
+CREATE TABLE IF NOT EXISTS \`account\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`account_id\` text NOT NULL,
+  \`provider_id\` text NOT NULL,
+  \`user_id\` text NOT NULL,
+  \`access_token\` text,
+  \`refresh_token\` text,
+  \`id_token\` text,
+  \`access_token_expires_at\` integer,
+  \`refresh_token_expires_at\` integer,
+  \`scope\` text,
+  \`password\` text,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`updated_at\` integer NOT NULL,
+  FOREIGN KEY (\`user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE INDEX IF NOT EXISTS \`account_userId_idx\` ON \`account\` (\`user_id\`);
+
+CREATE TABLE IF NOT EXISTS \`invitation\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`email\` text NOT NULL,
+  \`role\` text,
+  \`status\` text DEFAULT 'pending' NOT NULL,
+  \`expires_at\` integer NOT NULL,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`inviter_id\` text NOT NULL,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`inviter_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE INDEX IF NOT EXISTS \`invitation_organizationId_idx\` ON \`invitation\` (\`organization_id\`);
+CREATE INDEX IF NOT EXISTS \`invitation_email_idx\` ON \`invitation\` (\`email\`);
+
+CREATE TABLE IF NOT EXISTS \`member\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`user_id\` text NOT NULL,
+  \`role\` text DEFAULT 'member' NOT NULL,
+  \`created_at\` integer NOT NULL,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE INDEX IF NOT EXISTS \`member_organizationId_idx\` ON \`member\` (\`organization_id\`);
+CREATE INDEX IF NOT EXISTS \`member_userId_idx\` ON \`member\` (\`user_id\`);
+
+CREATE TABLE IF NOT EXISTS \`session\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`expires_at\` integer NOT NULL,
+  \`token\` text NOT NULL,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`updated_at\` integer NOT NULL,
+  \`ip_address\` text,
+  \`user_agent\` text,
+  \`user_id\` text NOT NULL,
+  \`active_organization_id\` text,
+  \`impersonated_by\` text,
+  FOREIGN KEY (\`user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE UNIQUE INDEX IF NOT EXISTS \`session_token_unique\` ON \`session\` (\`token\`);
+CREATE INDEX IF NOT EXISTS \`session_userId_idx\` ON \`session\` (\`user_id\`);
+
+CREATE TABLE IF NOT EXISTS \`verification\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`identifier\` text NOT NULL,
+  \`value\` text NOT NULL,
+  \`expires_at\` integer NOT NULL,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`updated_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS \`verification_identifier_idx\` ON \`verification\` (\`identifier\`);
+
+CREATE TABLE IF NOT EXISTS \`session_index\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`created_by_user_id\` text NOT NULL,
+  \`title\` text NOT NULL,
+  \`status\` text DEFAULT 'active' NOT NULL,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`updated_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`created_by_user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE INDEX IF NOT EXISTS \`session_index_organization_id_idx\` ON \`session_index\` (\`organization_id\`);
+
+CREATE TABLE IF NOT EXISTS \`audit_log\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`user_id\` text NOT NULL,
+  \`action\` text NOT NULL,
+  \`target_type\` text NOT NULL,
+  \`target_id\` text NOT NULL,
+  \`metadata\` text,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE INDEX IF NOT EXISTS \`audit_log_org_created_idx\` ON \`audit_log\` (\`organization_id\`,\`created_at\`);
+
+CREATE TABLE IF NOT EXISTS \`tenant_secret\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`key\` text NOT NULL,
+  \`encrypted_value\` text NOT NULL,
+  \`key_version\` integer DEFAULT 1 NOT NULL,
+  \`key_id\` text NOT NULL,
+  \`iv\` text NOT NULL,
+  \`tag\` text NOT NULL,
+  \`repo_owner\` text,
+  \`repo_name\` text,
+  \`excluded_repos\` text,
+  \`created_by_user_id\` text NOT NULL,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`updated_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`created_by_user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_org_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`key\`) WHERE \`repo_owner\` IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_repo_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`repo_owner\`,\`repo_name\`,\`key\`) WHERE \`repo_owner\` IS NOT NULL;
+CREATE INDEX IF NOT EXISTS \`tenant_secret_organization_id_idx\` ON \`tenant_secret\` (\`organization_id\`);
+CREATE INDEX IF NOT EXISTS \`tenant_secret_repo_scope_idx\` ON \`tenant_secret\` (\`organization_id\`,\`repo_owner\`,\`repo_name\`);
+
+CREATE TABLE IF NOT EXISTS \`apikey\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`config_id\` text DEFAULT 'default' NOT NULL,
+  \`name\` text,
+  \`start\` text,
+  \`reference_id\` text NOT NULL,
+  \`prefix\` text,
+  \`key\` text NOT NULL,
+  \`refill_interval\` integer,
+  \`refill_amount\` integer,
+  \`last_refill_at\` integer,
+  \`enabled\` integer DEFAULT true,
+  \`rate_limit_enabled\` integer DEFAULT true,
+  \`rate_limit_time_window\` integer DEFAULT 86400000,
+  \`rate_limit_max\` integer DEFAULT 10,
+  \`request_count\` integer DEFAULT 0,
+  \`remaining\` integer,
+  \`last_request\` integer,
+  \`expires_at\` integer,
+  \`created_at\` integer NOT NULL,
+  \`updated_at\` integer NOT NULL,
+  \`permissions\` text,
+  \`metadata\` text
+);
+CREATE INDEX IF NOT EXISTS \`apikey_configId_idx\` ON \`apikey\` (\`config_id\`);
+CREATE INDEX IF NOT EXISTS \`apikey_referenceId_idx\` ON \`apikey\` (\`reference_id\`);
+CREATE INDEX IF NOT EXISTS \`apikey_key_idx\` ON \`apikey\` (\`key\`);
+
+CREATE TABLE IF NOT EXISTS \`github_installation\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`installation_id\` integer NOT NULL,
+  \`account_login\` text NOT NULL,
+  \`account_type\` text NOT NULL,
+  \`repository_selection\` text NOT NULL,
+  \`suspended_at\` integer,
+  \`created_by_user_id\` text NOT NULL,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`updated_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`created_by_user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE UNIQUE INDEX IF NOT EXISTS \`github_installation_installation_id_uidx\` ON \`github_installation\` (\`installation_id\`);
+CREATE INDEX IF NOT EXISTS \`github_installation_org_idx\` ON \`github_installation\` (\`organization_id\`);
+CREATE INDEX IF NOT EXISTS \`github_installation_account_idx\` ON \`github_installation\` (\`account_login\`);
+
+CREATE TABLE IF NOT EXISTS \`installation_repository\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`installation_id\` integer NOT NULL,
+  \`repo_owner\` text NOT NULL,
+  \`repo_name\` text NOT NULL,
+  \`github_repo_id\` integer,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  FOREIGN KEY (\`installation_id\`) REFERENCES \`github_installation\`(\`installation_id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE UNIQUE INDEX IF NOT EXISTS \`installation_repository_repo_uidx\` ON \`installation_repository\` (\`installation_id\`,\`repo_owner\`,\`repo_name\`);
+CREATE INDEX IF NOT EXISTS \`installation_repository_owner_name_idx\` ON \`installation_repository\` (\`repo_owner\`,\`repo_name\`);
+`;
