@@ -119,6 +119,13 @@ const rootLog = createLogger("router");
 // context for downstream forwards, echo it back to the caller, and emit one
 // wide `http.request` event per request. See src/lib/correlation.ts.
 app.use("*", async (c, next) => {
+  // Local dev (and tests) have no real Hyperdrive proxy, so a pg pool cached
+  // across requests reuses dead per-request sockets and the worker hangs
+  // ("code had hung"). Force per-request pools by setting the same flag the
+  // test harness uses. Production omits ALLOW_LOCAL_ORIGIN, so caching stays on.
+  if (isLocalDevEnvironment(c.env)) {
+    (globalThis as { __PG_NO_POOL_CACHE__?: boolean }).__PG_NO_POOL_CACHE__ = true;
+  }
   const correlation = correlationFromHeaders(new Headers(c.req.raw.headers));
   const log = rootLog.child({
     trace_id: correlation.trace_id,

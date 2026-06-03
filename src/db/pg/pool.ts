@@ -89,11 +89,14 @@ export function getPgDb(connectionString: string): PgDatabase {
   // Neon). A `pg.Pool` connection opened in one request's IO context cannot be
   // reused from a later request's context in workerd: `pool.query()` checks out
   // that idle socket and the I/O never completes, so the request hangs and the
-  // runtime cancels it ("code had hung"). The test harness therefore sets
-  // `globalThis.__PG_NO_POOL_CACHE__ = true` (see test/helpers/pg-no-pool-cache.ts)
-  // so each request gets a fresh, self-contained pool — matching withPgDb's
-  // per-request semantics. Production never sets the flag, so caching is intact.
-  const noCache = (globalThis as { __PG_NO_POOL_CACHE__?: boolean }).__PG_NO_POOL_CACHE__ === true;
+  // runtime cancels it ("code had hung"). The test harness sets
+  // `globalThis.__PG_NO_POOL_CACHE__ = true` (test/helpers/pg-no-pool-cache.ts),
+  // and local `wrangler dev` sets it from ALLOW_LOCAL_ORIGIN in src/index.ts —
+  // both give each request a fresh per-request pool. Production never sets the
+  // flag (it has a real Hyperdrive proxy keeping connections valid across
+  // requests), so caching stays intact there.
+  const noCache =
+    (globalThis as { __PG_NO_POOL_CACHE__?: boolean }).__PG_NO_POOL_CACHE__ === true;
 
   let pool = noCache ? undefined : pools.get(connectionString);
 
