@@ -1,0 +1,123 @@
+import { Check } from "lucide-react";
+import { GithubIcon } from "@/components/github-icon";
+import { AppShell, PageBody } from "@/components/app-shell";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { DEMO_REPOS } from "@/lib/demo-data";
+
+const ENABLES = [
+  "Read repository contents",
+  "Create branches",
+  "Open draft pull requests",
+  "Update checks and statuses",
+];
+
+function CheckRow({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-2 text-sm">
+      <Check className="size-4 shrink-0 text-emerald-500" />
+      <span>{children}</span>
+    </div>
+  );
+}
+
+export default function OnboardingGithubPage() {
+  return (
+    <AppShell active="onboarding" title="GitHub Setup">
+      <PageBody className="space-y-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>Account</CardTitle>
+            <CardDescription>Your identity on the control plane.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <CheckRow>Signed in as Kevin Hill</CheckRow>
+            <CheckRow>
+              GitHub account linked: <span className="font-medium">@kevin</span>
+            </CheckRow>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Repository Access</CardTitle>
+            <CardDescription>
+              The GitHub App grants scoped, revocable access to selected repos.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-2">
+              <CheckRow>
+                GitHub App installed on: <span className="font-medium">autoworkz</span>
+              </CheckRow>
+              <CheckRow>Repositories synced</CheckRow>
+            </div>
+            <div className="rounded-md border border-border/60 p-4 text-sm text-muted-foreground">
+              Not installed yet? Install the GitHub App to let agents read code,
+              create branches, and open pull requests on your behalf.
+            </div>
+            <Button asChild>
+              <a href="#">
+                <GithubIcon className="size-4" />
+                Install GitHub App
+              </a>
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>What this enables</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <ul className="space-y-2">
+              {ENABLES.map((item) => (
+                <li key={item} className="flex items-center gap-2 text-sm">
+                  <Check className="size-4 shrink-0 text-emerald-500" />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-sm text-muted-foreground">
+              Agents will not merge PRs unless enabled later.
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Connected Repositories</CardTitle>
+            <CardDescription>{DEMO_REPOS.length} repositories synced.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-1">
+            {DEMO_REPOS.map((repo) => (
+              <div
+                key={repo.id}
+                className="flex items-center justify-between gap-3 rounded-md px-2 py-2 hover:bg-muted/40"
+              >
+                <div className="flex items-center gap-2 text-sm">
+                  <Check className="size-4 shrink-0 text-emerald-500" />
+                  <span className="font-medium">{repo.fullName}</span>
+                </div>
+                <Badge variant="outline">{repo.branch}</Badge>
+              </div>
+            ))}
+          </CardContent>
+          <CardFooter className="justify-end">
+            <Button asChild>
+              <a href="/start">Continue to Start</a>
+            </Button>
+          </CardFooter>
+        </Card>
+      </PageBody>
+    </AppShell>
+  );
+}

@@ -5,7 +5,7 @@ import { eq, and, desc, asc, sql } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
 import { resolveContext } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
-import { createAuditLogger, AuditActions } from "./lib/audit";
+import { createAuditLogger, AuditActions, buildApprovalGrantedAudit } from "./lib/audit";
 import { isLocalDevEnvironment } from "./lib/debug-action-gate";
 import { createDb } from "./db/schema";
 import { withPgDb } from "./db/pg/client";
@@ -1194,21 +1194,20 @@ app.post("/api/runs/:id/approval", async (c) => {
       decision,
       organization_id: organizationId,
     });
-    // Audit only actual grants — "changes_requested" / "discarded" are not
-    // approvals. Awaited-but-swallowed: must not fail a recorded decision.
-    if (decision === "approved") {
+    // Audit only actual grants — the approved-only gate lives in
+    // buildApprovalGrantedAudit (pure, unit-tested): "changes_requested" /
+    // "discarded" return null. Awaited-but-swallowed: must not fail a recorded
+    // decision.
+    const approvalAudit = buildApprovalGrantedAudit({
+      decision,
+      organizationId,
+      userId: c.get("userId"),
+      runId: id,
+      reviewerApiKeyId: c.get("apiKeyId"),
+    });
+    if (approvalAudit) {
       try {
-        await createAuditLogger(createDb(c.env.DB)).log({
-          organizationId,
-          userId: c.get("userId"),
-          action: AuditActions.APPROVAL_GRANTED,
-          targetType: "run",
-          targetId: id,
-          metadata: JSON.stringify({
-            decision,
-            reviewerApiKeyId: c.get("apiKeyId") ?? null,
-          }),
-        });
+        await createAuditLogger(createDb(c.env.DB)).log(approvalAudit);
       } catch {
         // audit must not block the approval
       }

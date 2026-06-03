@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Eye, EyeOff, Copy } from "lucide-react";
 import { GithubIcon } from "../src/components/github-icon.js";
-import { AccountNav } from "../src/components/account-nav.js";
+import { AppShell } from "../src/components/app-shell.js";
 import { Button } from "../src/components/ui/button.js";
 import { Badge } from "../src/components/ui/badge.js";
 import {
@@ -72,8 +72,7 @@ export default function AccountPage() {
   const signedIn = user.state === "ready" && user.data;
 
   return (
-    <div className="min-h-screen bg-background">
-      <AccountNav active="/account" />
+    <AppShell active="account" title="Account">
       <div className="mx-auto flex max-w-2xl flex-col gap-6 px-6 py-12">
         {user.state === "loading" && <p className="text-sm text-muted-foreground">Loading your account…</p>}
 
@@ -176,7 +175,7 @@ export default function AccountPage() {
           <p className="text-sm text-destructive">Could not load your session: {user.message}</p>
         )}
       </div>
-    </div>
+    </AppShell>
   );
 }
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Lock, Globe, Plus, RefreshCw } from "lucide-react";
-import { AccountNav } from "../src/components/account-nav.js";
+import { AppShell } from "../src/components/app-shell.js";
 import { Button } from "../src/components/ui/button.js";
 import { Input } from "../src/components/ui/input.js";
 import { Label } from "../src/components/ui/label.js";
@@ -58,8 +58,7 @@ export default function ReposPage() {
   const notLinked = load.state === "error" && (load.status === 404 || load.status === 401);
 
   return (
-    <div className="min-h-screen bg-background">
-      <AccountNav active="/repos" />
+    <AppShell active="repos" title="Repositories">
       <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-12">
         <Card>
           <CardHeader>
@@ -152,6 +151,6 @@ export default function ReposPage() {
           </CardContent>
         </Card>
       </div>
-    </div>
+    </AppShell>
   );
 }

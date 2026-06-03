@@ -103,3 +103,36 @@ export function buildSandboxStartedAudit(input: SandboxStartedInput): AuditEvent
     }),
   };
 }
+
+/** Inputs the run.approval_granted audit needs from the approval route. */
+export type ApprovalGrantedInput = {
+  /** The recorded decision; one of RUN_DECISIONS. */
+  decision: string;
+  organizationId: string;
+  userId: string;
+  /** The run id being decided on. */
+  runId: string;
+  reviewerApiKeyId?: string | null;
+};
+
+/**
+ * Build the `run.approval_granted` audit event, or `null` when the decision is
+ * NOT an actual grant. `changes_requested` / `discarded` are recorded review
+ * decisions but they are not approvals, so they emit no grant row. Pure +
+ * exported so the approved-only gate is unit-testable without the Postgres-backed
+ * approval route (which otherwise gates the only test of this invariant).
+ */
+export function buildApprovalGrantedAudit(input: ApprovalGrantedInput): AuditEvent | null {
+  if (input.decision !== "approved") return null;
+  return {
+    organizationId: input.organizationId,
+    userId: input.userId,
+    action: AuditActions.APPROVAL_GRANTED,
+    targetType: "run",
+    targetId: input.runId,
+    metadata: JSON.stringify({
+      decision: input.decision,
+      reviewerApiKeyId: input.reviewerApiKeyId ?? null,
+    }),
+  };
+}
