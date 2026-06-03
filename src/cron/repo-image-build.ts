@@ -46,7 +46,7 @@ interface ActiveSession {
 
 // ── Cron Handler ───────────────────────────────────────────────────────────────
 export async function handleRepoImageCron(
-  event: ScheduledEvent,
+  event: ScheduledController,
   env: Env,
 ): Promise<void> {
   const startTime = Date.now();
