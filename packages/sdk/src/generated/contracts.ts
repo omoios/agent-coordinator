@@ -205,8 +205,6 @@ export interface EnvironmentSecretStatus {
   missing: string[];
 }
 
-export type EnvironmentList = EnvironmentProfile[];
-
 export interface RunRow {
   runId: string;
   tenantId: string;
@@ -260,4 +258,32 @@ export interface CreateApprovalBody {
 }
 
 export type RunList = RunRow[];
+
+export interface UsageTotals {
+  runs: number;
+  runtimeMs: number;
+  modelSpendUsd: number;
+}
+
+export interface UsageByRepo {
+  repo: string;
+  runs: number;
+  modelSpendUsd: number;
+  runtimeMs: number;
+}
+
+export interface UsageByKey {
+  apiKeyId: string | null;
+  name: string | null;
+  runs: number;
+  modelSpendUsd: number;
+  runtimeMs: number;
+}
+
+export interface UsageSummary {
+  organizationId: string;
+  totals: UsageTotals;
+  byRepo: UsageByRepo[];
+  byKey: UsageByKey[];
+}
 
