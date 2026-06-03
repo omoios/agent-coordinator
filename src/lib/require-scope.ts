@@ -83,3 +83,41 @@ export function requireScope(...required: string[]) {
     return c.json({ error: "insufficient_scope", required }, 403);
   };
 }
+
+/**
+ * Maps each api-key scope to the RBAC capability (resource:action from
+ * lib/permissions.ts) it implies. Used to bound a HUMAN's minted-key scope by their
+ * org role — a member should not be able to mint a key carrying a scope their role's
+ * capabilities don't cover. `null` = the scope has no capability equivalent and is
+ * enforced at its route instead (e.g. `audit:read` is owner-gated on GET /api/audit),
+ * so it is not bounded here.
+ */
+export const SCOPE_CAPABILITY: Record<KnownScope, { resource: string; action: string } | null> = {
+  "sessions:read": { resource: "session", action: "read" },
+  "sessions:write": { resource: "session", action: "create" },
+  "sessions:stop": { resource: "session", action: "stop" },
+  "sessions:connect": { resource: "session", action: "read" },
+  "runs:read": { resource: "run", action: "read" },
+  "runs:write": { resource: "run", action: "read" }, // no run:write capability exists; gate on run:read
+  "secrets:read": { resource: "secret", action: "read_metadata" },
+  "secrets:write": { resource: "secret", action: "create" },
+  "environments:read": { resource: "environment", action: "read" },
+  "environments:write": { resource: "environment", action: "create" },
+  "audit:read": null, // route-enforced (owner-only on GET /api/audit)
+  "keys:mint": { resource: "key", action: "create" },
+};
+
+/**
+ * Whether a principal whose role grants are `grants` may grant `scope` to a key it
+ * mints. Scopes with no capability mapping (null) are route-enforced and always
+ * grantable here. Pure — `grants` is a role's statement map (ROLE_STATEMENTS[role]).
+ */
+export function scopeGrantableByRole(
+  grants: Record<string, readonly string[]> | undefined,
+  scope: string,
+): boolean {
+  if (!isKnownScope(scope)) return false;
+  const cap = SCOPE_CAPABILITY[scope];
+  if (cap === null) return true; // route-enforced, not bounded at mint
+  return !!grants?.[cap.resource]?.includes(cap.action);
+}
