@@ -205,6 +205,8 @@ export interface EnvironmentSecretStatus {
   missing: string[];
 }
 
+export type EnvironmentList = EnvironmentProfile[];
+
 export interface RunRow {
   runId: string;
   tenantId: string;
