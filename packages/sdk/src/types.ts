@@ -12,6 +12,10 @@ export type {
   RunDecision,
   RunApproval,
   RunDetail,
+  UsageTotals,
+  UsageByRepo,
+  UsageByKey,
+  UsageSummary,
 } from "./generated/contracts.js";
 
 export type RepoSpec =

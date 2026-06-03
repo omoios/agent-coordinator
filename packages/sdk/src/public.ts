@@ -27,6 +27,7 @@ export { FilesResource } from "./files.js";
 export { RunsResource } from "./runs.js";
 export { SecretsResource } from "./secrets.js";
 export { Session, SessionsResource } from "./sessions.js";
+export { UsageResource } from "./usage.js";
 
 export type {
 	ApproveRunInput,
@@ -53,5 +54,9 @@ export type {
 	StreamStepEvent,
 	StreamTokenEvent,
 	StreamToolCallEvent,
+	UsageByKey,
+	UsageByRepo,
+	UsageSummary,
+	UsageTotals,
 	UserProfile,
 } from "./types.js";

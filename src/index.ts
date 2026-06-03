@@ -1003,6 +1003,101 @@ app.get("/api/runs", runsList as unknown as AppHandler);
 app.get("/api/runs/:id", runGet as unknown as AppHandler);
 app.post("/api/runs/:id/approval", runApproval as unknown as AppHandler);
 
+// ── Usage aggregation ───────────────────────────────────────────────────────
+// Org-scoped roll-up of the durable `agent_runs` records: totals + per-repo +
+// per-api-key. Read-derived from data that already exists — no billing invented.
+// Tenant isolation is enforced in SQL (tenant_id = caller's org) on every
+// aggregate, so an out-of-org principal sees nothing. `runs:read` gates scoped
+// keys (usage is a read view of runs); human + grandfathered keys pass.
+app.get("/api/usage", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("runs:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "run", "read");
+  if (roleError) return roleError;
+
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Usage store unavailable" }, 503);
+
+  const organizationId = c.get("organizationId");
+  try {
+    const summary = await withPgDb(conn, async (db) => {
+      const tenant = eq(agentRuns.tenantId, organizationId);
+
+      const totalsRows = await db
+        .select({
+          runs: sql<number>`count(*)::int`,
+          runtimeMs: sql<number>`coalesce(sum(${agentRuns.runtimeMs}), 0)::bigint`,
+          modelSpendUsd: sql<number>`coalesce(sum(${agentRuns.modelSpendUsd}), 0)::double precision`,
+        })
+        .from(agentRuns)
+        .where(tenant);
+
+      // "owner/name" grouping key; runs with no repo binding collapse to "unknown".
+      const repoKey = sql<string>`coalesce(${agentRuns.repoOwner} || '/' || ${agentRuns.repoName}, 'unknown')`;
+      const byRepoRows = await db
+        .select({
+          repo: repoKey,
+          runs: sql<number>`count(*)::int`,
+          runtimeMs: sql<number>`coalesce(sum(${agentRuns.runtimeMs}), 0)::bigint`,
+          modelSpendUsd: sql<number>`coalesce(sum(${agentRuns.modelSpendUsd}), 0)::double precision`,
+        })
+        .from(agentRuns)
+        .where(tenant)
+        .groupBy(repoKey)
+        .orderBy(desc(sql`coalesce(sum(${agentRuns.modelSpendUsd}), 0)`));
+
+      // Per-key roll-up. Left-join the apikey row only for the display name. The
+      // `api_key_id` already came from a run filtered to this org's `tenant_id`,
+      // so it is by construction one of the caller's own keys — name resolution
+      // cannot surface another tenant's key. (apikey has no org column; org lives
+      // in its metadata, so the run-level tenant filter is the isolation boundary.)
+      const byKeyRows = await db
+        .select({
+          apiKeyId: agentRuns.apiKeyId,
+          name: apikey.name,
+          runs: sql<number>`count(*)::int`,
+          runtimeMs: sql<number>`coalesce(sum(${agentRuns.runtimeMs}), 0)::bigint`,
+          modelSpendUsd: sql<number>`coalesce(sum(${agentRuns.modelSpendUsd}), 0)::double precision`,
+        })
+        .from(agentRuns)
+        .leftJoin(apikey, eq(apikey.id, agentRuns.apiKeyId))
+        .where(tenant)
+        .groupBy(agentRuns.apiKeyId, apikey.name)
+        .orderBy(desc(sql`coalesce(sum(${agentRuns.modelSpendUsd}), 0)`));
+
+      const t = totalsRows[0] ?? { runs: 0, runtimeMs: 0, modelSpendUsd: 0 };
+      return {
+        organizationId,
+        totals: {
+          runs: Number(t.runs),
+          runtimeMs: Number(t.runtimeMs),
+          modelSpendUsd: Number(t.modelSpendUsd),
+        },
+        byRepo: byRepoRows.map((r) => ({
+          repo: r.repo,
+          runs: Number(r.runs),
+          runtimeMs: Number(r.runtimeMs),
+          modelSpendUsd: Number(r.modelSpendUsd),
+        })),
+        byKey: byKeyRows.map((r) => ({
+          apiKeyId: r.apiKeyId,
+          name: r.name ?? null,
+          runs: Number(r.runs),
+          runtimeMs: Number(r.runtimeMs),
+          modelSpendUsd: Number(r.modelSpendUsd),
+        })),
+      };
+    });
+    return c.json(summary);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    c.get("log")?.error("usage.summary.error", { error: msg });
+    return c.json({ error: "Failed to aggregate usage" }, 502);
+  }
+});
+
 app.post("/api/sessions", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
