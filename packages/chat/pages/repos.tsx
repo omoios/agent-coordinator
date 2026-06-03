@@ -13,12 +13,24 @@ import {
   CardHeader,
   CardTitle,
 } from "../src/components/ui/card.js";
-import { listRepos, createRepo, ApiError, type UserRepo } from "../src/lib/control-plane.js";
+import {
+  listRepos,
+  createRepo,
+  listInstallations,
+  ApiError,
+  type UserRepo,
+  type OrgInstallation,
+} from "../src/lib/control-plane.js";
 
 type Load = { state: "loading" } | { state: "ready"; repos: UserRepo[] } | { state: "error"; message: string; status?: number };
+type InstallLoad =
+  | { state: "loading" }
+  | { state: "ready"; installations: OrgInstallation[] }
+  | { state: "error"; message: string };
 
 export default function ReposPage() {
   const [load, setLoad] = useState<Load>({ state: "loading" });
+  const [installs, setInstalls] = useState<InstallLoad>({ state: "loading" });
   const [name, setName] = useState("");
   const [isPrivate, setIsPrivate] = useState(true);
   const [description, setDescription] = useState("");
@@ -35,6 +47,10 @@ export default function ReposPage() {
           status: e instanceof ApiError ? e.status : undefined,
         }),
       );
+    setInstalls({ state: "loading" });
+    listInstallations()
+      .then(({ installations }) => setInstalls({ state: "ready", installations }))
+      .catch((e) => setInstalls({ state: "error", message: e instanceof Error ? e.message : String(e) }));
   }
 
   useEffect(refresh, []);
@@ -97,6 +113,57 @@ export default function ReposPage() {
                 {creating ? "Creating…" : "Create repository"}
               </Button>
             </form>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Connected repositories</CardTitle>
+            <CardDescription>
+              Repos your organization's GitHub App installation can run agents against.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            {installs.state === "loading" && (
+              <p className="text-sm text-muted-foreground">Loading connected repositories…</p>
+            )}
+            {installs.state === "error" && (
+              <p className="text-sm text-destructive">{installs.message}</p>
+            )}
+            {installs.state === "ready" && installs.installations.length === 0 && (
+              <p className="text-sm text-muted-foreground">
+                No GitHub App installation yet. Install the app to connect repositories.
+              </p>
+            )}
+            {installs.state === "ready" &&
+              installs.installations.flatMap((inst) =>
+                inst.repositorySelection === "all" && inst.repos.length === 0
+                  ? [
+                      <div
+                        key={`all-${inst.installationId}`}
+                        className="flex items-center justify-between rounded-md border border-border/60 px-3 py-2"
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <Globe className="size-3.5" /> {inst.accountLogin}/*
+                        </span>
+                        <Badge variant="secondary">all repos</Badge>
+                      </div>,
+                    ]
+                  : inst.repos.map((repo) => (
+                      <a
+                        key={`${inst.installationId}-${repo.fullName}`}
+                        href={`https://github.com/${repo.fullName}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center justify-between rounded-md border border-border/60 px-3 py-2 hover:bg-secondary/50"
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <Globe className="size-3.5" /> {repo.fullName}
+                        </span>
+                        <Badge variant="secondary">{inst.repositorySelection}</Badge>
+                      </a>
+                    )),
+              )}
           </CardContent>
         </Card>
 

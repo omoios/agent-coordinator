@@ -115,15 +115,47 @@ export function linkGithubUrl(callbackURL: string) {
 
 // ── GitHub account / repos ─────────────────────────────────────────────────────
 
+/** The org's GitHub App installation summary (control-plane source of truth, not
+ *  the per-user OAuth token). Present when the org has a bound installation. */
+export interface GithubInstallationSummary {
+  installationId: number;
+  accountLogin: string;
+  repositorySelection: string;
+  repoCount: number;
+}
+
 export interface GithubStatus {
   linked: boolean;
   accountId?: string;
   scope?: string | null;
   expiresAt?: string | null;
+  installation?: GithubInstallationSummary | null;
 }
 
 export function getGithubStatus(): Promise<GithubStatus> {
   return api<GithubStatus>("/api/me/github");
+}
+
+export interface InstallationRepo {
+  owner: string;
+  name: string;
+  fullName: string;
+  githubRepoId: number | null;
+}
+
+export interface OrgInstallation {
+  installationId: number;
+  accountLogin: string;
+  accountType: string;
+  repositorySelection: string;
+  suspended: boolean;
+  repos: InstallationRepo[];
+}
+
+/** List the org's GitHub App installations and the repos they grant (seeded /
+ *  webhook-materialized; no OAuth round-trip, no live GitHub call). */
+export function listInstallations(): Promise<{ installations: OrgInstallation[] }> {
+  return api("/api/me/github/installations");
 }
 
 export function getGithubToken(): Promise<{ accessToken: string; expiresAt: string | null }> {
