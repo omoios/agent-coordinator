@@ -12,6 +12,7 @@ Runs as PID 1 inside the sandbox. Responsibilities:
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -1168,6 +1169,49 @@ class SandboxSupervisor:
             default_timeout_seconds=self.DEFAULT_SETUP_TIMEOUT_SECONDS,
         )
 
+    async def run_environment_setup_commands(self) -> bool:
+        """
+        Run the verified environment profile's setup commands (Phase 5).
+
+        ENVIRONMENT_SETUP_COMMANDS is a JSON-encoded list of command strings the
+        control plane threads in for a session bound to a VERIFIED environment
+        profile. Each command runs via `bash -lc` from the repo root, AFTER the
+        repo's .openinspect/setup.sh hook (additive, never a replacement). A
+        failing command is logged and non-fatal in a fresh boot (the agent can
+        still run), mirroring run_setup_script's fresh-session semantics.
+
+        Returns:
+            True if all commands succeeded or none were declared, False if any
+            command failed or timed out.
+        """
+        raw = os.environ.get("ENVIRONMENT_SETUP_COMMANDS", "")
+        if not raw:
+            return True
+        try:
+            commands = json.loads(raw)
+        except json.JSONDecodeError:
+            self.log.warn("environment_setup.bad_command_list")
+            return True
+        if not isinstance(commands, list):
+            return True
+        commands = [c for c in commands if isinstance(c, str) and c.strip()]
+        if not commands:
+            return True
+
+        self.log.info("environment_setup.start", command_count=len(commands))
+        all_ok = True
+        for command in commands:
+            result = await self._run_validation_command("environment_setup", command)
+            if result["exitCode"] != 0:
+                all_ok = False
+                self.log.warn(
+                    "environment_setup.command_failed",
+                    command=command,
+                    exit_code=result["exitCode"],
+                )
+        self.log.info("environment_setup.complete", success=all_ok)
+        return all_ok
+
     async def run_start_script(self) -> bool:
         """
         Run .openinspect/start.sh if it exists in the repository.
@@ -1182,6 +1226,217 @@ class SandboxSupervisor:
             default_timeout_seconds=self.DEFAULT_START_TIMEOUT_SECONDS,
         )
 
+    # ------------------------------------------------------------------
+    # Environment validation mode
+    # ------------------------------------------------------------------
+
+    # Phases run in dependency order. Each tuple is (phase, env var holding a
+    # JSON-encoded list of command strings). Keys are the camelCase phase names
+    # the control-plane ValidationReport expects.
+    VALIDATION_PHASES = (
+        ("install", "VALIDATION_INSTALL_COMMANDS"),
+        ("setup", "VALIDATION_SETUP_COMMANDS"),
+        ("test", "VALIDATION_TEST_COMMANDS"),
+        ("lint", "VALIDATION_LINT_COMMANDS"),
+        ("build", "VALIDATION_BUILD_COMMANDS"),
+    )
+    DEFAULT_VALIDATION_COMMAND_TIMEOUT_SECONDS = 600
+    VALIDATION_RESULT_PATH = Path("/workspace/validation-result.json")
+
+    def _validation_redact(self, text: str) -> str:
+        """Best-effort redaction of secret-shaped values from command output.
+
+        There is no general secret store in the validation sandbox (V1 does not
+        receive secret VALUES), but user_env_vars may carry tenant config. We
+        mask the value of any env var whose name looks secret-bearing so an
+        echoed value can't leak into the report's outputTail. Mirrors the spirit
+        of _redact_git_stderr without assuming a specific credential.
+        """
+        redacted = text
+        secret_name_re = re.compile(r"(TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL)", re.IGNORECASE)
+        for name, value in os.environ.items():
+            if not value or len(value) < 6:
+                continue
+            if secret_name_re.search(name):
+                redacted = redacted.replace(value, "***")
+        # Also collapse any inline https credentials (user:pass@host).
+        return re.sub(r"(https?://)([^/\s@]+)@", r"\1***@", redacted)
+
+    async def _run_validation_command(self, phase: str, command: str) -> dict:
+        """Run a single validation command, capturing exit code + output tail.
+
+        Mirrors _run_hook's capture shape (exit code + last ~50 lines of combined
+        stdout/stderr) but runs an arbitrary command string via `bash -lc` rather
+        than a repo hook script. Never raises — a failed command is recorded, not
+        fatal, so the report can show every phase that failed.
+        """
+        start_time = time.time()
+        cwd = self.repo_path if self.repo_path.exists() else self.workspace_path
+
+        try:
+            timeout_seconds = int(
+                os.environ.get(
+                    "VALIDATION_COMMAND_TIMEOUT_SECONDS",
+                    str(self.DEFAULT_VALIDATION_COMMAND_TIMEOUT_SECONDS),
+                )
+            )
+        except ValueError:
+            timeout_seconds = self.DEFAULT_VALIDATION_COMMAND_TIMEOUT_SECONDS
+
+        self.log.info("validation.command_start", phase=phase, command=command)
+
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "bash",
+                "-lc",
+                command,
+                cwd=str(cwd),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                env=self._hook_env(),
+                # Own session/process group so a timeout kill reaches every
+                # descendant (node/pytest/webpack forked by the command), not
+                # just bash — otherwise an orphan holding the stdout pipe open
+                # can block the drain past the timeout.
+                start_new_session=True,
+            )
+        except Exception as e:
+            duration_ms = int((time.time() - start_time) * 1000)
+            self.log.error("validation.command_spawn_error", phase=phase, command=command, exc=e)
+            return {
+                "phase": phase,
+                "command": command,
+                "exitCode": 127,
+                "durationMs": duration_ms,
+                "outputTail": self._validation_redact(str(e)),
+            }
+
+        try:
+            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=timeout_seconds)
+            exit_code = process.returncode if process.returncode is not None else 1
+        except TimeoutError:
+            # SIGKILL the whole process group so children die with bash, then
+            # bound the post-kill drain so a wedged descendant cannot block the
+            # validation indefinitely.
+            try:
+                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                process.kill()
+            stdout = b""
+            if process.stdout:
+                try:
+                    stdout = await asyncio.wait_for(process.stdout.read(), timeout=5)
+                except TimeoutError:
+                    stdout = b""
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), timeout=5)
+            exit_code = 124  # conventional timeout exit code
+            self.log.error(
+                "validation.command_timeout",
+                phase=phase,
+                command=command,
+                timeout_seconds=timeout_seconds,
+            )
+
+        output_tail = "\n".join(
+            (stdout.decode(errors="replace") if stdout else "").splitlines()[-50:]
+        )
+        output_tail = self._validation_redact(output_tail)
+        duration_ms = int((time.time() - start_time) * 1000)
+
+        self.log.info(
+            "validation.command_complete",
+            phase=phase,
+            command=command,
+            exit_code=exit_code,
+            duration_ms=duration_ms,
+        )
+
+        return {
+            "phase": phase,
+            "command": command,
+            "exitCode": exit_code,
+            "durationMs": duration_ms,
+            "outputTail": output_tail,
+        }
+
+    def _collect_validation_commands(self) -> list[tuple[str, str]]:
+        """Read the per-phase command lists from env into ordered (phase, command) pairs."""
+        pairs: list[tuple[str, str]] = []
+        for phase, env_var in self.VALIDATION_PHASES:
+            raw = os.environ.get(env_var, "[]")
+            try:
+                commands = json.loads(raw)
+            except json.JSONDecodeError:
+                self.log.warn("validation.bad_command_list", phase=phase, env_var=env_var)
+                commands = []
+            if not isinstance(commands, list):
+                commands = []
+            for command in commands:
+                if isinstance(command, str) and command.strip():
+                    pairs.append((phase, command))
+        return pairs
+
+    def _build_validation_report(self, command_results: list[dict]) -> dict:
+        """Assemble the camelCase ValidationReport body the worker parses.
+
+        partiallyPassed is True only when at least one command passed AND at
+        least one failed (a mixed result) — not a clean all-pass or all-fail.
+        secretsPresent/secretsMissing are echoed from the dispatch (the worker is
+        the secret authority; the sandbox never sees secret values in V1).
+        """
+
+        def _json_list(env_var: str) -> list[str]:
+            try:
+                value = json.loads(os.environ.get(env_var, "[]"))
+            except json.JSONDecodeError:
+                return []
+            return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+        any_passed = any(c["exitCode"] == 0 for c in command_results)
+        any_failed = any(c["exitCode"] != 0 for c in command_results)
+
+        return {
+            "commands": command_results,
+            "servicesStarted": False,  # V1: no service orchestration
+            "servicesMocked": False,  # V1
+            "secretsPresent": _json_list("VALIDATION_PRESENT_SECRETS"),
+            "secretsMissing": _json_list("VALIDATION_MISSING_SECRETS"),
+            "generatedFilesUsed": [],  # V1: sandbox generates no files
+            "testsSkipped": False,  # V1
+            "smokePassed": False,  # V1
+            "partiallyPassed": any_passed and any_failed,
+        }
+
+    async def run_validation(self) -> None:
+        """Run every command phase in order, assemble a report, surface it.
+
+        The report is (a) written to /workspace/validation-result.json as a
+        durable artifact and (b) logged as a single structured
+        `validation.complete` line with the report embedded — the validator
+        worker streams stdout to read it, mirroring how the image builder reads
+        `image_build.complete`. The sandbox then stays alive until shutdown so
+        the worker has a window to read the result.
+        """
+        pairs = self._collect_validation_commands()
+        command_results: list[dict] = []
+        for phase, command in pairs:
+            # Never abort the whole run on a non-zero exit — record each phase.
+            result = await self._run_validation_command(phase, command)
+            command_results.append(result)
+
+        report = self._build_validation_report(command_results)
+
+        # Durable artifact for any filesystem-based readers.
+        try:
+            self.VALIDATION_RESULT_PATH.write_text(json.dumps(report))
+        except Exception as e:
+            self.log.warn("validation.result_write_error", exc=e)
+
+        # Structured completion line the worker streams for. The report is
+        # embedded so the worker can parse it directly from stdout.
+        self.log.info("validation.complete", report=report)
+
     async def run(self) -> None:
         """Main supervisor loop."""
         startup_start = time.time()
@@ -1194,11 +1449,14 @@ class SandboxSupervisor:
 
         # Detect operating mode
         image_build_mode = os.environ.get("IMAGE_BUILD_MODE") == "true"
+        validation_mode = os.environ.get("VALIDATION_MODE") == "true"
         restored_from_snapshot = os.environ.get("RESTORED_FROM_SNAPSHOT") == "true"
         from_repo_image = os.environ.get("FROM_REPO_IMAGE") == "true"
 
         if image_build_mode:
             self.boot_mode = "build"
+        elif validation_mode:
+            self.boot_mode = "validation"
         elif restored_from_snapshot:
             self.boot_mode = "snapshot_restore"
         elif from_repo_image:
@@ -1211,6 +1469,8 @@ class SandboxSupervisor:
 
         if image_build_mode:
             self.log.info("supervisor.image_build_mode")
+        elif validation_mode:
+            self.log.info("supervisor.validation_mode")
         elif restored_from_snapshot:
             self.log.info("supervisor.restored_from_snapshot")
         elif from_repo_image:
@@ -1239,12 +1499,31 @@ class SandboxSupervisor:
                     self.log.info("git.sync_complete", head_sha=head_sha)
             self.git_sync_complete.set()
 
+            # Validation mode: run each declared command phase in order, surface
+            # the report, then keep the sandbox alive until shutdown so the
+            # validator worker can read the result. No repo hooks, OpenCode, or
+            # bridge — this is a clean throwaway sandbox.
+            if validation_mode:
+                if not git_sync_success:
+                    raise RuntimeError("git sync failed in validation mode")
+                await self.run_validation()
+                duration_ms = int((time.time() - startup_start) * 1000)
+                self.log.info("validation.done", duration_ms=duration_ms)
+                await self.shutdown_event.wait()
+                return
+
             # Phase 2: Run setup script only for fresh or build boots.
             setup_success: bool | None = None
             if self.boot_mode in ("fresh", "build"):
                 setup_success = await self.run_setup_script()
                 if image_build_mode and not setup_success:
                     raise RuntimeError("setup hook failed in build mode")
+                # Phase 2.5: Run the verified environment profile's setup commands
+                # additively, after the repo hook (Phase 5). Non-fatal on fresh
+                # boots; fatal in build mode so a broken profile fails the build.
+                env_setup_success = await self.run_environment_setup_commands()
+                if image_build_mode and not env_setup_success:
+                    raise RuntimeError("environment setup commands failed in build mode")
 
             # Phase 3: Run runtime start hook for all non-build boots.
             start_success: bool | None = None

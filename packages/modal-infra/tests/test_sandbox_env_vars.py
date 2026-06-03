@@ -442,6 +442,128 @@ async def test_vcs_env_vars_no_token(monkeypatch):
     assert "GITHUB_TOKEN" not in env
 
 
+# ---------------------------------------------------------------------------
+# Phase 5 — verified environment-profile spawn fields
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_environment_setup_commands_threaded_to_entrypoint(monkeypatch):
+    """A verified profile's setup commands ride into the sandbox env as a
+    JSON-encoded ENVIRONMENT_SETUP_COMMANDS list the entrypoint replays."""
+    captured = {}
+    monkeypatch.setattr("src.sandbox.manager.modal.Sandbox.create", _fake_sandbox_create(captured))
+
+    manager = SandboxManager()
+    config = SandboxConfig(
+        repo_owner="acme",
+        repo_name="repo",
+        environment_setup_commands=["npm ci", "  ", "make build"],
+    )
+    await manager.create_sandbox(config)
+
+    env = captured["env"]
+    assert "ENVIRONMENT_SETUP_COMMANDS" in env
+    # Blank/whitespace-only commands are filtered before serialization.
+    assert json.loads(env["ENVIRONMENT_SETUP_COMMANDS"]) == ["npm ci", "make build"]
+
+
+@pytest.mark.asyncio
+async def test_no_environment_setup_commands_omits_env_var(monkeypatch):
+    """Absent setup commands → no ENVIRONMENT_SETUP_COMMANDS var (unverified
+    sessions and profiles with no setup behave exactly as before)."""
+    captured = {}
+    monkeypatch.setattr("src.sandbox.manager.modal.Sandbox.create", _fake_sandbox_create(captured))
+
+    manager = SandboxManager()
+    await manager.create_sandbox(SandboxConfig(repo_owner="acme", repo_name="repo"))
+
+    assert "ENVIRONMENT_SETUP_COMMANDS" not in captured["env"]
+
+
+@pytest.mark.asyncio
+async def test_environment_base_image_honored_when_safe(monkeypatch):
+    """A syntactically-safe verified-profile base image is used via
+    from_registry (priority just below snapshot/repo-image)."""
+    captured = {}
+
+    class FakeImage:
+        object_id = "img-env"
+
+    def fake_from_registry(ref, *args, **kwargs):
+        captured["registry_ref"] = ref
+        return FakeImage()
+
+    monkeypatch.setattr(
+        "src.sandbox.manager.modal.Image.from_registry", fake_from_registry
+    )
+    monkeypatch.setattr("src.sandbox.manager.modal.Sandbox.create", _fake_sandbox_create(captured))
+
+    manager = SandboxManager()
+    config = SandboxConfig(
+        repo_owner="acme",
+        repo_name="repo",
+        environment_base_image="ghcr.io/acme/ci:1.2.3",
+    )
+    handle = await manager.create_sandbox(config)
+
+    assert handle.sandbox_id  # spawn succeeded
+    assert captured["registry_ref"] == "ghcr.io/acme/ci:1.2.3"
+
+
+@pytest.mark.asyncio
+async def test_unsafe_environment_base_image_falls_back_to_default(monkeypatch):
+    """An unsafe base image reference must NOT reach from_registry; the spawn
+    falls back to the default base rather than failing."""
+    captured = {"from_registry_called": False}
+
+    def fake_from_registry(ref, *args, **kwargs):
+        captured["from_registry_called"] = True
+        raise AssertionError("from_registry must not be called for an unsafe ref")
+
+    monkeypatch.setattr(
+        "src.sandbox.manager.modal.Image.from_registry", fake_from_registry
+    )
+    monkeypatch.setattr("src.sandbox.manager.modal.Sandbox.create", _fake_sandbox_create(captured))
+
+    manager = SandboxManager()
+    config = SandboxConfig(
+        repo_owner="acme",
+        repo_name="repo",
+        environment_base_image="ubuntu:22.04; rm -rf /",  # shell injection attempt
+    )
+    handle = await manager.create_sandbox(config)
+
+    assert handle.sandbox_id  # spawn still succeeded on the default base
+    assert captured["from_registry_called"] is False
+
+
+def test_is_safe_registry_image_guard():
+    """The registry-image safety guard accepts plain refs and rejects anything
+    with shell metacharacters, whitespace, a scheme, or excessive length."""
+    safe = [
+        "ubuntu:22.04",
+        "ghcr.io/acme/ci:1.2.3",
+        "python",
+        "registry.example.com:5000/team/image:tag",
+        "acme/img@sha256:" + "a" * 64,
+    ]
+    unsafe = [
+        None,
+        "",
+        "ubuntu:22.04; rm -rf /",
+        "ubuntu 22.04",
+        "https://evil.example/img",
+        "$(curl evil)",
+        "img`whoami`",
+        "a" * 300,
+    ]
+    for ref in safe:
+        assert SandboxManager._is_safe_registry_image(ref) is True, ref
+    for ref in unsafe:
+        assert SandboxManager._is_safe_registry_image(ref) is False, ref
+
+
 @pytest.mark.asyncio
 async def test_restore_vcs_env_vars(monkeypatch):
     """restore_from_snapshot injects VCS env vars."""

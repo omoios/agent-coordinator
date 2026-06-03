@@ -4,6 +4,6 @@
 # (all use lazy imports internally to avoid pydantic dependency at load time)
 from . import functions, web_api
 from .app import app
-from .scheduler import image_builder
+from .scheduler import environment_validator, image_builder
 
-__all__ = ["app", "functions", "image_builder", "web_api"]
+__all__ = ["app", "environment_validator", "functions", "image_builder", "web_api"]

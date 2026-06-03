@@ -25,6 +25,7 @@ import {
 import { createEnvironmentSetupRepo } from "./lib/environment-setup-repo";
 import type { ValidationReport } from "./lib/environment-confidence";
 import { generateModalToken, verifyModalToken } from "./lib/modal-auth";
+import { modalEndpointUrl } from "./lib/modal";
 import { isRepoEntitled } from "./lib/repo-entitlement";
 import { getInstallation, listInstallationRepositories } from "./lib/github-app-client";
 import { verifyGithubSignature, handleGithubWebhookEvent } from "./lib/github-webhook";
@@ -2177,7 +2178,7 @@ app.post("/api/environments/:id/validate", async (c) => {
 
   try {
     const token = await generateModalToken(c.env.MODAL_API_SECRET);
-    const res = await fetch(`${c.env.MODAL_API_URL}/api_validate_environment`, {
+    const res = await fetch(modalEndpointUrl(c.env.MODAL_API_URL, "api_validate_environment"), {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: token },
       body: JSON.stringify(dispatch),
