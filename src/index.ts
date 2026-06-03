@@ -9,7 +9,7 @@ import { createAuditLogger, AuditActions } from "./lib/audit";
 import { isLocalDevEnvironment } from "./lib/debug-action-gate";
 import { withPgDb } from "./db/pg/client";
 import { getPgDb } from "./db/pg/pool";
-import { environmentProfile } from "./db/pg/schema";
+import { environmentProfile, agentRuns } from "./db/pg/schema";
 import { user, organization, member, team, session as sessionTable, invitation, account, apikey } from "./db/pg/auth-schema";
 import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
 import { auditLog, githubInstallation, installationRepository } from "./db/pg/app-schema";
