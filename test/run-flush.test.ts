@@ -161,4 +161,58 @@ describe("T1 durable run record", () => {
     const deleted = await previewRun(stub, "deleted");
     expect(deleted.run.status).toBe("deleted");
   });
+
+  // The inactivity watchdog is the ONLY teardown path for a run that never
+  // reached a clean terminal transition (sandbox died/went stale, no
+  // execution_complete / stop / delete ever fired). Before the fix it pruned
+  // the in-DO history WITHOUT flushing, so the run died with the DO and was
+  // never queryable — defeating "survives DO reclamation". This proves the
+  // alarm now flushes such a run with status "reclaimed".
+  it("flushes the run on inactivity reclamation (no clean terminal transition)", async () => {
+    const stub = getStub();
+
+    async function flushStats(): Promise<{
+      flushAttempts: number;
+      lastFlushStatus: string | null;
+    }> {
+      const res = await stub.fetch("http://do/?action=__flush_stats", {
+        method: "POST",
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        flushAttempts: number;
+        lastFlushStatus: string | null;
+      };
+    }
+
+    // Force the sandbox to a non-alive status (beforeEach's __init left it
+    // 'ready'). A dead/failed sandbox + no in-flight processing is exactly the
+    // reclamation arm of the inactivity branch — not the snapshot arm.
+    await stub.fetch("http://do/?action=__set_sandbox_status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "failed" }),
+    });
+
+    const before = await flushStats();
+
+    // idle_ms backdates lastActivity beyond the 30-min inactivity threshold in
+    // the same request, so the watchdog's inactivity branch fires deterministically
+    // (fetch() resets lastActivity on entry, so a separate request can't do this).
+    await stub.fetch("http://do/?action=__trigger_alarm&idle_ms=1860000", {
+      method: "POST",
+    });
+    await delay(200);
+
+    const after = await flushStats();
+    expect(after.flushAttempts).toBe(before.flushAttempts + 1);
+    expect(after.lastFlushStatus).toBe("reclaimed");
+
+    // And the run record it would persist carries the reclaimed status with
+    // intact tenant attribution — i.e. it is genuinely queryable post-teardown.
+    const { run } = await previewRun(stub, "reclaimed");
+    expect(run.status).toBe("reclaimed");
+    expect(run.tenantId).toBe("org-flush");
+    expect(run.runId).toBe("test-session");
+  });
 });
