@@ -92,6 +92,7 @@ export interface EnvironmentSetupRepo {
     ctx: AppContext,
     runId: string,
     report: ValidationReport,
+    providerImageId?: string,
   ): Promise<EnvironmentSetupRunRow | null>;
   failRun(
     ctx: AppContext,
@@ -299,7 +300,7 @@ export function createEnvironmentSetupRepo(
         );
     },
 
-    async completeRun(ctx, runId, report) {
+    async completeRun(ctx, runId, report, providerImageId?: string) {
       // Cheap early no-op outside the transaction.
       const pre = await getRunById(ctx, runId);
       if (!pre) return null;
@@ -390,6 +391,9 @@ export function createEnvironmentSetupRepo(
         if (status === "passed") {
           patch.lastVerifiedCommit = run.commitSha ?? null;
           patch.lastVerifiedAt = new Date();
+        }
+        if (providerImageId) {
+          patch.providerImageId = providerImageId;
         }
         await environmentRepo.update(ctx, run.profileId, patch, tx);
 

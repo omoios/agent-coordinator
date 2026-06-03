@@ -1,8 +1,8 @@
 import { type Env } from "../env";
 import { getPgDb } from "../db/pg/pool";
 import { withPgDb } from "../db/pg/client";
-import { agentRuns, agentRunEvents, environmentProfile } from "../db/pg/schema";
-import { eq, and } from "drizzle-orm";
+import { agentRuns, agentRunEvents, environmentProfile, environmentProfileVersion } from "../db/pg/schema";
+import { eq, and, desc } from "drizzle-orm";
 import { isRepoEntitled } from "../lib/repo-entitlement";
 import { providerUsage } from "../db/pg/app-schema";
 import { createSecretRepo, type AccessPrincipal } from "../lib/secret-repo";
@@ -1780,8 +1780,9 @@ export class SessionDO implements DurableObject {
       validationStatus?: string | null;
       baseImage?: string | null;
       setupCommands?: string | null;
+      providerImageId?: string | null;
     } | null,
-  ): { environment_base_image?: string | null; environment_setup_commands?: string[] } {
+  ): { environment_base_image?: string | null; environment_setup_commands?: string[]; environment_repo_image_id?: string | null } {
     if (!profile || profile.validationStatus !== "verified") {
       return {};
     }
@@ -1800,8 +1801,10 @@ export class SessionDO implements DurableObject {
     const fields: {
       environment_base_image?: string | null;
       environment_setup_commands?: string[];
+      environment_repo_image_id?: string | null;
     } = {
       environment_base_image: profile.baseImage ?? null,
+      environment_repo_image_id: profile.providerImageId ?? null,
     };
     if (setupCommands.length > 0) {
       fields.environment_setup_commands = setupCommands;
@@ -1823,16 +1826,14 @@ export class SessionDO implements DurableObject {
     validationStatus: string | null;
     baseImage: string | null;
     setupCommands: string | null;
+    providerImageId: string | null;
   } | null> {
     const profileId = session.environment_profile_id;
     if (!profileId) return null;
     const connectionString = env.HYPERDRIVE?.connectionString;
     if (!connectionString) return null;
     try {
-      let row:
-        | { validationStatus: string | null; baseImage: string | null; setupCommands: string | null }
-        | null = null;
-      await withPgDb(connectionString, async (db) => {
+      const row = await withPgDb(connectionString, async (db) => {
         const rows = await db
           .select({
             validationStatus: environmentProfile.validationStatus,
@@ -1848,9 +1849,32 @@ export class SessionDO implements DurableObject {
             ),
           )
           .limit(1);
-        row = rows[0] ?? null;
+        return rows[0] ?? null;
       });
-      return row;
+      if (!row) return null;
+      // Best-effort: load providerImageId from the latest version row. A miss
+      // (no row, no Hyperdrive, any error) leaves providerImageId null and the
+      // spawn falls through to the base_image path — never blocks spawn.
+      let providerImageId: string | null = null;
+      try {
+        await withPgDb(connectionString, async (db) => {
+          const versions = await db
+            .select({ providerImageId: environmentProfileVersion.providerImageId })
+            .from(environmentProfileVersion)
+            .where(
+              and(
+                eq(environmentProfileVersion.profileId, profileId),
+                eq(environmentProfileVersion.tenantId, session.organization_id),
+              ),
+            )
+            .orderBy(desc(environmentProfileVersion.version))
+            .limit(1);
+          providerImageId = versions[0]?.providerImageId ?? null;
+        });
+      } catch {
+        // Best-effort — a miss doesn't block spawn.
+      }
+      return { ...row, providerImageId };
     } catch (err) {
       this.log.warn("environment.profile_load_failed", {
         organization_id: session.organization_id,
@@ -2142,6 +2166,10 @@ export class SessionDO implements DurableObject {
         clone_token: cloneToken, // GitHub App installation token (server-side, cached with TTL)
         // Only present for a VERIFIED profile; omitted (undefined) otherwise.
         ...environmentFields,
+        // Modal's create_sandbox priority chain expects repo_image_id (not the
+        // environment_repo_image_id key from environmentFields). Map explicitly
+        // so the pre-built composite image is picked up by manager.py.
+        repo_image_id: environmentFields.environment_repo_image_id ?? undefined,
       };
 
       const result = await this.callModalCreateSandbox(createConfig, env);

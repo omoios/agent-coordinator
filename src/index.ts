@@ -2254,6 +2254,7 @@ app.post("/internal/environment-validation-callback", async (c) => {
     tenant_id?: string;
     report?: ValidationReport;
     failure?: { status?: "error" | "timed_out" | "cancelled"; error?: string };
+    provider_image_id?: string;
   };
   try {
     body = await c.req.json();
@@ -2271,7 +2272,7 @@ app.post("/internal/environment-validation-callback", async (c) => {
       return setupRepo.failRun(ctx, body.run_id!, body.failure.status ?? "error", body.failure.error);
     }
     if (!body.report) return undefined;
-    return setupRepo.completeRun(ctx, body.run_id!, body.report);
+    return setupRepo.completeRun(ctx, body.run_id!, body.report, body.provider_image_id);
   });
   if (result === undefined) return c.json({ error: "report or failure required" }, 400);
   if (result === null) return c.json({ error: "run not found" }, 404);

@@ -37,6 +37,7 @@ from ..app import (
 )
 from ..auth import generate_internal_token
 from ..log_config import get_logger
+from .image_builder import _stream_build_logs
 
 log = get_logger("environment_validator")
 
@@ -170,16 +171,25 @@ async def _stream_validation_report(sandbox) -> dict | None:
     return None
 
 
-def build_success_payload(run_id: str, tenant_id: str, report: dict) -> dict:
+def build_success_payload(
+    run_id: str,
+    tenant_id: str,
+    report: dict,
+    provider_image_id: str | None = None,
+) -> dict:
     """Assemble the success callback envelope the control plane parses.
 
     Pure + deterministic so it is unit-testable without a live sandbox.
+    Includes provider_image_id only when a composite image was successfully built.
     """
-    return {
+    payload: dict = {
         "run_id": run_id,
         "tenant_id": tenant_id,
         "report": report,
     }
+    if provider_image_id:
+        payload["provider_image_id"] = provider_image_id
+    return payload
 
 
 def build_failure_payload(run_id: str, tenant_id: str, status: str, error: str) -> dict:
@@ -322,10 +332,50 @@ async def validate_environment(
             duration_s=round(duration, 1),
         )
 
+        # After validation passes, build composite image if a custom base was requested.
+        provider_image_id: str | None = None
+        if base_image:
+            try:
+                build_handle = await manager.create_build_sandbox(
+                    repo_owner=repo_owner,
+                    repo_name=repo_name,
+                    default_branch=branch or "main",
+                    clone_token=clone_token,
+                    user_env_vars=None,  # V1: no secrets in validation
+                    base_image=base_image,
+                )
+                # Wait for build to complete (git clone + setup in IMAGE_BUILD_MODE)
+                _build_head_sha, build_complete = await _stream_build_logs(
+                    build_handle.modal_sandbox
+                )
+                if build_complete:
+                    image = await build_handle.modal_sandbox.snapshot_filesystem.aio()
+                    provider_image_id = image.object_id
+                    log.info(
+                        "validation.composite_built",
+                        run_id=run_id,
+                        provider_image_id=provider_image_id,
+                    )
+                else:
+                    log.warn(
+                        "validation.composite_build_incomplete",
+                        run_id=run_id,
+                        base_image=base_image,
+                    )
+                await build_handle.modal_sandbox.terminate.aio()
+            except Exception as e:
+                log.error(
+                    "validation.composite_build_failed",
+                    run_id=run_id,
+                    base_image=base_image,
+                    error=str(e),
+                )
+                # Don't fail the overall validation — the base_image fallback still works.
+
         if callback_url:
             await _callback_with_retry(
                 callback_url,
-                build_success_payload(run_id, tenant_id, report),
+                build_success_payload(run_id, tenant_id, report, provider_image_id),
             )
 
     except Exception as e:

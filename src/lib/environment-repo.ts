@@ -59,6 +59,8 @@ export interface EnvironmentProfilePatch {
   validationStatus?: string;
   lastVerifiedCommit?: string | null;
   lastVerifiedAt?: Date | null;
+  /** Modal Image ID of the pre-built composite image. When set, written to the new version row. */
+  providerImageId?: string;
 }
 
 export interface EnvironmentProfileRow {
@@ -170,6 +172,7 @@ export function createEnvironmentRepo(db: PgDatabase): EnvironmentRepo {
     profileId: string,
     snapshot: EnvironmentProfileRow,
     exec: PgExecutor = db,
+    providerImageId?: string,
   ): Promise<void> {
     const existing = await exec.query.environmentProfileVersion.findMany({
       where: eq(environmentProfileVersion.profileId, profileId),
@@ -182,6 +185,7 @@ export function createEnvironmentRepo(db: PgDatabase): EnvironmentRepo {
       version: next,
       snapshotJson: JSON.stringify(snapshot),
       createdByUserId: ctx.userId,
+      ...(providerImageId ? { providerImageId } : {}),
     });
   }
 
@@ -290,7 +294,7 @@ export function createEnvironmentRepo(db: PgDatabase): EnvironmentRepo {
       const updated = await getById(ctx, id, exec);
       if (!updated) return null;
       const row = toRow(updated);
-      await appendVersion(ctx, id, row, exec);
+      await appendVersion(ctx, id, row, exec, patch.providerImageId);
       return row;
     },
 
