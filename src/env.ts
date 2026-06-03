@@ -7,6 +7,12 @@ export type Env = {
   GITHUB_CLIENT_SECRET: string;
   SESSION_DO: DurableObjectNamespace;
   /**
+   * Per-org platform-events hub (OrgEventsDO). Optional so test bindings and any
+   * pre-events deploy still type-check; producers (pushOrgEvent) no-op when it's
+   * absent.
+   */
+  ORG_EVENTS?: DurableObjectNamespace;
+  /**
    * Cloudflare Hyperdrive → Postgres (pg0 locally, Neon in prod). Optional so
    * test bindings (which don't provision Hyperdrive) and any pre-Postgres
    * deploy still type-check; the durable-run flush no-ops when it's absent.

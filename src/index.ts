@@ -14,6 +14,9 @@ import { user, organization, member, team, session as sessionTable, invitation, 
 import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
 import { auditLog, githubInstallation, installationRepository } from "./db/pg/app-schema";
 import { SessionDO } from "./do/session-do";
+import { OrgEventsDO } from "./do/org-events-do";
+import { pushOrgEvent } from "./lib/push-org-event";
+import { EventTypes } from "./schemas/platform-event";
 import { createSecretRepo, parseRepoSlug, parseExcludedRepos, type ScopeType } from "./lib/secret-repo";
 import { owner as ownerRole, admin as adminRole, member as memberRole } from "./lib/permissions";
 import {
@@ -54,7 +57,7 @@ import {
   type CorrelationContext,
 } from "./lib/correlation";
 
-export { SessionDO };
+export { SessionDO, OrgEventsDO };
 
 type Bindings = {
   BETTER_AUTH_SECRET: string;
@@ -63,6 +66,8 @@ type Bindings = {
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   SESSION_DO: DurableObjectNamespace;
+  /** Per-org platform-events hub (OrgEventsDO). Optional in some test/deploy envs. */
+  ORG_EVENTS?: DurableObjectNamespace;
   ENCRYPTION_KEY: string;
   ALLOW_LOCAL_ORIGIN?: string;
   /** Comma-separated list of origins allowed by the browser-facing CORS layer. */
@@ -921,6 +926,133 @@ app.post("/api/sessions/:id/files", async (c) => {
   return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
+// Platform-events stream. A browser tab (or service caller) opens this to
+// receive live, org-scoped events (run.status_changed, session.created, …). The
+// connection is read-only: the OrgEventsDO only ever pushes to clients. Auth is
+// resolved INLINE (the requireAuth middleware conflicts with the WS upgrade),
+// matching the session-WS precedence: x-api-key (or ?key=) → Bearer → cookie.
+// The route's sole job is to resolve the caller's authoritative org and forward
+// the upgrade to that org's OrgEventsDO — addressing by `org:${orgId}` is what
+// gives tenant isolation (a caller can never reach another org's hub).
+app.get("/api/events/ws", async (c) => {
+  if (!c.env.ORG_EVENTS) {
+    return c.json({ error: "Platform events not available" }, 503);
+  }
+
+  const auth = createAuth({
+    HYPERDRIVE: c.env.HYPERDRIVE,
+    BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+    RESEND_API_KEY: c.env.RESEND_API_KEY,
+    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+  });
+
+  let resolvedOrgId: string | undefined;
+
+  // 1. x-api-key (service callers) or ?key= (browsers can't set headers on the
+  //    WS upgrade). Header wins when both are present. Membership is re-checked
+  //    every connect so a revoked key/org can't keep streaming.
+  const apiKeyValue = c.req.header("x-api-key") ?? c.req.query("key");
+  if (apiKeyValue) {
+    try {
+      const verify = (auth.api as unknown as {
+        verifyApiKey(p: { body: { key: string } }): Promise<{
+          valid: boolean;
+          error: { code: string; message?: string } | null;
+          key: {
+            referenceId: string;
+            metadata: Record<string, unknown> | string | null;
+          } | null;
+        }>;
+      }).verifyApiKey;
+      const result = await verify({ body: { key: apiKeyValue } });
+      if (result?.valid && result.key) {
+        const userId = result.key.referenceId;
+        let metadata: Record<string, unknown> = {};
+        if (result.key.metadata) {
+          metadata =
+            typeof result.key.metadata === "string"
+              ? JSON.parse(result.key.metadata)
+              : result.key.metadata;
+        }
+        const orgIdFromKey =
+          typeof metadata.organizationId === "string"
+            ? metadata.organizationId
+            : undefined;
+
+        const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+        if (orgIdFromKey) {
+          const m = await db.query.member.findFirst({
+            where: and(eq(member.userId, userId), eq(member.organizationId, orgIdFromKey)),
+          });
+          if (!m) {
+            return c.json({ error: "API key org membership revoked" }, 403);
+          }
+          resolvedOrgId = orgIdFromKey;
+        } else {
+          const fallback = await db.query.member.findFirst({
+            where: eq(member.userId, userId),
+          });
+          if (!fallback) {
+            return c.json({ error: "API key has no associated organization" }, 403);
+          }
+          resolvedOrgId = fallback.organizationId;
+        }
+      }
+    } catch {
+      // verifyApiKey threw — fall through to Bearer/cookie.
+    }
+  }
+
+  // 2. Bearer / cookie fallback when x-api-key didn't resolve.
+  if (!resolvedOrgId) {
+    type AuthSessionData = {
+      user: { id: string };
+      session: Record<string, unknown>;
+    };
+    let authSession: AuthSessionData | null = await auth.api.getSession({
+      headers: c.req.raw.headers,
+    });
+    if (!authSession) {
+      const authorization = c.req.header("Authorization");
+      if (authorization?.startsWith("Bearer ")) {
+        const tokenValue = authorization.slice(7);
+        const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+        const sessionRow = await db.query.session.findFirst({
+          where: eq(sessionTable.token, tokenValue),
+        });
+        if (sessionRow && sessionRow.expiresAt > new Date()) {
+          authSession = { user: { id: sessionRow.userId }, session: sessionRow };
+        }
+      }
+    }
+    if (!authSession) return c.json({ error: "Unauthorized" }, 401);
+
+    const organizationId = (authSession.session as { activeOrganizationId?: string | null })
+      .activeOrganizationId;
+    try {
+      const ctx = await resolveContext(c.env, authSession.user.id, organizationId);
+      resolvedOrgId = ctx.organizationId;
+    } catch {
+      return c.json(
+        { error: "Organization context invalid. Membership may have been revoked." },
+        403,
+      );
+    }
+  }
+
+  if (!resolvedOrgId) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  // Forward the upgrade to the per-org events DO.
+  const doStub = c.env.ORG_EVENTS.get(c.env.ORG_EVENTS.idFromName(`org:${resolvedOrgId}`));
+  return doStub.fetch(c.req.raw);
+});
+
 app.get("/api/sessions/:id/ws", async (c) => {
   const sessionId = c.req.param("id");
 
@@ -1443,6 +1575,17 @@ app.post("/api/sessions", async (c) => {
       // Audit is a secondary concern — don't fail session creation
     }
 
+    // Live platform event so other tabs/clients see the new session in real
+    // time. The data carries the full session row (matching the SDK's SessionRow
+    // shape the chat's EventsClient handler consumes) plus a `sessionId` alias.
+    // Fire-and-forget: never blocks or fails the create.
+    await pushOrgEvent(c.env, {
+      type: EventTypes.SessionCreated,
+      orgId: c.get("organizationId"),
+      data: { ...row, sessionId: row.id },
+      timestamp: new Date().toISOString(),
+    });
+
     return c.json(row, 201);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -1537,6 +1680,14 @@ app.delete("/api/sessions/:id", async (c) => {
   } catch {
     // Audit is secondary — don't fail session delete
   }
+
+  // Live platform event so other tabs/clients drop the deleted session.
+  await pushOrgEvent(c.env, {
+    type: EventTypes.SessionDeleted,
+    orgId: c.get("organizationId"),
+    data: { sessionId: id },
+    timestamp: new Date().toISOString(),
+  });
 
   return new Response(null, { status: 204 });
 });
@@ -1772,6 +1923,18 @@ app.put("/api/secrets/:key", async (c) => {
     // audit must not block the secret write
   }
 
+  // Live platform event — key NAME + scope only, never the value (same rule as
+  // the audit log above). Fire-and-forget.
+  await pushOrgEvent(c.env, {
+    type: EventTypes.SecretUpdated,
+    orgId: ctx.organizationId,
+    data: {
+      key: secretKey,
+      scope: scope ? `${scope.type}:${scope.id}` : null,
+    },
+    timestamp: new Date().toISOString(),
+  });
+
   return new Response(null, { status: 200 });
 });
 
@@ -1868,6 +2031,19 @@ app.delete("/api/secrets/:key", async (c) => {
   } catch {
     // audit must not block the secret deletion
   }
+
+  // Live platform event — key NAME + scope only, never the value.
+  await pushOrgEvent(c.env, {
+    type: EventTypes.SecretDeleted,
+    orgId: organizationId,
+    data: {
+      key: secretKey,
+      scope: deleteOptions?.scopeType
+        ? `${deleteOptions.scopeType}:${deleteOptions.scopeScopeId}`
+        : null,
+    },
+    timestamp: new Date().toISOString(),
+  });
 
   return new Response(null, { status: 204 });
 });
