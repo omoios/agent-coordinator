@@ -27,6 +27,7 @@ import type { ValidationReport } from "./lib/environment-confidence";
 import { generateModalToken, verifyModalToken } from "./lib/modal-auth";
 import { modalEndpointUrl } from "./lib/modal";
 import { isRepoEntitled } from "./lib/repo-entitlement";
+import { listOrgInstallations } from "./lib/installation-repos";
 import { getInstallation, listInstallationRepositories } from "./lib/github-app-client";
 import { verifyGithubSignature, handleGithubWebhookEvent } from "./lib/github-webhook";
 import {
@@ -705,6 +706,7 @@ app.get("/api/me/github", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
   const userId = c.get("userId");
+  const organizationId = c.get("organizationId");
   const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const rows = await db
     .select({
@@ -715,14 +717,43 @@ app.get("/api/me/github", async (c) => {
     .from(account)
     .where(and(eq(account.userId, userId), eq(account.providerId, "github")))
     .limit(1);
-  if (rows.length === 0) return c.json({ linked: false });
+
+  // Org-scoped GitHub App installation summary. This is the control-plane's own
+  // source of truth (not the user's OAuth token), so the account page can show
+  // the org's GitHub connection even when no per-user OAuth link exists yet.
+  const installations = await listOrgInstallations(db, organizationId);
+  const installation =
+    installations.length > 0
+      ? {
+          installationId: installations[0].installationId,
+          accountLogin: installations[0].accountLogin,
+          repositorySelection: installations[0].repositorySelection,
+          repoCount: installations.reduce((n, i) => n + i.repos.length, 0),
+        }
+      : null;
+
+  if (rows.length === 0) return c.json({ linked: false, installation });
   const row = rows[0];
   return c.json({
     linked: true,
     accountId: row.accountId,
     scope: row.scope,
     expiresAt: row.expiresAt instanceof Date ? row.expiresAt.toISOString() : null,
+    installation,
   });
+});
+
+// GET /api/me/github/installations — the org's GitHub App installations and the
+// repositories they grant. Org-scoped (caller's resolved organizationId), reads
+// only the control-plane's own tables; never touches a user's OAuth token or the
+// live GitHub API. This is the seed→render path the /repos page uses to show the
+// org's connected repos without a per-user OAuth handshake.
+app.get("/api/me/github/installations", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const installations = await listOrgInstallations(db, c.get("organizationId"));
+  return c.json({ installations });
 });
 
 // GET /api/me/github/token — the decrypted GitHub token, for the owner to
@@ -2683,7 +2714,21 @@ app.post("/api/inject-test-session", async (c) => {
     return c.json({ error: "not found" }, 404);
   }
   try {
-    const body: { email?: string } = await c.req.json<{ email?: string }>().catch(() => ({}));
+    const body: {
+      email?: string;
+      // Optionally seed a GitHub App installation + repos for this session's org,
+      // so /account and /repos render real (seeded) GitHub data without an OAuth
+      // handshake. `repos` are "owner/name" slugs; selection defaults to 'selected'.
+      seedGithub?: {
+        accountLogin?: string;
+        accountType?: string;
+        repositorySelection?: "all" | "selected";
+        installationId?: number;
+        repos?: string[];
+      };
+    } = await c.req
+      .json<{ email?: string; seedGithub?: Record<string, unknown> }>()
+      .catch(() => ({}));
     const email = body.email || `smoke-${crypto.randomUUID().slice(0, 8)}@example.com`;
     const userId = crypto.randomUUID();
     const orgId = crypto.randomUUID();
@@ -2727,12 +2772,54 @@ app.post("/api/inject-test-session", async (c) => {
       updatedAt: nowDate,
     });
 
+    // Optional: seed a GitHub App installation + repos bound to this org so the
+    // account/repos pages render real (seeded) data with no OAuth round-trip.
+    let seededInstallation: { installationId: number; repos: string[] } | undefined;
+    const seed = body.seedGithub;
+    if (seed) {
+      const accountLogin = seed.accountLogin || `acme-${userId.slice(0, 6)}`;
+      const selection = seed.repositorySelection === "all" ? "all" : "selected";
+      const installationId =
+        Number.isInteger(seed.installationId) && (seed.installationId as number) > 0
+          ? (seed.installationId as number)
+          : Math.floor(900_000 + Math.random() * 99_999);
+      await db.insert(githubInstallation).values({
+        id: crypto.randomUUID(),
+        organizationId: orgId,
+        installationId,
+        accountLogin,
+        accountType: seed.accountType || "Organization",
+        repositorySelection: selection,
+        createdByUserId: userId,
+        createdAt: nowDate,
+        updatedAt: nowDate,
+      });
+      const slugs = Array.isArray(seed.repos) && seed.repos.length > 0
+        ? seed.repos
+        : [`${accountLogin}/demo-repo`];
+      const repoSlugs: string[] = [];
+      for (const slug of slugs) {
+        const [owner, name] = String(slug).split("/");
+        if (!owner || !name) continue;
+        await db.insert(installationRepository).values({
+          id: crypto.randomUUID(),
+          installationId,
+          repoOwner: owner,
+          repoName: name,
+          createdAt: nowDate,
+        });
+        repoSlugs.push(`${owner}/${name}`);
+      }
+      seededInstallation = { installationId, repos: repoSlugs };
+    }
+
     return c.json({
       success: true,
       userId,
       token,
       sessionId,
       organizationId: orgId,
+      ...(seededInstallation ? { installation: seededInstallation } : {}),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

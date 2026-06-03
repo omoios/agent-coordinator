@@ -130,12 +130,30 @@ export default function AccountPage() {
                 {github.state === "error" && (
                   <p className="text-sm text-destructive">{github.message}</p>
                 )}
+                {github.state === "ready" && github.data.installation && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/60 px-3 py-2">
+                    <Badge className="w-fit">App installed</Badge>
+                    <span className="text-xs text-muted-foreground">
+                      {github.data.installation.accountLogin} ·{" "}
+                      {github.data.installation.repositorySelection} ·{" "}
+                      {github.data.installation.repoCount} repo
+                      {github.data.installation.repoCount === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                )}
                 {github.state === "ready" && !github.data.linked && (
                   <div className="flex flex-col gap-3">
-                    <Badge variant="secondary" className="w-fit">Not linked</Badge>
+                    <Badge variant="secondary" className="w-fit">
+                      {github.data.installation ? "OAuth not linked" : "Not linked"}
+                    </Badge>
                     <Button onClick={handleLink} disabled={busy} className="w-fit">
                       <GithubIcon className="size-4" /> Link GitHub
                     </Button>
+                    {github.data.installation && (
+                      <Button asChild variant="outline" className="w-fit">
+                        <a href="/repos">View connected repositories →</a>
+                      </Button>
+                    )}
                   </div>
                 )}
                 {github.state === "ready" && github.data.linked && (
