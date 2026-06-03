@@ -35,6 +35,10 @@
       {
         "name": "SESSION_DO",
         "class_name": "SessionDO"
+      },
+      {
+        "name": "ORG_EVENTS",
+        "class_name": "OrgEventsDO"
       }
     ]
   },
@@ -42,6 +46,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["SessionDO"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["OrgEventsDO"]
     }
   ],
   "triggers": {

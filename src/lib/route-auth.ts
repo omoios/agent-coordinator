@@ -20,6 +20,8 @@ export type Bindings = {
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   SESSION_DO: DurableObjectNamespace;
+  /** Per-org platform-events hub (OrgEventsDO). Optional in some test/deploy envs. */
+  ORG_EVENTS?: DurableObjectNamespace;
   ENCRYPTION_KEY: string;
   ALLOW_LOCAL_ORIGIN?: string;
   /** Comma-separated list of origins allowed by the browser-facing CORS layer. */

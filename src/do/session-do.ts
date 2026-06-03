@@ -26,6 +26,8 @@ import { correlationHeaderRecord, type CorrelationContext } from "../lib/correla
 import { createLogger, type Logger } from "../lib/logger";
 import { redactSnippet } from "../lib/redact-snippet";
 import { isProductionBlockedDebugAction } from "../lib/debug-action-gate";
+import { pushOrgEvent } from "../lib/push-org-event";
+import { EventTypes } from "../schemas/platform-event";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -654,6 +656,13 @@ export class SessionDO implements DurableObject {
         this.ctx.waitUntil(
           this.flushRunToPostgres(execSuccess ? "completed" : "failed"),
         );
+        // Live platform event so other tabs/clients see the terminal status
+        // without polling. Fire-and-forget; never blocks the ack/broadcast.
+        this.ctx.waitUntil(
+          this.pushRunStatusChanged(execSuccess ? "completed" : "failed", {
+            messageId: (event.messageId as string) ?? null,
+          }),
+        );
         break;
       }
 
@@ -1233,6 +1242,31 @@ export class SessionDO implements DurableObject {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  /**
+   * Push a `run.status_changed` platform event to the org's OrgEventsDO on a
+   * terminal run transition. Best-effort: the run already happened, so this
+   * never blocks or fails the execution path. No-ops when ORG_EVENTS is unbound.
+   */
+  private async pushRunStatusChanged(
+    status: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
+    const session = this.getSession();
+    const organizationId = session?.organization_id;
+    if (!organizationId) return;
+    await pushOrgEvent(this.env, {
+      type: EventTypes.RunStatusChanged,
+      orgId: organizationId,
+      data: {
+        sessionId: session?.id ?? null,
+        runId: session?.id ?? null,
+        status,
+        ...extra,
+      },
+      timestamp: new Date().toISOString(),
+    });
   }
 
   private async notifyToolCall(event: Record<string, unknown>): Promise<void> {
