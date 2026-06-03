@@ -1,0 +1,3 @@
+- 2026-06-03: Added `useRunsStore`, `useSessionsStore`, and `useSecretsStore` in `packages/chat/src/store/` using Zustand v5 `create()()` with `persist` + `subscribeWithSelector`.
+- 2026-06-03: Real-mode stores instantiate `AgentCoordinator` from `VITE_API_KEY` + optional `VITE_BASE_URL`; mock mode short-circuits to empty/no-op state without hitting the SDK.
+- 2026-06-03: `client.sessions.list()` returns `Session` instances, so store state should persist `session.row` snapshots rather than class instances.

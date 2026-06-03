@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { env, SELF } from "cloudflare:test";
+import { and, eq } from "drizzle-orm";
 import { TestKit, type TestUser } from "../helpers/test-client";
+import { withTestDb } from "../helpers/auth";
+import { member } from "../../src/db/pg/auth-schema";
 
 /**
  * Pins two definition-of-done invariants that span auth + DO routing:
@@ -43,9 +46,11 @@ describe("membership re-verification — revoked org membership kills a live api
 
   it("after the org membership row is deleted, the SAME key is rejected (403, no cached grant)", async () => {
     // One-off mutation not covered by the kit: drop the member row inline.
-    await env.DB.prepare("DELETE FROM member WHERE user_id = ? AND organization_id = ?")
-      .bind(owner.userId, owner.orgId)
-      .run();
+    await withTestDb((db) =>
+      db
+        .delete(member)
+        .where(and(eq(member.userId, owner.userId), eq(member.organizationId, owner.orgId))),
+    );
 
     const res = await owner.withKey(key).call<{ error: string }>("GET", "/api/sessions");
     // 403 is the expected ladder rung: the credential is still VALID (authn'd),

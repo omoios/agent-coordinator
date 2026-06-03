@@ -1,9 +1,9 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { SCHEMA_SQL } from "./schema-sql";
 import { withPgDb } from "../src/db/pg/client";
 import { agentRuns, agentRunEvents, agentRunApprovals } from "../src/db/pg/schema";
 import { eq, sql } from "drizzle-orm";
+import { auditCount } from "./helpers/auth";
 
 /**
  * T2 — Run History read API. GET /api/runs (list) + /api/runs/:id (detail).
@@ -29,12 +29,6 @@ let orgId: string;
 let defaultKey: string;
 let pgUp = false;
 
-async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
-}
-
 async function mint(opts: { scopes?: string[] } = {}) {
   return SELF.fetch("http://localhost/api/me/api-key", {
     method: "POST",
@@ -48,7 +42,6 @@ async function withKey(method: string, path: string, key: string) {
 }
 
 beforeAll(async () => {
-  await applySchema();
   const email = `runs-${SFX}@example.com`;
   const signupRes = await SELF.fetch("http://localhost/api/auth/sign-up/email", {
     method: "POST",
@@ -214,25 +207,16 @@ describe("Run History API — approval checkpoint (T6)", () => {
 
   it("audits run.approval_granted ONLY for an 'approved' decision", async (ctx) => {
     if (!pgUp) return ctx.skip();
-    const grantCount = async () => {
-      const r = await env.DB.prepare(
-        "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'run.approval_granted' AND target_id = ?",
-      )
-        .bind(MINE)
-        .first<{ n: number }>();
-      return Number(r?.n ?? 0);
-    };
-
-    const before = await grantCount();
+    const before = await auditCount("run.approval_granted", MINE);
 
     // A non-grant decision must NOT write an approval_granted audit row.
     const cr = await postApproval(defaultKey, MINE, { decision: "changes_requested" });
     expect(cr.status).toBe(201);
-    expect(await grantCount()).toBe(before);
+    expect(await auditCount("run.approval_granted", MINE)).toBe(before);
 
     // An actual grant writes exactly one row.
     const ap = await postApproval(defaultKey, MINE, { decision: "approved" });
     expect(ap.status).toBe(201);
-    expect(await grantCount()).toBe(before + 1);
+    expect(await auditCount("run.approval_granted", MINE)).toBe(before + 1);
   });
 });

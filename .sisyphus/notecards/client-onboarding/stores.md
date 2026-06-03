@@ -1,0 +1,3 @@
+- 2026-06-03: Added persisted Zustand stores for API keys, environments, repos, and audit entries under `packages/chat/src/store/` using the existing `create<T>()(persist(...))` pattern from `chat-store.ts`.
+- 2026-06-03: Real-mode stores use cookie-authenticated control-plane fetches for audit/API-key reads and the browser SDK client for environment profile operations, with demo-mode adapters mapping `DEMO_*` placeholders into runtime store shapes.
+- 2026-06-03: Persisted state intentionally excludes transient `loading` and `error` fields; environment store keeps `selectedProfile`, while repo/audit/API-key stores persist only their durable data slices.

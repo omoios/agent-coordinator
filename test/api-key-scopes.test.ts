@@ -1,19 +1,14 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { describe, it, expect, beforeAll } from "vitest";
-import { SCHEMA_SQL } from "./schema-sql";
+import { eq } from "drizzle-orm";
+import { signupPrincipal, withTestDb, resetSchema } from "./helpers/auth";
+import { apikey } from "../src/db/pg/auth-schema";
 
 /**
  * API-key least-privilege scopes. Scoped keys can only be minted via the server
  * route /api/me/api-key (the Better Auth client route can't set permissions).
  */
-const SFX = "scope-" + crypto.randomUUID().slice(0, 8);
 let cookie: string;
-
-async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
-}
 
 async function mint(opts: { scopes?: string[]; expiresIn?: number | null } = {}) {
   const res = await SELF.fetch("http://localhost/api/me/api-key", {
@@ -36,21 +31,9 @@ async function withKey(method: string, path: string, key: string, body?: object)
 
 describe("API-key scopes", () => {
   beforeAll(async () => {
-    await applySchema();
-    const email = `scope-${SFX}@example.com`;
-    const signupRes = await SELF.fetch("http://localhost/api/auth/sign-up/email", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password: "testpass123", name: "Scope Tester" }),
-    });
-    expect(signupRes.status).toBe(200);
-    let setCookie = signupRes.headers.get("Set-Cookie");
-    if (!setCookie && "getSetCookie" in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((x) => x.includes("better-auth")) || cookies[0];
-    }
-    if (!setCookie) throw new Error("no signup cookie");
-    cookie = setCookie;
+    await resetSchema();
+    const principal = await signupPrincipal("scope");
+    cookie = principal.cookie;
   });
 
   it("allows a route covered by the key's scope", async () => {
@@ -99,11 +82,12 @@ describe("API-key scopes", () => {
   it("defaults to a ~90-day expiry", async () => {
     const m = await mint({ scopes: ["sessions:read"] });
     const { id } = (await m.json()) as { id: string };
-    const row = await env.DB.prepare("SELECT expires_at FROM apikey WHERE id = ?")
-      .bind(id)
-      .first<{ expires_at: number | null }>();
-    expect(row?.expires_at).not.toBeNull();
-    const days = (Number(row!.expires_at) - Date.now()) / (24 * 3600 * 1000);
+    const rows = await withTestDb((db) =>
+      db.select({ expiresAt: apikey.expiresAt }).from(apikey).where(eq(apikey.id, id)).limit(1),
+    );
+    const expiresAt = rows[0]?.expiresAt;
+    expect(expiresAt).not.toBeNull();
+    const days = (expiresAt!.getTime() - Date.now()) / (24 * 3600 * 1000);
     expect(days).toBeGreaterThan(80);
     expect(days).toBeLessThan(100);
   });
@@ -117,11 +101,12 @@ describe("API-key scopes", () => {
     const m = await mint({ expiresIn: 0 });
     expect(m.status).toBe(200);
     const { id } = (await m.json()) as { id: string };
-    const row = await env.DB.prepare("SELECT expires_at FROM apikey WHERE id = ?")
-      .bind(id)
-      .first<{ expires_at: number | null }>();
-    expect(row?.expires_at).not.toBeNull();
-    const days = (Number(row!.expires_at) - Date.now()) / (24 * 3600 * 1000);
+    const rows = await withTestDb((db) =>
+      db.select({ expiresAt: apikey.expiresAt }).from(apikey).where(eq(apikey.id, id)).limit(1),
+    );
+    const expiresAt = rows[0]?.expiresAt;
+    expect(expiresAt).not.toBeNull();
+    const days = (expiresAt!.getTime() - Date.now()) / (24 * 3600 * 1000);
     expect(days).toBeGreaterThan(80);
     expect(days).toBeLessThan(100);
   });

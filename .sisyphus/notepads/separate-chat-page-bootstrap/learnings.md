@@ -127,3 +127,9 @@ When done:
 - Manual for Claude: `claude mcp add void -- npx void mcp`
 - Void handlers use Hono internally — `defineMiddleware`, `defineHandler`, all `hono/*` packages work
 - Could wire `npx void mcp` into this repo's agent config for context-aware Void docs during development
+
+## Task: Cross-tab sync scaffold
+
+- A browser-only cross-tab sync module should guard `window` access and return a noop cleanup during SSR so Void layout/bootstrap imports stay safe.
+- `BroadcastChannel` works well for low-latency tab sync, but keeping `storage` listeners active preserves passive sync with Zustand `persist` writes when channels are unavailable.
+- Tracking per-store outbound and inbound timestamps is enough for a lightweight last-write-wins guard without importing stores directly or creating circular dependencies.

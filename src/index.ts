@@ -57,7 +57,6 @@ import {
 export { SessionDO };
 
 type Bindings = {
-  DB: D1Database;
   BETTER_AUTH_SECRET: string;
   BETTER_AUTH_URL: string;
   RESEND_API_KEY: string;
@@ -1923,18 +1922,23 @@ app.post("/api/environments", async (c) => {
   }
   try {
     const created = await withPgDb(conn, (pg) => createEnvironmentRepo(pg).create(ctx, body));
-    createAuditLogger(db, c.get("correlation")?.trace_id).logAsync({
-      organizationId: ctx.organizationId,
-      userId: ctx.userId,
-      action: AuditActions.ENVIRONMENT_CREATED,
-      targetType: "environment",
-      targetId: created.id,
-      metadata: JSON.stringify({
-        repoOwner: created.repoOwner,
-        repoName: created.repoName,
-        name: created.name,
-      }),
-    });
+    // Fire-and-forget, but kept alive past the response with waitUntil so the
+    // detached insert isn't canceled when the request's IO context tears down
+    // (the row would otherwise never land in Postgres).
+    c.executionCtx.waitUntil(
+      createAuditLogger(db, c.get("correlation")?.trace_id).log({
+        organizationId: ctx.organizationId,
+        userId: ctx.userId,
+        action: AuditActions.ENVIRONMENT_CREATED,
+        targetType: "environment",
+        targetId: created.id,
+        metadata: JSON.stringify({
+          repoOwner: created.repoOwner,
+          repoName: created.repoName,
+          name: created.name,
+        }),
+      }).catch(() => {}),
+    );
     return c.json(created, 201);
   } catch (e) {
     if (e instanceof EnvironmentConflictError) {
@@ -1991,18 +1995,22 @@ app.put("/api/environments/:id", async (c) => {
       createEnvironmentRepo(pg).update(ctx, c.req.param("id"), body),
     );
     if (!updated) return c.json({ error: "Environment not found" }, 404);
-    createAuditLogger(db, c.get("correlation")?.trace_id).logAsync({
-      organizationId: ctx.organizationId,
-      userId: ctx.userId,
-      action: AuditActions.ENVIRONMENT_UPDATED,
-      targetType: "environment",
-      targetId: updated.id,
-      metadata: JSON.stringify({
-        repoOwner: updated.repoOwner,
-        repoName: updated.repoName,
-        name: updated.name,
-      }),
-    });
+    // waitUntil keeps the detached audit insert alive past the response (see the
+    // create route) so the row reliably lands in Postgres.
+    c.executionCtx.waitUntil(
+      createAuditLogger(db, c.get("correlation")?.trace_id).log({
+        organizationId: ctx.organizationId,
+        userId: ctx.userId,
+        action: AuditActions.ENVIRONMENT_UPDATED,
+        targetType: "environment",
+        targetId: updated.id,
+        metadata: JSON.stringify({
+          repoOwner: updated.repoOwner,
+          repoName: updated.repoName,
+          name: updated.name,
+        }),
+      }).catch(() => {}),
+    );
     return c.json(updated);
   } catch (e) {
     return c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
@@ -2023,13 +2031,17 @@ app.delete("/api/environments/:id", async (c) => {
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   const ok = await withPgDb(conn, (pg) => createEnvironmentRepo(pg).remove(ctx, c.req.param("id")));
   if (!ok) return c.json({ error: "Environment not found" }, 404);
-  createAuditLogger(db, c.get("correlation")?.trace_id).logAsync({
-    organizationId: ctx.organizationId,
-    userId: ctx.userId,
-    action: AuditActions.ENVIRONMENT_DELETED,
-    targetType: "environment",
-    targetId: c.req.param("id"),
-  });
+  // waitUntil keeps the detached audit insert alive past the response (see the
+  // create route) so the row reliably lands in Postgres.
+  c.executionCtx.waitUntil(
+    createAuditLogger(db, c.get("correlation")?.trace_id).log({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.ENVIRONMENT_DELETED,
+      targetType: "environment",
+      targetId: c.req.param("id"),
+    }).catch(() => {}),
+  );
   return new Response(null, { status: 204 });
 });
 
@@ -2656,7 +2668,7 @@ app.post("/api/webhooks/github", async (c) => {
 });
 
 // ── Test / Smoke-Test Helper Endpoint ────────────────────────────────────────
-// Creates a test user + session token in D1 for smoke testing.
+// Creates a test user + session token in Postgres for smoke testing.
 // Hard-gated to local/dev: ALLOW_LOCAL_ORIGIN is set in dev/test and is ABSENT
 // from production wrangler.jsonc vars, so this endpoint returns 404 in production.
 app.post("/api/inject-test-session", async (c) => {
@@ -2670,38 +2682,43 @@ app.post("/api/inject-test-session", async (c) => {
     const orgId = crypto.randomUUID();
     const sessionId = crypto.randomUUID();
     const token = crypto.randomUUID();
-    const now = Date.now();
+    const nowDate = new Date();
 
-    const db = c.env.DB as D1Database;
+    const db = getPgDb(c.env.HYPERDRIVE.connectionString);
 
-    // Use raw SQL to avoid Drizzle ORM type coercion issues
-    await db
-      .prepare(
-        "INSERT INTO user (id, email, name, email_verified, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
-      )
-      .bind(userId, email, "Smoke Test User", now, now)
-      .run();
+    await db.insert(user).values({
+      id: userId,
+      email,
+      name: "Smoke Test User",
+      emailVerified: true,
+      createdAt: nowDate,
+      updatedAt: nowDate,
+    });
 
-    await db
-      .prepare(
-        "INSERT INTO organization (id, name, slug, created_at) VALUES (?, ?, ?, ?)",
-      )
-      .bind(orgId, "Smoke Test Workspace", `smoke-${userId.slice(0, 8)}`, now)
-      .run();
+    await db.insert(organization).values({
+      id: orgId,
+      name: "Smoke Test Workspace",
+      slug: `smoke-${userId.slice(0, 8)}`,
+      createdAt: nowDate,
+    });
 
-    await db
-      .prepare(
-        "INSERT INTO member (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)",
-      )
-      .bind(crypto.randomUUID(), orgId, userId, now)
-      .run();
+    await db.insert(member).values({
+      id: crypto.randomUUID(),
+      organizationId: orgId,
+      userId,
+      role: "owner",
+      createdAt: nowDate,
+    });
 
-    await db
-      .prepare(
-        "INSERT INTO session (id, user_id, token, expires_at, active_organization_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      )
-      .bind(sessionId, userId, token, now + 86400000, orgId, now, now)
-      .run();
+    await db.insert(sessionTable).values({
+      id: sessionId,
+      userId,
+      token,
+      expiresAt: new Date(nowDate.getTime() + 86400000),
+      activeOrganizationId: orgId,
+      createdAt: nowDate,
+      updatedAt: nowDate,
+    });
 
     return c.json({
       success: true,

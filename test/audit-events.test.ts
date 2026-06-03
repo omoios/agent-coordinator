@@ -1,12 +1,14 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { describe, it, expect, beforeAll } from "vitest";
-import { SCHEMA_SQL } from "./schema-sql";
+import { and, eq } from "drizzle-orm";
+import { auditLog } from "../src/db/pg/app-schema";
 import { AuditActions } from "../src/lib/audit";
+import { signupPrincipal, auditCount, withTestDb, resetSchema } from "./helpers/auth";
 
 /**
  * Phase 0.2 — audit event wiring. The well-known AuditActions constants for
  * run.created and api_key.created are now emitted from the worker handlers; we
- * assert the audit_log (D1) row appears for each, and that the api-key mint
+ * assert the audit_log (PG) row appears for each, and that the api-key mint
  * NEVER leaks the secret key material into the audit metadata.
  *
  * sandbox.started fires inside the DO during a real Modal spawn and approval
@@ -16,38 +18,11 @@ import { AuditActions } from "../src/lib/audit";
 const SFX = "audit-" + crypto.randomUUID().slice(0, 8);
 let cookie: string;
 
-async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
-}
-
-async function auditCount(action: string, targetId: string): Promise<number> {
-  const r = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM audit_log WHERE action = ? AND target_id = ?",
-  )
-    .bind(action, targetId)
-    .first<{ n: number }>();
-  return Number(r?.n ?? 0);
-}
-
 describe("audit event wiring (Phase 0.2)", () => {
   beforeAll(async () => {
-    await applySchema();
-    const email = `audit-${SFX}@example.com`;
-    const signupRes = await SELF.fetch("http://localhost/api/auth/sign-up/email", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password: "testpass123", name: "Audit Tester" }),
-    });
-    expect(signupRes.status).toBe(200);
-    let setCookie = signupRes.headers.get("Set-Cookie");
-    if (!setCookie && "getSetCookie" in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((x) => x.includes("better-auth")) || cookies[0];
-    }
-    if (!setCookie) throw new Error("no signup cookie");
-    cookie = setCookie;
+    await resetSchema();
+    const principal = await signupPrincipal(`audit-${SFX}`);
+    cookie = principal.cookie;
   });
 
   it("defines the four new audit action constants with stable names", () => {
@@ -80,13 +55,19 @@ describe("audit event wiring (Phase 0.2)", () => {
     expect(await auditCount(AuditActions.KEY_CREATED, minted.id)).toBe(1);
 
     // Security: the audit metadata must never contain the raw key material.
-    const rows = await env.DB.prepare(
-      "SELECT metadata FROM audit_log WHERE action = ? AND target_id = ?",
-    )
-      .bind(AuditActions.KEY_CREATED, minted.id)
-      .all<{ metadata: string | null }>();
-    expect(rows.results.length).toBe(1);
-    for (const r of rows.results) {
+    const rows = await withTestDb((db) =>
+      db
+        .select({ metadata: auditLog.metadata })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.action, AuditActions.KEY_CREATED),
+            eq(auditLog.targetId, minted.id),
+          ),
+        ),
+    );
+    expect(rows.length).toBe(1);
+    for (const r of rows) {
       expect(r.metadata ?? "").not.toContain(minted.key);
     }
   });

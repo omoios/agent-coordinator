@@ -79,10 +79,26 @@ const MAX_POOLS = 16;
  * @returns A typed Drizzle query builder bound to the shared pool.
  */
 export function getPgDb(connectionString: string): PgDatabase {
-  let pool = pools.get(connectionString);
+  // Pool caching across requests is correct ONLY behind a real Hyperdrive proxy
+  // (production): Hyperdrive keeps the upstream connection alive across requests
+  // and hands the isolate a local socket, so a module-scoped pool reused across
+  // requests is safe and efficient.
+  //
+  // Under @cloudflare/vitest-pool-workers (miniflare) there is NO Hyperdrive
+  // proxy — the binding's connectionString points straight at Postgres (pg0 /
+  // Neon). A `pg.Pool` connection opened in one request's IO context cannot be
+  // reused from a later request's context in workerd: `pool.query()` checks out
+  // that idle socket and the I/O never completes, so the request hangs and the
+  // runtime cancels it ("code had hung"). The test harness therefore sets
+  // `globalThis.__PG_NO_POOL_CACHE__ = true` (see test/helpers/pg-no-pool-cache.ts)
+  // so each request gets a fresh, self-contained pool — matching withPgDb's
+  // per-request semantics. Production never sets the flag, so caching is intact.
+  const noCache = (globalThis as { __PG_NO_POOL_CACHE__?: boolean }).__PG_NO_POOL_CACHE__ === true;
+
+  let pool = noCache ? undefined : pools.get(connectionString);
 
   if (!pool) {
-    if (pools.size >= MAX_POOLS) {
+    if (!noCache && pools.size >= MAX_POOLS) {
       // Defensive guard: evict the oldest entry. In practice workers reuse
       // one connection string per binding lifetime, so this should never
       // fire unless something is generating unique strings per request.
@@ -107,6 +123,13 @@ export function getPgDb(connectionString: string): PgDatabase {
     pool.on("error", (err) => {
       console.error("[pg-pool] unexpected pool error:", err);
     });
+
+    if (noCache) {
+      // Test/miniflare: don't retain across requests (avoids workerd
+      // cross-IO-context socket reuse hangs). The pool's idle sockets time out
+      // on their own; the suite peaks at a handful of connections.
+      return drizzle(pool, { schema: pgSchema });
+    }
 
     pools.set(connectionString, pool);
   }

@@ -1,9 +1,10 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { describe, it, expect, beforeAll } from "vitest";
-import { eq, sql } from "drizzle-orm";
-import { SCHEMA_SQL } from "./schema-sql";
-import { withPgDb } from "../src/db/pg/client";
+import { and, eq, sql } from "drizzle-orm";
+import { withTestDb, resetSchema } from "./helpers/auth";
 import { environmentProfileVersion } from "../src/db/pg/schema";
+import { auditLog } from "../src/db/pg/app-schema";
+import { member, team } from "../src/db/pg/auth-schema";
 
 /**
  * Environment profiles API. Profiles now live in Postgres (moved from D1), so
@@ -13,15 +14,7 @@ import { environmentProfileVersion } from "../src/db/pg/schema";
  * tests run unconditionally.
  */
 const SFX = "env-" + crypto.randomUUID().slice(0, 8);
-const conn = (env as unknown as { HYPERDRIVE?: { connectionString: string } }).HYPERDRIVE
-  ?.connectionString;
 let pgUp = false;
-
-async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
-}
 
 async function signup(email: string): Promise<string> {
   const res = await SELF.fetch("http://localhost/api/auth/sign-up/email", {
@@ -50,13 +43,15 @@ function withCookie(method: string, path: string, cookie: string, body?: object)
 }
 
 async function orgIdFor(userId: string): Promise<string> {
-  const row = await env.DB.prepare(
-    "SELECT organization_id AS org FROM member WHERE user_id = ?",
-  )
-    .bind(userId)
-    .first<{ org: string }>();
-  if (!row) throw new Error("no membership");
-  return row.org;
+  const rows = await withTestDb((db) =>
+    db
+      .select({ org: member.organizationId })
+      .from(member)
+      .where(eq(member.userId, userId))
+      .limit(1),
+  );
+  if (rows.length === 0) throw new Error("no membership");
+  return rows[0].org;
 }
 
 async function userIdFor(cookie: string): Promise<string> {
@@ -65,7 +60,7 @@ async function userIdFor(cookie: string): Promise<string> {
 }
 
 async function versionCount(profileId: string): Promise<number> {
-  const rows = await withPgDb(conn!, (pg) =>
+  const rows = await withTestDb((pg) =>
     pg
       .select({ n: sql<number>`count(*)` })
       .from(environmentProfileVersion)
@@ -84,10 +79,9 @@ interface EnvBody {
 }
 
 beforeAll(async () => {
-  await applySchema();
-  if (!conn) return;
+  await resetSchema();
   try {
-    await withPgDb(conn, (db) => db.execute(sql`select 1`));
+    await withTestDb((db) => db.execute(sql`select 1`));
     pgUp = true;
   } catch {
     pgUp = false;
@@ -106,9 +100,12 @@ describe("Environments — scope + role gates (no PG access)", () => {
   });
 
   it("a member is denied create/update/delete (403) before any DB access", async () => {
-    await env.DB.prepare("UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?")
-      .bind("member", userId, orgId)
-      .run();
+    await withTestDb((db) =>
+      db
+        .update(member)
+        .set({ role: "member" })
+        .where(and(eq(member.userId, userId), eq(member.organizationId, orgId))),
+    );
     expect(
       (
         await withCookie("POST", "/api/environments", cookie, {
@@ -122,9 +119,12 @@ describe("Environments — scope + role gates (no PG access)", () => {
       (await withCookie("PUT", "/api/environments/any-id", cookie, { baseImage: "x" })).status,
     ).toBe(403);
     expect((await withCookie("DELETE", "/api/environments/any-id", cookie)).status).toBe(403);
-    await env.DB.prepare("UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?")
-      .bind("owner", userId, orgId)
-      .run();
+    await withTestDb((db) =>
+      db
+        .update(member)
+        .set({ role: "owner" })
+        .where(and(eq(member.userId, userId), eq(member.organizationId, orgId))),
+    );
   });
 
   it("an api-key without environments:read scope is denied (403 insufficient_scope)", async () => {
@@ -258,9 +258,9 @@ describe("Environments team binding", () => {
     userId = await userIdFor(cookie);
     orgId = await orgIdFor(userId);
     teamId = "tm-" + crypto.randomUUID();
-    await env.DB.prepare("INSERT INTO team (id, name, organization_id, created_at) VALUES (?,?,?,?)")
-      .bind(teamId, "Bind Team", orgId, Date.now())
-      .run();
+    await withTestDb((db) =>
+      db.insert(team).values({ id: teamId, name: "Bind Team", organizationId: orgId, createdAt: new Date() }),
+    );
   });
 
   it("rejects a teamId outside the org (400) — D1 check, no PG needed", async () => {
@@ -302,16 +302,19 @@ describe("Environment mutations are audited (Postgres)", () => {
     expect(res.status).toBe(201);
     const id = ((await res.json()) as EnvBody).id;
 
-    let row: { action: string } | null = null;
-    for (let i = 0; i < 25 && !row; i++) {
-      row = await env.DB.prepare(
-        "SELECT action FROM audit_log WHERE target_type = 'environment' AND target_id = ?",
-      )
-        .bind(id)
-        .first<{ action: string }>();
-      if (!row) await new Promise((r) => setTimeout(r, 20));
+    let foundAction: string | undefined;
+    for (let i = 0; i < 25 && !foundAction; i++) {
+      const rows = await withTestDb((db) =>
+        db
+          .select({ action: auditLog.action })
+          .from(auditLog)
+          .where(and(eq(auditLog.targetType, "environment"), eq(auditLog.targetId, id)))
+          .limit(1),
+      );
+      foundAction = rows[0]?.action;
+      if (!foundAction) await new Promise((r) => setTimeout(r, 20));
     }
-    expect(row?.action).toBe("environment.created");
+    expect(foundAction).toBe("environment.created");
   });
 });
 

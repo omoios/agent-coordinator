@@ -1,6 +1,6 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { describe, it, expect, beforeAll } from "vitest";
-import { SCHEMA_SQL } from "./schema-sql";
+import { resetSchema } from "./helpers/auth";
 
 /**
  * GitHub account API surface:
@@ -13,9 +13,7 @@ import { SCHEMA_SQL } from "./schema-sql";
  */
 
 beforeAll(async () => {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
+  await resetSchema();
 });
 
 describe("GET /api/config", () => {

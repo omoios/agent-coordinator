@@ -1,19 +1,147 @@
-import type { ReactNode } from "react";
-import { ThemeProvider } from "next-themes";
+import {
+	EventsClient,
+	EventTypes,
+	type RunRow,
+	type SecretSummary,
+	type SessionRow,
+} from "@agent-coordinator/sdk";
 import { MotionConfig } from "motion/react";
+import { ThemeProvider } from "next-themes";
+import { type ReactNode, useEffect } from "react";
 import { Toaster } from "../src/components/ui/sonner.js";
 import { TooltipProvider } from "../src/components/ui/tooltip.js";
+import { initCrossTabSync } from "../src/lib/cross-tab-sync.js";
 import "../src/styles.css";
 
 export default function RootLayout({ children }: { children: ReactNode }) {
-  return (
-    <MotionConfig reducedMotion="user" transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}>
-      <ThemeProvider attribute="class" defaultTheme="dark" disableTransitionOnChange>
-        <TooltipProvider>
-          {children}
-          <Toaster />
-        </TooltipProvider>
-      </ThemeProvider>
-    </MotionConfig>
-  );
+	// ── Cross-tab sync: BroadcastChannel + storage events ──
+	// Initialised once per tab; cleans up on unmount / HMR.
+	useEffect(() => {
+		const cleanup = initCrossTabSync();
+		return () => cleanup();
+	}, []);
+
+	useEffect(() => {
+		const events = new EventsClient();
+		const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
+		const baseUrl =
+			(import.meta.env.VITE_BASE_URL as string | undefined) ??
+			"http://localhost:8789";
+		const isRealMode = import.meta.env.VITE_CHAT_MODE === "real";
+
+		if (!apiKey || !isRealMode) {
+			events.enterMockMode();
+			return () => events.disconnect();
+		}
+
+		const handleRunStatusChanged = (event: {
+			data: Record<string, unknown>;
+		}) => {
+			const d = event.data;
+			if (!d || typeof d.runId !== 'string') return;
+			const partial: RunRow = {
+				runId: d.runId,
+				tenantId: typeof d.tenantId === 'string' ? d.tenantId : '',
+				repoOwner: d.repoOwner != null ? String(d.repoOwner) : null,
+				repoName: d.repoName != null ? String(d.repoName) : null,
+				baseBranch: d.baseBranch != null ? String(d.baseBranch) : null,
+				actorUserId: d.actorUserId != null ? String(d.actorUserId) : null,
+				apiKeyId: null,
+				status: typeof d.status === 'string' ? d.status : 'completed',
+				prUrl: null,
+				testsStatus: null,
+				runtimeMs: typeof d.runtimeMs === 'number' ? d.runtimeMs : null,
+				modelSpendUsd: typeof d.modelSpendUsd === 'number' ? d.modelSpendUsd : 0,
+				sandboxProvider: typeof d.sandboxProvider === 'string' ? d.sandboxProvider : 'modal',
+				traceId: null,
+				createdAt: typeof d.createdAt === 'string' ? d.createdAt : new Date().toISOString(),
+				updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : new Date().toISOString(),
+			};
+			void import("@/store/runs-store").then((module) => {
+				module.useRunsStore.getState().updateRun(partial);
+			});
+		};
+
+		const handleSessionCreated = (event: { data: Record<string, unknown> }) => {
+			const d = event.data;
+			if (!d || typeof d.id !== 'string') return;
+			const partial: SessionRow = {
+				id: d.id,
+				organizationId: typeof d.organizationId === 'string' ? d.organizationId : '',
+				createdByUserId: typeof d.createdByUserId === 'string' ? d.createdByUserId : '',
+				title: typeof d.title === 'string' ? d.title : '',
+				status: typeof d.status === 'string' ? d.status : 'active',
+				createdAt: typeof d.createdAt === 'string' ? d.createdAt : new Date().toISOString(),
+				updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : new Date().toISOString(),
+			};
+			void import("@/store/sessions-store").then((module) => {
+				module.useSessionsStore.getState().addSession(partial);
+			});
+		};
+
+		const handleSessionUpdated = (event: { data: Record<string, unknown> }) => {
+			const d = event.data;
+			if (!d || typeof d.id !== 'string') return;
+			const partial: SessionRow = {
+				id: d.id,
+				organizationId: typeof d.organizationId === 'string' ? d.organizationId : '',
+				createdByUserId: typeof d.createdByUserId === 'string' ? d.createdByUserId : '',
+				title: typeof d.title === 'string' ? d.title : '',
+				status: typeof d.status === 'string' ? d.status : 'active',
+				createdAt: typeof d.createdAt === 'string' ? d.createdAt : new Date().toISOString(),
+				updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : new Date().toISOString(),
+			};
+			void import("@/store/sessions-store").then((module) => {
+				module.useSessionsStore.getState().updateSession(partial);
+			});
+		};
+
+		const handleSecretUpdated = (event: { data: Record<string, unknown> }) => {
+			const d = event.data;
+			if (!d || typeof d.key !== 'string') return;
+			const partial: SecretSummary = {
+				key: d.key,
+				createdAt: typeof d.createdAt === 'string' ? d.createdAt : new Date().toISOString(),
+				updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : new Date().toISOString(),
+				repoOwner: d.repoOwner != null ? String(d.repoOwner) : null,
+				repoName: d.repoName != null ? String(d.repoName) : null,
+				excludedRepos: typeof d.excludedRepos === 'string' ? d.excludedRepos : null,
+			};
+			void import("@/store/secrets-store").then((module) => {
+				module.useSecretsStore.getState().updateSecret(partial);
+			});
+		};
+
+		events.on(EventTypes.RunStatusChanged, handleRunStatusChanged);
+		events.on(EventTypes.SessionCreated, handleSessionCreated);
+		events.on("session.updated", handleSessionUpdated);
+		events.on(EventTypes.SecretUpdated, handleSecretUpdated);
+		events.connect(baseUrl, apiKey);
+
+		return () => {
+			events.off(EventTypes.RunStatusChanged, handleRunStatusChanged);
+			events.off(EventTypes.SessionCreated, handleSessionCreated);
+			events.off("session.updated", handleSessionUpdated);
+			events.off(EventTypes.SecretUpdated, handleSecretUpdated);
+			events.disconnect();
+		};
+	}, []);
+
+	return (
+		<MotionConfig
+			reducedMotion="user"
+			transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+		>
+			<ThemeProvider
+				attribute="class"
+				defaultTheme="dark"
+				disableTransitionOnChange
+			>
+				<TooltipProvider>
+					{children}
+					<Toaster />
+				</TooltipProvider>
+			</ThemeProvider>
+		</MotionConfig>
+	);
 }

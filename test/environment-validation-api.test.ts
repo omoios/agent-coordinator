@@ -1,8 +1,8 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, it, expect, beforeAll } from "vitest";
-import { sql } from "drizzle-orm";
-import { SCHEMA_SQL } from "./schema-sql";
+import { and, eq, sql } from "drizzle-orm";
 import { withPgDb } from "../src/db/pg/client";
+import { member } from "../src/db/pg/auth-schema";
 import { createEnvironmentRepo } from "../src/lib/environment-repo";
 import { createEnvironmentSetupRepo } from "../src/lib/environment-setup-repo";
 import { generateModalToken } from "../src/lib/modal-auth";
@@ -26,10 +26,9 @@ const conn = (env as unknown as { HYPERDRIVE?: { connectionString: string } }).H
   ?.connectionString;
 let pgUp = false;
 
+// Schema is pre-migrated on the shared PG test DB; no per-file setup needed.
 async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
+  return;
 }
 
 async function signup(email: string): Promise<string> {
@@ -63,11 +62,15 @@ async function userIdFor(cookie: string): Promise<string> {
   return ((await me.json()) as { userId: string }).userId;
 }
 async function orgIdFor(userId: string): Promise<string> {
-  const row = await env.DB.prepare("SELECT organization_id AS org FROM member WHERE user_id = ?")
-    .bind(userId)
-    .first<{ org: string }>();
-  if (!row) throw new Error("no membership");
-  return row.org;
+  const rows = await withPgDb(conn!, (db) =>
+    db
+      .select({ org: member.organizationId })
+      .from(member)
+      .where(eq(member.userId, userId))
+      .limit(1),
+  );
+  if (rows.length === 0) throw new Error("no membership");
+  return rows[0].org;
 }
 
 const passingReport = (): ValidationReport => ({
@@ -109,13 +112,19 @@ describe("validate — gates", () => {
   });
 
   it("a member cannot trigger validation (403, before DB access)", async () => {
-    await env.DB.prepare("UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?")
-      .bind("member", userId, orgId)
-      .run();
+    await withPgDb(conn!, (db) =>
+      db
+        .update(member)
+        .set({ role: "member" })
+        .where(and(eq(member.userId, userId), eq(member.organizationId, orgId))),
+    );
     expect((await withCookie("POST", "/api/environments/any/validate", cookie, {})).status).toBe(403);
-    await env.DB.prepare("UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?")
-      .bind("owner", userId, orgId)
-      .run();
+    await withPgDb(conn!, (db) =>
+      db
+        .update(member)
+        .set({ role: "owner" })
+        .where(and(eq(member.userId, userId), eq(member.organizationId, orgId))),
+    );
   });
 
   it("an api-key without environments:write cannot trigger (403 insufficient_scope)", async () => {

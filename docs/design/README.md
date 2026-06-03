@@ -31,17 +31,26 @@ Front door for all architecture/design material. Two kinds of documents live her
 | `security-designs/` | GitHub org→repo entitlement + least-privilege API-key scopes (multi-tenant security must-fixes) | Proposed (design-only; awaiting sign-off) | [`README.md`](./security-designs/README.md) | — (rollout in-set) |
 | `secrets-and-environments/` | Full secret scope hierarchy (org→team→user→repo→environment→run), **Teams in Better Auth**, RBAC wiring, secret versioning/policies, environment entity | Proposed | [`README.md`](./secrets-and-environments/README.md) | `.sisyphus/plans/secrets-and-environments-scoping-plan.md` |
 | `sandboxes-and-snapshots/` | Swappable sandbox providers (`SandboxProvider` + `AgentRunContract`) and robust snapshot capture/restore/retention + lifecycle hardening | Proposed | [`README.md`](./sandboxes-and-snapshots/README.md) | `.sisyphus/plans/sandboxes-and-snapshots-plan.md` |
+| `agent-workspace-ui/` | User-facing coding-agent workspace UI: Cursor/Claude Code-style chat workspace with streaming tool cards, runtime adapters, event model, and multi-panel layout | Proposed (design-only) | [`README.md`](./agent-workspace-ui/README.md) | — |
 
 ## How the sets relate
 
-- The **pack** is the target; the **review** is the gap analysis; the three
+- The **pack** is the target; the **review** is the gap analysis; the four
   proposed sets each take a gap cluster: `security-designs` (credential/repo
-  entitlement), `secrets-and-environments` (the scope hierarchy + identity), and
-  `sandboxes-and-snapshots` (the data plane).
+  entitlement), `secrets-and-environments` (the scope hierarchy + identity),
+  `sandboxes-and-snapshots` (the data plane), and `agent-workspace-ui` (the
+  user-facing frontend layer).
+- The **agent-workspace-ui** set is the **user-facing layer** that sits on top
+  of all the backend sets. It owns the event model, runtime abstraction,
+  component tree, and interaction flows. It references the backend contract
+  types (`RunRow`, `StreamEvent`, `EnvironmentProfile`) defined in the SDK but
+  does not depend on any specific backend implementation — the `ChatModelAdapter`
+  seam isolates the UI from the data plane.
 - They share dependencies — e.g. `AgentRunContract.environment` references the
   `environment_profiles` entity from `secrets-and-environments`; run-scoped secrets
   and the BYOK gateway attach to the run-token work referenced from
-  `sandboxes-and-snapshots` and the review's slices.
+  `sandboxes-and-snapshots` and the review's slices; and the workspace UI's run
+  states align with the sandbox lifecycle from `background-agent-platform`.
 
 ## Coordination (active work)
 

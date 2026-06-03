@@ -1,6 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { SCHEMA_SQL } from "./schema-sql";
+import { signupPrincipal, resetSchema } from "./helpers/auth";
 import { withPgDb } from "../src/db/pg/client";
 import { apiKeyPolicy } from "../src/db/pg/schema";
 import { eq, sql } from "drizzle-orm";
@@ -22,12 +22,6 @@ const conn = (env as unknown as { HYPERDRIVE?: { connectionString: string } }).H
 let cookie: string;
 let orgId: string;
 let pgUp = false;
-
-async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
-}
 
 async function mint(opts: {
   scopes?: string[];
@@ -60,26 +54,10 @@ async function createRepoSession(key: string, owner: string, name: string) {
 
 describe("API key restrictions and limits", () => {
   beforeAll(async () => {
-    await applySchema();
-    const email = `rstr-${SFX}@example.com`;
-    const signupRes = await SELF.fetch("http://localhost/api/auth/sign-up/email", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password: "testpass123", name: "Restriction Tester" }),
-    });
-    expect(signupRes.status).toBe(200);
-    let setCookie = signupRes.headers.get("Set-Cookie");
-    if (!setCookie && "getSetCookie" in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((x) => x.includes("better-auth")) || cookies[0];
-    }
-    if (!setCookie) throw new Error("no signup cookie");
-    cookie = setCookie;
-
-    // Resolve this tester's org via a no-policy mint (no PG needed), so cleanup
-    // can scope-delete policy rows.
-    const m = await mint({ scopes: ["sessions:write"] });
-    orgId = ((await m.json()) as { organizationId: string }).organizationId;
+    await resetSchema();
+    const principal = await signupPrincipal(`rstr-${SFX}`);
+    cookie = principal.cookie;
+    orgId = principal.orgId;
 
     if (conn) {
       try {

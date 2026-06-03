@@ -4,7 +4,8 @@ import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { tenantSecret } from "../src/db/pg/app-schema";
 import { createSecretRepo } from "../src/lib/secret-repo";
 import { encrypt } from "../src/lib/crypto";
-import { SCHEMA_SQL } from "./schema-sql";
+import { and, count, eq, inArray, isNull } from "drizzle-orm";
+import { resetSchema } from "./helpers/auth";
 
 /**
  * Phase 0.5 — secret lifecycle status (active/disabled/revoked).
@@ -22,30 +23,21 @@ const SFX = "life-" + crypto.randomUUID().slice(0, 8);
 const ORG = `org-${SFX}`;
 const ORG_B = `orgb-${SFX}`;
 const USER = `user-${SFX}`;
-const now = 1_700_000_000_000;
 const KEY = env.ENCRYPTION_KEY;
 const db = getPgDb((env as any).HYPERDRIVE?.connectionString ?? "");
 const repo = createSecretRepo(db);
 const ctxA = { userId: USER, organizationId: ORG };
 const ctxB = { userId: USER, organizationId: ORG_B };
-async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(stmt).run();
-  }
-}
+
+/**
+ * No FK constraints from tenant_secret to auth tables exist in PG, so no
+ * parent-row seeding is needed. resetSchema() is a no-op; kept for
+ * compatibility with the shared beforeAll pattern.
+ */
 async function seedParents() {
-  await applySchema();
-  await env.DB.prepare(
-    "INSERT OR IGNORE INTO user (id, name, email, email_verified, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
-  )
-    .bind(USER, "Life Tester", `${USER}@example.com`, now, now)
-    .run();
-  for (const org of [ORG, ORG_B]) {
-    await env.DB.prepare(
-      "INSERT OR IGNORE INTO organization (id, name, slug, created_at) VALUES (?, ?, ?, ?)",
-    )
-      .bind(org, `Org ${org}`, org, now)
-      .run();
+  await resetSchema();
+}
+
 /** Plant a row directly, optionally with an explicit (or NULL) status. */
 async function plantRow(args: {
   org: string;
@@ -68,17 +60,35 @@ async function plantRow(args: {
     scopeId: null,
     status: args.status ?? null,
   } as typeof tenantSecret.$inferInsert);
+}
+
+/** Delete all tenant_secret rows for both test orgs between tests. */
 async function clearSecrets() {
-    await env.DB.prepare("DELETE FROM tenant_secret WHERE organization_id = ?").bind(org).run();
+  await db
+    .delete(tenantSecret)
+    .where(inArray(tenantSecret.organizationId, [ORG, ORG_B]));
+}
+
+/** Count rows for a specific (org, key) org-scoped secret. */
 async function rowCount(org: string, key: string): Promise<number> {
-  const r = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM tenant_secret WHERE organization_id = ? AND key = ? AND scope_type = 'org' AND scope_id IS NULL",
-    .bind(org, key)
-    .first<{ n: number }>();
-  return Number(r?.n ?? 0);
+  const rows = await db
+    .select({ n: count() })
+    .from(tenantSecret)
+    .where(
+      and(
+        eq(tenantSecret.organizationId, org),
+        eq(tenantSecret.key, key),
+        eq(tenantSecret.scopeType, "org"),
+        isNull(tenantSecret.scopeId),
+      ),
+    );
+  return Number(rows[0]?.n ?? 0);
+}
+
 describe("secret lifecycle status", () => {
   beforeAll(seedParents);
   beforeEach(clearSecrets);
+
   it("a disabled secret is excluded from getEffectiveSecrets and get()", async () => {
     await repo.set(ctxA, KEY, { key: "API_TOKEN", value: "live" });
     expect((await repo.getEffectiveSecrets(ctxA, KEY, {})).API_TOKEN).toBe("live");
@@ -87,12 +97,20 @@ describe("secret lifecycle status", () => {
     expect((await repo.getEffectiveSecrets(ctxA, KEY, {})).API_TOKEN).toBeUndefined();
     expect(await repo.get(ctxA, KEY, "API_TOKEN")).toBeNull();
   });
+
   it("a revoked secret is excluded too", async () => {
+    await repo.set(ctxA, KEY, { key: "API_TOKEN", value: "live" });
     await repo.setStatus(ctxA, "API_TOKEN", "revoked");
+    expect((await repo.getEffectiveSecrets(ctxA, KEY, {})).API_TOKEN).toBeUndefined();
+    expect(await repo.get(ctxA, KEY, "API_TOKEN")).toBeNull();
+  });
+
   it("a legacy NULL-status row resolves as active (backward-compat)", async () => {
     await plantRow({ org: ORG, key: "LEGACY_KEY", value: "legacy", status: null });
     expect((await repo.getEffectiveSecrets(ctxA, KEY, {})).LEGACY_KEY).toBe("legacy");
     expect(await repo.get(ctxA, KEY, "LEGACY_KEY")).toBe("legacy");
+  });
+
   it("rewriting a disabled secret reactivates it without creating a duplicate row", async () => {
     await repo.set(ctxA, KEY, { key: "API_TOKEN", value: "v1" });
     await repo.setStatus(ctxA, "API_TOKEN", "disabled");
@@ -100,6 +118,8 @@ describe("secret lifecycle status", () => {
     await repo.set(ctxA, KEY, { key: "API_TOKEN", value: "v2" });
     expect((await repo.getEffectiveSecrets(ctxA, KEY, {})).API_TOKEN).toBe("v2");
     expect(await rowCount(ORG, "API_TOKEN")).toBe(1);
+  });
+
   it("disabling org A's secret leaves org B's same-named secret intact", async () => {
     await repo.set(ctxA, KEY, { key: "SHARED", value: "a-val" });
     await repo.set(ctxB, KEY, { key: "SHARED", value: "b-val" });
@@ -107,6 +127,9 @@ describe("secret lifecycle status", () => {
     expect(disabledA).toBe(true);
     expect((await repo.getEffectiveSecrets(ctxA, KEY, {})).SHARED).toBeUndefined();
     expect((await repo.getEffectiveSecrets(ctxB, KEY, {})).SHARED).toBe("b-val");
+  });
+
   it("setStatus returns false when no matching secret exists", async () => {
     expect(await repo.setStatus(ctxA, "NOPE", "disabled")).toBe(false);
+  });
 });

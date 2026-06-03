@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { env } from "cloudflare:test";
+import { and, eq } from "drizzle-orm";
 import { TestKit, type TestUser } from "../helpers/test-client";
+import { withTestDb } from "../helpers/auth";
+import { member } from "../../src/db/pg/auth-schema";
 
 /**
  * RBAC / scope enforcement + remaining tripwires.
@@ -151,9 +153,13 @@ describe("seed sanity — member role really is `member`", () => {
   });
 
   it("the seeded membership row is role=member", async () => {
-    const row = await env.DB.prepare("SELECT role FROM member WHERE user_id = ? AND organization_id = ?")
-      .bind(owner.userId, memberOrg)
-      .first<{ role: string }>();
-    expect(row?.role).toBe("member");
+    const rows = await withTestDb((db) =>
+      db
+        .select({ role: member.role })
+        .from(member)
+        .where(and(eq(member.userId, owner.userId), eq(member.organizationId, memberOrg)))
+        .limit(1),
+    );
+    expect(rows[0]?.role).toBe("member");
   });
 });

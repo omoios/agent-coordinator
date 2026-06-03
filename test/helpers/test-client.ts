@@ -3,7 +3,7 @@
  * in ./auth.ts. The point: take a call you'd make from the CLI (x-api-key) or the
  * chat UI (cookie session) and run it VERBATIM in a test, against the real worker.
  *
- *   const t = await TestKit.setup();          // applies schema
+ *   const t = await TestKit.setup();          // schema already migrated; no-op
  *   const alice = await t.signup("alice");     // owner of a fresh personal org
  *
  *   // chat-style (cookie principal):
@@ -16,9 +16,11 @@
  *
  * Why not Better Auth's `testUtils` plugin? Its `auth.$context.test.*` helpers need
  * a Node-context auth instance with a live DB. This project runs auth INSIDE the
- * Cloudflare Worker isolate (@cloudflare/vitest-pool-workers); tests drive it over
- * HTTP via SELF.fetch and seed via the env.DB binding. This kit gives the same
- * factory ergonomics expressed in that model — see ./auth.ts header for the full why.
+ * Cloudflare Worker isolate (@cloudflare/vitest-pool-workers) on Postgres; tests
+ * drive it over HTTP via SELF.fetch and seed via the PG harness (the miniflare
+ * HYPERDRIVE binding — the SAME database the worker reads/writes). This kit gives
+ * the same factory ergonomics expressed in that model — see ./auth.ts header for
+ * the full why.
  */
 import {
   resetSchema,
@@ -138,7 +140,8 @@ export class TestUser extends Caller {
 
 /** Top-level kit: schema setup + signup factory. */
 export const TestKit = {
-  /** Apply the full D1 schema. Call once in beforeAll. */
+  /** Ensure schema (no-op; the PG schema is migrated once by the vitest
+   *  globalSetup against the shared test DB). Kept for kit-symmetry in beforeAll. */
   async setup(): Promise<typeof TestKit> {
     await resetSchema();
     return TestKit;
@@ -150,10 +153,10 @@ export const TestKit = {
   },
 };
 
-/** Convenience: sign up without going through TestKit (schema must already exist). */
+/** Convenience: sign up without going through TestKit (schema already migrated). */
 export async function signup(emailPrefix: string): Promise<TestUser> {
   return new TestUser(await signupPrincipal(emailPrefix));
 }
 
-/** Convenience: apply schema (alias of resetSchema for kit-symmetry in beforeAll). */
+/** Convenience: schema-ensure no-op (alias of resetSchema for kit-symmetry in beforeAll). */
 export const setupSchema = resetSchema;

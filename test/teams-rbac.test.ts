@@ -1,7 +1,22 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, it, expect, beforeAll } from "vitest";
-import { SCHEMA_SQL } from "./schema-sql";
+import { eq, and } from "drizzle-orm";
 import { resolveContext } from "../src/lib/resolve-context";
+import {
+  resetSchema,
+  signupPrincipal,
+  authFetch,
+  withTestDb,
+} from "./helpers/auth";
+import {
+  user,
+  organization,
+  member,
+  team,
+  teamMember,
+  session,
+} from "../src/db/pg/auth-schema";
+import { sessionIndex } from "../src/db/pg/app-schema";
 
 /**
  * Teams + RBAC slice (P1/P2):
@@ -10,31 +25,9 @@ import { resolveContext } from "../src/lib/resolve-context";
  *  - resolveContext gains a fail-closed `activeTeamId` validation (team must
  *    exist AND belong to the resolved org AND the user must be a team_member).
  *
- * isolatedStorage is false (shared D1), so everything is suffixed/namespaced.
+ * Shared Postgres DB — every row is namespaced by a per-run unique suffix/id.
  */
 const SFX = "rbac-" + crypto.randomUUID().slice(0, 8);
-
-async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
-}
-
-async function signup(email: string): Promise<string> {
-  const res = await SELF.fetch("http://localhost/api/auth/sign-up/email", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password: "testpass123", name: "RBAC Tester" }),
-  });
-  expect(res.status).toBe(200);
-  let setCookie = res.headers.get("Set-Cookie");
-  if (!setCookie && "getSetCookie" in res.headers) {
-    const cookies = (res.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-    setCookie = cookies.find((x) => x.includes("better-auth")) || cookies[0];
-  }
-  if (!setCookie) throw new Error("no signup cookie");
-  return setCookie;
-}
 
 function withCookie(method: string, path: string, cookie: string, body?: object) {
   const headers: Record<string, string> = { Cookie: cookie };
@@ -52,26 +45,20 @@ describe("Secret-route RBAC matrix (org role gate)", () => {
   let orgId: string;
 
   beforeAll(async () => {
-    await applySchema();
-    cookie = await signup(`owner-${SFX}@example.com`);
-    const me = await withCookie("GET", "/api/me", cookie);
-    expect(me.status).toBe(200);
-    userId = ((await me.json()) as { userId: string }).userId;
-    const row = await env.DB.prepare(
-      "SELECT organization_id AS org FROM member WHERE user_id = ?",
-    )
-      .bind(userId)
-      .first<{ org: string }>();
-    if (!row) throw new Error("signed-up user has no membership");
-    orgId = row.org;
+    await resetSchema();
+    const principal = await signupPrincipal(`owner-${SFX}`);
+    cookie = principal.cookie;
+    userId = principal.userId;
+    orgId = principal.orgId;
   });
 
   async function setRole(role: string) {
-    await env.DB.prepare(
-      "UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?",
-    )
-      .bind(role, userId, orgId)
-      .run();
+    await withTestDb((db) =>
+      db
+        .update(member)
+        .set({ role })
+        .where(and(eq(member.userId, userId), eq(member.organizationId, orgId))),
+    );
   }
 
   it("owner can read, write, and delete secrets", async () => {
@@ -125,45 +112,55 @@ describe("resolveContext active-team scope (fail-soft cross-org, fail-closed rev
   const teamANoMember = "tAx-" + crypto.randomUUID();
 
   beforeAll(async () => {
-    await applySchema();
-    const now = Date.now();
-    await env.DB.prepare(
-      "INSERT INTO user (id, name, email, created_at, updated_at) VALUES (?,?,?,?,?)",
-    )
-      .bind(u, "TeamUser", `teamuser-${SFX}@example.com`, now, now)
-      .run();
-    // Two orgs the user belongs to; a team that lives in orgA only.
-    for (const [oid, slug] of [
-      [orgA, `orga-${SFX}`],
-      [orgB, `orgb-${SFX}`],
-    ] as const) {
-      await env.DB.prepare(
-        "INSERT INTO organization (id, name, slug, created_at) VALUES (?,?,?,?)",
-      )
-        .bind(oid, oid, slug, now)
-        .run();
-      await env.DB.prepare(
-        "INSERT INTO member (id, organization_id, user_id, role, created_at) VALUES (?,?,?,?,?)",
-      )
-        .bind("m-" + crypto.randomUUID(), oid, u, "owner", now)
-        .run();
-    }
-    await env.DB.prepare(
-      "INSERT INTO team (id, name, organization_id, created_at) VALUES (?,?,?,?)",
-    )
-      .bind(teamA, "Team A", orgA, now)
-      .run();
-    await env.DB.prepare(
-      "INSERT INTO team_member (id, team_id, user_id, created_at) VALUES (?,?,?,?)",
-    )
-      .bind("tm-" + crypto.randomUUID(), teamA, u, now)
-      .run();
-    // teamANoMember is in orgA but has NO team_member row for `u`.
-    await env.DB.prepare(
-      "INSERT INTO team (id, name, organization_id, created_at) VALUES (?,?,?,?)",
-    )
-      .bind(teamANoMember, "Team A (no member)", orgA, now)
-      .run();
+    await resetSchema();
+    const now = new Date();
+    await withTestDb(async (db) => {
+      await db.insert(user).values({
+        id: u,
+        name: "TeamUser",
+        email: `teamuser-${SFX}@example.com`,
+        createdAt: now,
+        updatedAt: now,
+      });
+      // Two orgs the user belongs to; a team that lives in orgA only.
+      for (const [oid, slug] of [
+        [orgA, `orga-${SFX}`],
+        [orgB, `orgb-${SFX}`],
+      ] as const) {
+        await db.insert(organization).values({
+          id: oid,
+          name: oid,
+          slug,
+          createdAt: now,
+        });
+        await db.insert(member).values({
+          id: "m-" + crypto.randomUUID(),
+          organizationId: oid,
+          userId: u,
+          role: "owner",
+          createdAt: now,
+        });
+      }
+      await db.insert(team).values({
+        id: teamA,
+        name: "Team A",
+        organizationId: orgA,
+        createdAt: now,
+      });
+      await db.insert(teamMember).values({
+        id: "tm-" + crypto.randomUUID(),
+        teamId: teamA,
+        userId: u,
+        createdAt: now,
+      });
+      // teamANoMember is in orgA but has NO team_member row for `u`.
+      await db.insert(team).values({
+        id: teamANoMember,
+        name: "Team A (no member)",
+        organizationId: orgA,
+        createdAt: now,
+      });
+    });
   });
 
   it("returns teamId for a valid team membership within the resolved org", async () => {
@@ -208,26 +205,20 @@ describe("Session-route RBAC matrix (org role gate)", () => {
   let sessionId: string;
 
   beforeAll(async () => {
-    await applySchema();
-    cookie = await signup(`session-rbac-${SFX}@example.com`);
-    const me = await withCookie("GET", "/api/me", cookie);
-    expect(me.status).toBe(200);
-    userId = ((await me.json()) as { userId: string }).userId;
-    const row = await env.DB.prepare(
-      "SELECT organization_id AS org FROM member WHERE user_id = ?",
-    )
-      .bind(userId)
-      .first<{ org: string }>();
-    if (!row) throw new Error("signed-up user has no membership");
-    orgId = row.org;
+    await resetSchema();
+    const principal = await signupPrincipal(`session-rbac-${SFX}`);
+    cookie = principal.cookie;
+    userId = principal.userId;
+    orgId = principal.orgId;
   });
 
   async function setRole(role: string) {
-    await env.DB.prepare(
-      "UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?",
-    )
-      .bind(role, userId, orgId)
-      .run();
+    await withTestDb((db) =>
+      db
+        .update(member)
+        .set({ role })
+        .where(and(eq(member.userId, userId), eq(member.organizationId, orgId))),
+    );
   }
 
   it("owner can create a session (POST /api/sessions) and stop it", async () => {
@@ -251,14 +242,19 @@ describe("Session-route RBAC matrix (org role gate)", () => {
     });
     expect(createRes.status).toBe(201);
 
-    // Insert a D1 session row for the stop test
-    await env.DB.prepare(
-      "INSERT INTO session_index (id, organization_id, created_by_user_id, title, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-    )
-      .bind(`admin-session-${SFX}`, orgId, userId, `admin-stop-${SFX}`, "active", Date.now(), Date.now())
-      .run();
+    // Insert a PG session_index row for the stop test
+    const adminSessionId = `admin-session-${SFX}`;
+    await withTestDb((db) =>
+      db.insert(sessionIndex).values({
+        id: adminSessionId,
+        organizationId: orgId,
+        createdByUserId: userId,
+        title: `admin-stop-${SFX}`,
+        status: "active",
+      }),
+    );
 
-    const stopRes = await withCookie("POST", `/api/sessions/admin-session-${SFX}/stop`, cookie);
+    const stopRes = await withCookie("POST", `/api/sessions/${adminSessionId}/stop`, cookie);
     expect(stopRes.status).not.toBe(403);
   });
 
@@ -300,26 +296,20 @@ describe("Run-route RBAC matrix (org role gate)", () => {
   let orgId: string;
 
   beforeAll(async () => {
-    await applySchema();
-    cookie = await signup(`run-rbac-${SFX}@example.com`);
-    const me = await withCookie("GET", "/api/me", cookie);
-    expect(me.status).toBe(200);
-    userId = ((await me.json()) as { userId: string }).userId;
-    const row = await env.DB.prepare(
-      "SELECT organization_id AS org FROM member WHERE user_id = ?",
-    )
-      .bind(userId)
-      .first<{ org: string }>();
-    if (!row) throw new Error("signed-up user has no membership");
-    orgId = row.org;
+    await resetSchema();
+    const principal = await signupPrincipal(`run-rbac-${SFX}`);
+    cookie = principal.cookie;
+    userId = principal.userId;
+    orgId = principal.orgId;
   });
 
   async function setRole(role: string) {
-    await env.DB.prepare(
-      "UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?",
-    )
-      .bind(role, userId, orgId)
-      .run();
+    await withTestDb((db) =>
+      db
+        .update(member)
+        .set({ role })
+        .where(and(eq(member.userId, userId), eq(member.organizationId, orgId))),
+    );
   }
 
   it("owner can list runs (GET /api/runs — may be 503 if no Hyperdrive, but not 403)", async () => {
@@ -352,17 +342,11 @@ describe("Teams enabled via Better Auth org plugin (end-to-end)", () => {
   let orgId: string;
 
   beforeAll(async () => {
-    await applySchema();
-    cookie = await signup(`teamlead-${SFX}@example.com`);
-    const me = await withCookie("GET", "/api/me", cookie);
-    userId = ((await me.json()) as { userId: string }).userId;
-    const row = await env.DB.prepare(
-      "SELECT organization_id AS org FROM member WHERE user_id = ?",
-    )
-      .bind(userId)
-      .first<{ org: string }>();
-    if (!row) throw new Error("no membership");
-    orgId = row.org;
+    await resetSchema();
+    const principal = await signupPrincipal(`teamlead-${SFX}`);
+    cookie = principal.cookie;
+    userId = principal.userId;
+    orgId = principal.orgId;
   });
 
   // Better Auth org routes enforce a trusted-Origin (CSRF) check, unlike the
@@ -390,30 +374,40 @@ describe("Teams enabled via Better Auth org plugin (end-to-end)", () => {
     const name = `Team ${SFX}`;
     const res = await orgFetch("/api/auth/organization/create-team", { name });
     expect([200, 201]).toContain(res.status);
-    const team = await env.DB.prepare(
-      "SELECT id, name FROM team WHERE organization_id = ? AND name = ?",
-    )
-      .bind(orgId, name)
-      .first<{ id: string; name: string }>();
-    expect(team).toBeTruthy();
-    expect(team?.name).toBe(name);
+
+    const teamRows = await withTestDb((db) =>
+      db
+        .select({ id: team.id, name: team.name })
+        .from(team)
+        .where(and(eq(team.organizationId, orgId), eq(team.name, name)))
+        .limit(1),
+    );
+    expect(teamRows.length).toBeGreaterThan(0);
+    const createdTeam = teamRows[0];
+    expect(createdTeam.name).toBe(name);
 
     // set-active-team requires team membership (Better Auth findTeamMember) and
     // persists session.active_team_id — proving the session column exists.
-    await env.DB.prepare(
-      "INSERT INTO team_member (id, team_id, user_id, created_at) VALUES (?,?,?,?)",
-    )
-      .bind("tm-" + crypto.randomUUID(), team!.id, userId, Date.now())
-      .run();
+    await withTestDb((db) =>
+      db.insert(teamMember).values({
+        id: "tm-" + crypto.randomUUID(),
+        teamId: createdTeam.id,
+        userId,
+        createdAt: new Date(),
+      }),
+    );
     const setActive = await orgFetch("/api/auth/organization/set-active-team", {
-      teamId: team!.id,
+      teamId: createdTeam.id,
     });
     expect(setActive.status).toBe(200);
-    const sess = await env.DB.prepare(
-      "SELECT active_team_id AS t FROM session WHERE active_team_id = ?",
-    )
-      .bind(team!.id)
-      .first<{ t: string }>();
-    expect(sess?.t).toBe(team!.id);
+
+    const sessRows = await withTestDb((db) =>
+      db
+        .select({ t: session.activeTeamId })
+        .from(session)
+        .where(eq(session.activeTeamId, createdTeam.id))
+        .limit(1),
+    );
+    expect(sessRows[0]?.t).toBe(createdTeam.id);
   });
 });

@@ -1,9 +1,8 @@
-import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
+import type { RunRow } from "@agent-coordinator/sdk";
+import { useEffect, useMemo, useState } from "react";
 import { AppShell, PageBody } from "@/components/app-shell";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
-import { Label } from "@/components/ui/label";
 import {
   Card,
   CardContent,
@@ -11,6 +10,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -18,7 +18,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { DEMO_REPOS, DEMO_RUNS, DEMO_SUGGESTED_TASKS, type RunStatus } from "@/lib/demo-data";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  DEMO_REPOS,
+  DEMO_RUNS,
+  DEMO_SUGGESTED_TASKS,
+  type RunStatus,
+} from "@/lib/demo-data";
+import { useReposStore } from "@/store/repos-store";
+import { useRunsStore } from "@/store/runs-store";
 
 const ENVS = ["dev", "staging", "production"];
 const MODES = ["read-only", "suggest patch", "draft PR"];
@@ -39,11 +47,63 @@ function statusBadge(status: RunStatus) {
   }
 }
 
+function mapRunStatus(status: string): RunStatus {
+  if (status === "awaiting_approval") return "awaiting approval";
+  if (status === "pr_opened" || status === "pr_created") return "PR opened";
+  if (status === "running") return "running";
+  if (status === "passed") return "passed";
+  if (status === "completed") return "completed";
+  if (status === "failed") return "failed";
+  return "completed";
+}
+
 export default function StartPage() {
+  const { runs: storeRuns, fetchRuns } = useRunsStore();
+  const { repos: storeRepos, fetchRepos } = useReposStore();
   const [task, setTask] = useState("");
-  const [repo, setRepo] = useState(DEMO_REPOS[0]?.fullName ?? "");
+  const [repo, setRepo] = useState("");
   const [env, setEnv] = useState("staging");
   const [mode, setMode] = useState("draft PR");
+
+  useEffect(() => {
+    fetchRuns();
+    fetchRepos();
+  }, [fetchRuns, fetchRepos]);
+
+  const displayRepos = useMemo(() => {
+    const isReal = import.meta.env.VITE_CHAT_MODE === "real";
+    if (!isReal) return DEMO_REPOS;
+    if (storeRepos.length === 0) return [];
+    return storeRepos.map((r) => ({
+      id: r.fullName || r.name,
+      fullName: r.fullName,
+      branch: r.defaultBranch || "main",
+      note: undefined,
+      runsToday: undefined,
+      lastTask: undefined,
+    }));
+  }, [storeRepos]);
+
+  const displayRuns = useMemo(() => {
+    const isReal = import.meta.env.VITE_CHAT_MODE === "real";
+    if (!isReal) return DEMO_RUNS;
+    if (storeRuns.length === 0) return [];
+    return storeRuns.slice(0, 5).map((run: RunRow) => ({
+      id: run.runId,
+      time: new Date(run.createdAt).toLocaleDateString(),
+      task: run.repoName || "Run",
+      repo: `${run.repoOwner}/${run.repoName}`,
+      actor: run.actorUserId || "system",
+      status: mapRunStatus(run.status),
+      cost: run.modelSpendUsd ? `$${run.modelSpendUsd.toFixed(2)}` : "-",
+      environment: run.sandboxProvider || "default",
+      sandbox: run.sandboxProvider || "modal",
+      modelMode: "default",
+      runtime: run.runtimeMs ? `${Math.floor(run.runtimeMs / 60000)}m` : "-",
+      results: [],
+      artifacts: [],
+    }));
+  }, [storeRuns]);
 
   return (
     <AppShell active="start" title="Start">
@@ -67,7 +127,7 @@ export default function StartPage() {
                   <SelectValue placeholder="Select a repo" />
                 </SelectTrigger>
                 <SelectContent>
-                  {DEMO_REPOS.map((r) => (
+                  {displayRepos.map((r) => (
                     <SelectItem key={r.id} value={r.fullName}>
                       {r.fullName}
                     </SelectItem>
@@ -132,7 +192,7 @@ export default function StartPage() {
         <section className="space-y-3">
           <h2 className="text-sm font-medium text-muted-foreground">Recent workspaces</h2>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {DEMO_REPOS.map((r) => (
+            {displayRepos.map((r) => (
               <Card key={r.id}>
                 <CardHeader>
                   <CardTitle className="text-base">{r.fullName}</CardTitle>
@@ -152,7 +212,7 @@ export default function StartPage() {
           <h2 className="text-sm font-medium text-muted-foreground">Recent runs</h2>
           <div className="overflow-x-auto rounded-md border border-border/60">
             <div className="min-w-[32rem] divide-y divide-border/60">
-              {DEMO_RUNS.map((run) => (
+              {displayRuns.map((run) => (
                 <a
                   key={run.id}
                   href={`/runs/${run.id}/review`}

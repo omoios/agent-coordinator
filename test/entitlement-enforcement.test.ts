@@ -1,6 +1,12 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { describe, it, expect, beforeAll } from "vitest";
-import { SCHEMA_SQL } from "./schema-sql";
+import { and, count, eq } from "drizzle-orm";
+import { auditLog } from "../src/db/pg/app-schema";
+import {
+  signupPrincipal,
+  entitleRepo,
+  withTestDb,
+} from "./helpers/auth";
 
 /**
  * Entitlement enforcement at POST /api/sessions. The vitest bindings leave
@@ -17,12 +23,11 @@ import { SCHEMA_SQL } from "./schema-sql";
 const SFX = "enf-" + crypto.randomUUID().slice(0, 8);
 let cookie: string;
 let orgId: string;
-
-async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
-}
+let userId: string;
+// The installation_id column is globally unique; the test DB is shared and
+// persistent (pg0 / Neon branch), so a fixed id collides across runs. Let
+// entitleRepo allocate a random one and assert against the value it returns.
+let installationId: number;
 
 async function createSession(repo?: { owner: string; name: string }) {
   const body: Record<string, unknown> = { title: `t-${SFX}` };
@@ -37,54 +42,39 @@ async function createSession(repo?: { owner: string; name: string }) {
   });
 }
 
+/** Count entitlement.denied audit rows for a specific repo slug, scoped to this
+ *  test's org so assertions are isolated from parallel test runs. */
 async function deniedAuditCount(repoSlug: string): Promise<number> {
-  const r = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'entitlement.denied' AND target_id = ?",
-  )
-    .bind(repoSlug)
-    .first<{ n: number }>();
-  return Number(r?.n ?? 0);
+  const rows = await withTestDb((db) =>
+    db
+      .select({ n: count() })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.action, "entitlement.denied"),
+          eq(auditLog.targetId, repoSlug),
+          eq(auditLog.organizationId, orgId),
+        ),
+      ),
+  );
+  return Number(rows[0]?.n ?? 0);
 }
 
 describe("entitlement enforcement at POST /api/sessions (shadow mode)", () => {
   beforeAll(async () => {
-    await applySchema();
-    const email = `enf-${SFX}@example.com`;
-    const signupRes = await SELF.fetch("http://localhost/api/auth/sign-up/email", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password: "testpass123", name: "Enf Tester" }),
+    const principal = await signupPrincipal(`enf-${SFX}`);
+    cookie = principal.cookie;
+    orgId = principal.orgId;
+    userId = principal.userId;
+
+    // Entitle this org to acme/widgets via a selected installation. The
+    // installation id is allocated by entitleRepo (random, collision-free on
+    // the shared DB) and asserted against below.
+    installationId = await entitleRepo(orgId, userId, {
+      owner: "acme",
+      name: "widgets",
+      selection: "selected",
     });
-    expect(signupRes.status).toBe(200);
-    let setCookie = signupRes.headers.get("Set-Cookie");
-    if (!setCookie && "getSetCookie" in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((x) => x.includes("better-auth")) || cookies[0];
-    }
-    if (!setCookie) throw new Error("no signup cookie");
-    cookie = setCookie;
-
-    const userRow = await env.DB.prepare("SELECT id FROM user WHERE email = ?")
-      .bind(email)
-      .first<{ id: string }>();
-    const memberRow = await env.DB.prepare(
-      "SELECT organization_id FROM member WHERE user_id = ? LIMIT 1",
-    )
-      .bind(userRow!.id)
-      .first<{ organization_id: string }>();
-    orgId = memberRow!.organization_id;
-
-    // Entitle this org to acme/widgets via a selected installation.
-    await env.DB.prepare(
-      "INSERT INTO github_installation (id, organization_id, installation_id, account_login, account_type, repository_selection, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, 'acme', 'Organization', 'selected', ?, ?, ?)",
-    )
-      .bind(crypto.randomUUID(), orgId, 770001, userRow!.id, Date.now(), Date.now())
-      .run();
-    await env.DB.prepare(
-      "INSERT INTO installation_repository (id, installation_id, repo_owner, repo_name, created_at) VALUES (?, ?, 'acme', 'widgets', ?)",
-    )
-      .bind(crypto.randomUUID(), 770001, Date.now())
-      .run();
   });
 
   it("allows a repo-less session (unaffected by entitlement)", async () => {
@@ -104,7 +94,7 @@ describe("entitlement enforcement at POST /api/sessions (shadow mode)", () => {
     expect(res.status).toBe(201);
     const created = (await res.json()) as { id: string };
 
-    // No denial recorded for the entitled repo.
+    // No denial recorded for the entitled repo (scoped to this test's org).
     expect(await deniedAuditCount("acme/widgets")).toBe(0);
 
     // The per-session DO received installation_id via /init.
@@ -114,6 +104,6 @@ describe("entitlement enforcement at POST /api/sessions (shadow mode)", () => {
     );
     expect(stateRes.status).toBe(200);
     const state = (await stateRes.json()) as { session: { installation_id: number | null } };
-    expect(state.session.installation_id).toBe(770001);
+    expect(state.session.installation_id).toBe(installationId);
   });
 });

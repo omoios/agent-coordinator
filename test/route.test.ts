@@ -1,43 +1,28 @@
-import { SELF, env } from 'cloudflare:test';
+import { SELF } from 'cloudflare:test';
 import { describe, it, expect, beforeAll } from 'vitest';
-import { SCHEMA_SQL } from './schema-sql';
-
-const TEST_USER = {
-  email: `test-${Date.now()}@example.com`,
-  password: 'testpass123',
-  name: 'Route Tester',
-};
+import { and, eq, isNull } from 'drizzle-orm';
+import {
+  withTestDb,
+  resetSchema,
+  signupPrincipal,
+} from './helpers/auth';
+import {
+  user,
+  session,
+  member,
+  organization,
+  invitation,
+} from '../src/db/pg/auth-schema';
+import { auditLog } from '../src/db/pg/app-schema';
 
 describe('Auth and Session routes', () => {
   let cookie: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
-    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(TEST_USER),
-    });
-    expect(signupRes.status).toBe(200);
-
-    let setCookie = signupRes.headers.get('Set-Cookie');
-
-    if (!setCookie && 'getSetCookie' in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-
-    if (!setCookie) {
-      throw new Error('No Set-Cookie header returned from signup. Auth cookie extraction failed.');
-    }
-
-    cookie = setCookie;
+    const principal = await signupPrincipal('test-route');
+    cookie = principal.cookie;
   });
 
   it('GET /api/sessions without auth returns 401', async () => {
@@ -129,34 +114,39 @@ describe('Auth and Session routes', () => {
   });
 
   it('rejects stale activeOrganizationId with 403 (fail closed)', async () => {
-    // Find the user ID for this test's user
-    const userResult = await env.DB.prepare(
-      `SELECT id FROM user WHERE email = ?`,
-    ).bind(TEST_USER.email).run();
-    const userId = (userResult.results[0] as { id: string }).id;
-    expect(userId).toBeDefined();
+    // Find the user and their session token via PG
+    const principal = await signupPrincipal('test-stale-org');
 
-    // Find the session for this specific user
-    const sessionsByUser = await env.DB.prepare(
-      `SELECT token FROM session WHERE user_id = ? LIMIT 1`,
-    ).bind(userId).run();
-    const { token } = sessionsByUser.results[0] as { token: string };
+    const sessionRows = await withTestDb((db) =>
+      db
+        .select({ token: session.token })
+        .from(session)
+        .where(and(eq(session.userId, principal.userId), isNull(session.activeOrganizationId)))
+        .limit(1),
+    );
+    const { token } = sessionRows[0];
     expect(token).toBeDefined();
 
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = 'bogus-org-id' WHERE token = ?`,
-    ).bind(token).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: 'bogus-org-id' })
+        .where(eq(session.token, token)),
+    );
 
     const res = await SELF.fetch('http://localhost/api/sessions', {
-      headers: { Cookie: cookie },
+      headers: { Cookie: principal.cookie },
     });
     expect(res.status).toBe(403);
     const body = (await res.json()) as { error: string };
     expect(body.error).toContain('Organization context invalid');
 
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = NULL WHERE token = ?`,
-    ).bind(token).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: null })
+        .where(eq(session.token, token)),
+    );
   });
 });
 
@@ -165,83 +155,76 @@ describe('Multi-org isolation', () => {
   let multiUserId: string;
   let personalOrgId: string;
   let sessionToken: string;
+  let secondOrgId: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
-    const multiUser = {
-      email: `test-multi-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'Multi Org Tester',
-    };
+    const principal = await signupPrincipal('test-multi');
+    multiCookie = principal.cookie;
+    multiUserId = principal.userId;
+    personalOrgId = principal.orgId;
 
-    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(multiUser),
+    // Create a second org and add the user as a member (+1ms for deterministic ordering)
+    secondOrgId = 'org-' + crypto.randomUUID();
+    const slug = 'org-' + crypto.randomUUID().slice(0, 12);
+    const now = new Date();
+    await withTestDb(async (db) => {
+      await db.insert(organization).values({
+        id: secondOrgId,
+        name: 'Second Org',
+        slug,
+        createdAt: now,
+      });
+      await db.insert(member).values({
+        id: 'mem-' + crypto.randomUUID(),
+        organizationId: secondOrgId,
+        userId: multiUserId,
+        role: 'member',
+        createdAt: new Date(now.getTime() + 1),
+      });
     });
-    expect(signupRes.status).toBe(200);
 
-    let setCookie = signupRes.headers.get('Set-Cookie');
-
-    if (!setCookie && 'getSetCookie' in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-
-    if (!setCookie) {
-      throw new Error('No Set-Cookie header returned from signup. Auth cookie extraction failed.');
-    }
-
-    multiCookie = setCookie;
-
-    const userRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?').bind(multiUser.email).run();
-    multiUserId = (userRes.results[0] as { id: string }).id;
-
-    const orgRes = await env.DB.prepare(
-      `SELECT id FROM organization WHERE metadata LIKE '%personal%' AND id IN (SELECT organization_id FROM member WHERE user_id = ?)`
-    ).bind(multiUserId).run();
-    personalOrgId = (orgRes.results[0] as { id: string }).id;
-
-    await env.DB.prepare(
-      `INSERT INTO organization (id, name, slug, created_at) VALUES ('test-second-org-id', 'Second Org', 'second-org', unixepoch('subsecond') * 1000);`
-    ).run();
-
-    await env.DB.prepare(
-      `INSERT INTO member (id, organization_id, user_id, role, created_at) VALUES ('test-member-2-id', 'test-second-org-id', ?, 'member', unixepoch('subsecond') * 1000 + 1);`
-    ).bind(multiUserId).run();
-
-    const tokenRes = await env.DB.prepare(
-      `SELECT token FROM session WHERE user_id = ? AND active_organization_id IS NULL LIMIT 1`
-    ).bind(multiUserId).run();
-    sessionToken = (tokenRes.results[0] as { token: string }).token;
+    const tokenRows = await withTestDb((db) =>
+      db
+        .select({ token: session.token })
+        .from(session)
+        .where(and(eq(session.userId, multiUserId), isNull(session.activeOrganizationId)))
+        .limit(1),
+    );
+    sessionToken = tokenRows[0].token;
   });
 
   it('signup creates exactly one personal organization', async () => {
-    const res = await env.DB.prepare(
-      `SELECT COUNT(*) as count FROM organization WHERE metadata LIKE '%personal%' AND id IN (SELECT organization_id FROM member WHERE user_id = ?)`
-    ).bind(multiUserId).run();
-    const { count } = res.results[0] as { count: number };
-    expect(count).toBe(1);
+    // Count orgs with 'personal' metadata that this user is a member of
+    const orgs = await withTestDb((db) =>
+      db
+        .select({ id: organization.id, metadata: organization.metadata })
+        .from(organization)
+        .innerJoin(member, eq(member.organizationId, organization.id))
+        .where(eq(member.userId, multiUserId)),
+    );
+    const personalOrgs = orgs.filter((o) => o.metadata?.includes('personal'));
+    expect(personalOrgs.length).toBe(1);
   });
 
   it('signup creates member row for personal org', async () => {
-    const res = await env.DB.prepare(
-      `SELECT COUNT(*) as count FROM member WHERE user_id = ? AND organization_id = ?`
-    ).bind(multiUserId, personalOrgId).run();
-    const { count } = res.results[0] as { count: number };
-    expect(count).toBe(1);
+    const rows = await withTestDb((db) =>
+      db
+        .select({ id: member.id })
+        .from(member)
+        .where(and(eq(member.userId, multiUserId), eq(member.organizationId, personalOrgId))),
+    );
+    expect(rows.length).toBe(1);
   });
 
   it('activeOrganizationId set to second org uses second org', async () => {
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = 'test-second-org-id' WHERE token = ?`
-    ).bind(sessionToken).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: secondOrgId })
+        .where(eq(session.token, sessionToken)),
+    );
 
     const res = await SELF.fetch('http://localhost/api/sessions', {
       method: 'POST',
@@ -250,17 +233,23 @@ describe('Multi-org isolation', () => {
     });
     expect(res.status).toBe(201);
     const body = (await res.json()) as { organizationId: string };
-    expect(body.organizationId).toBe('test-second-org-id');
+    expect(body.organizationId).toBe(secondOrgId);
 
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = NULL WHERE token = ?`
-    ).bind(sessionToken).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: null })
+        .where(eq(session.token, sessionToken)),
+    );
   });
 
   it('session created in second org is NOT visible in personal org list', async () => {
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = 'test-second-org-id' WHERE token = ?`
-    ).bind(sessionToken).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: secondOrgId })
+        .where(eq(session.token, sessionToken)),
+    );
 
     const createRes = await SELF.fetch('http://localhost/api/sessions', {
       method: 'POST',
@@ -269,24 +258,30 @@ describe('Multi-org isolation', () => {
     });
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as { organizationId: string };
-    expect(created.organizationId).toBe('test-second-org-id');
+    expect(created.organizationId).toBe(secondOrgId);
 
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = NULL WHERE token = ?`
-    ).bind(sessionToken).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: null })
+        .where(eq(session.token, sessionToken)),
+    );
 
     const listRes = await SELF.fetch('http://localhost/api/sessions', {
       headers: { Cookie: multiCookie },
     });
     expect(listRes.status).toBe(200);
     const list = (await listRes.json()) as Array<{ organizationId: string }>;
-    expect(list.some((s) => s.organizationId === 'test-second-org-id')).toBe(false);
+    expect(list.some((s) => s.organizationId === secondOrgId)).toBe(false);
   });
 
   it('no activeOrganizationId with multiple memberships falls back to earliest (personal) org', async () => {
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = NULL WHERE token = ?`
-    ).bind(sessionToken).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: null })
+        .where(eq(session.token, sessionToken)),
+    );
 
     const res = await SELF.fetch('http://localhost/api/sessions', {
       method: 'POST',
@@ -302,15 +297,18 @@ describe('Multi-org isolation', () => {
     });
     expect(listRes.status).toBe(200);
     const list = (await listRes.json()) as Array<{ organizationId: string }>;
-    for (const session of list) {
-      expect(session.organizationId).toBe(personalOrgId);
+    for (const s of list) {
+      expect(s.organizationId).toBe(personalOrgId);
     }
   });
 
   it('GET /api/sessions for second org returns only second org sessions', async () => {
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = 'test-second-org-id' WHERE token = ?`
-    ).bind(sessionToken).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: secondOrgId })
+        .where(eq(session.token, sessionToken)),
+    );
 
     const createRes1 = await SELF.fetch('http://localhost/api/sessions', {
       method: 'POST',
@@ -331,19 +329,25 @@ describe('Multi-org isolation', () => {
     });
     expect(listRes.status).toBe(200);
     const list = (await listRes.json()) as Array<{ organizationId: string }>;
-    for (const session of list) {
-      expect(session.organizationId).toBe('test-second-org-id');
+    for (const s of list) {
+      expect(s.organizationId).toBe(secondOrgId);
     }
 
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = NULL WHERE token = ?`
-    ).bind(sessionToken).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: null })
+        .where(eq(session.token, sessionToken)),
+    );
   });
 
   it('rejects stale activeOrganizationId with 403', async () => {
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = 'definitely-not-an-org' WHERE token = ?`
-    ).bind(sessionToken).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: 'definitely-not-an-org' })
+        .where(eq(session.token, sessionToken)),
+    );
 
     const res = await SELF.fetch('http://localhost/api/sessions', {
       method: 'POST',
@@ -354,9 +358,12 @@ describe('Multi-org isolation', () => {
     const body = (await res.json()) as { error: string };
     expect(body.error).toContain('Organization context invalid');
 
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = NULL WHERE token = ?`
-    ).bind(sessionToken).run();
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: null })
+        .where(eq(session.token, sessionToken)),
+    );
   });
 });
 
@@ -366,46 +373,20 @@ describe('Expansion features', () => {
   let expandToken: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
-    const expandUser = {
-      email: `test-expand-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'Expansion Tester',
-    };
+    const principal = await signupPrincipal('test-expand');
+    expandCookie = principal.cookie;
+    expandUserId = principal.userId;
 
-    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(expandUser),
-    });
-    expect(signupRes.status).toBe(200);
-
-    let setCookie = signupRes.headers.get('Set-Cookie');
-
-    if (!setCookie && 'getSetCookie' in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-
-    if (!setCookie) {
-      throw new Error('No Set-Cookie header returned from signup. Auth cookie extraction failed.');
-    }
-
-    expandCookie = setCookie;
-
-    const userRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?').bind(expandUser.email).run();
-    expandUserId = (userRes.results[0] as { id: string }).id;
-
-    const tokenRes = await env.DB.prepare(
-      `SELECT token FROM session WHERE user_id = ? LIMIT 1`
-    ).bind(expandUserId).run();
-    expandToken = (tokenRes.results[0] as { token: string }).token;
+    const tokenRows = await withTestDb((db) =>
+      db
+        .select({ token: session.token })
+        .from(session)
+        .where(eq(session.userId, expandUserId))
+        .limit(1),
+    );
+    expandToken = tokenRows[0].token;
   });
 
   it('GET /api/me without auth returns 401', async () => {
@@ -471,31 +452,51 @@ describe('Expansion features', () => {
   });
 
   it('lazy personal org creation for user with no memberships', async () => {
-    const orgRes = await env.DB.prepare(
-      `SELECT organization_id FROM member WHERE user_id = ?`
-    ).bind(expandUserId).run();
-    const orgId = (orgRes.results[0] as { organization_id: string }).organization_id;
+    // Get the user's current org membership
+    const memberRows = await withTestDb((db) =>
+      db
+        .select({ organizationId: member.organizationId })
+        .from(member)
+        .where(eq(member.userId, expandUserId))
+        .limit(1),
+    );
+    const orgId = memberRows[0].organizationId;
 
-    await env.DB.prepare('DELETE FROM organization WHERE id = ?').bind(orgId).run();
+    // Delete the org to simulate "no org" state
+    await withTestDb((db) =>
+      db.delete(organization).where(eq(organization.id, orgId)),
+    );
 
-    const userRes = await env.DB.prepare('SELECT id FROM user WHERE id = ?').bind(expandUserId).run();
-    expect(userRes.results.length).toBe(1);
+    // Verify the user record still exists in PG
+    const userRows = await withTestDb((db) =>
+      db.select({ id: user.id }).from(user).where(eq(user.id, expandUserId)),
+    );
+    expect(userRows.length).toBe(1);
 
     const res = await SELF.fetch('http://localhost/api/me', {
       headers: { Cookie: expandCookie },
     });
     expect(res.status).toBe(200);
 
-    const newOrgRes = await env.DB.prepare(
-      `SELECT o.id FROM organization o JOIN member m ON o.id = m.organization_id WHERE m.user_id = ? AND o.metadata LIKE '%personal%'`
-    ).bind(expandUserId).run();
-    expect(newOrgRes.results.length).toBe(1);
+    // Verify a new personal org was created
+    const newOrgRows = await withTestDb((db) =>
+      db
+        .select({ id: organization.id, metadata: organization.metadata })
+        .from(organization)
+        .innerJoin(member, eq(member.organizationId, organization.id))
+        .where(eq(member.userId, expandUserId)),
+    );
+    const personalOrgs = newOrgRows.filter((o) => o.metadata?.includes('personal'));
+    expect(personalOrgs.length).toBe(1);
 
-    const memberRes = await env.DB.prepare(
-      `SELECT COUNT(*) as count FROM member WHERE user_id = ?`
-    ).bind(expandUserId).run();
-    const { count } = memberRes.results[0] as { count: number };
-    expect(count).toBe(1);
+    // Verify only one membership exists for this user
+    const memberCount = await withTestDb((db) =>
+      db
+        .select({ id: member.id })
+        .from(member)
+        .where(eq(member.userId, expandUserId)),
+    );
+    expect(memberCount.length).toBe(1);
   });
 
   it('GET /api/sessions/:id without auth returns 401', async () => {
@@ -509,55 +510,13 @@ describe('Session CRUD completeness', () => {
   let otherCookie: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
-    const crudUser = {
-      email: `test-crud-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'CRUD Tester',
-    };
+    const crudPrincipal = await signupPrincipal('test-crud');
+    crudCookie = crudPrincipal.cookie;
 
-    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(crudUser),
-    });
-    expect(signupRes.status).toBe(200);
-
-    let setCookie = signupRes.headers.get('Set-Cookie');
-    if (!setCookie && 'getSetCookie' in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!setCookie) throw new Error('No cookie from signup');
-    crudCookie = setCookie;
-
-    // Second user for cross-org denial tests
-    const otherUser = {
-      email: `test-other-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'Other Org Tester',
-    };
-
-    const otherSignupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(otherUser),
-    });
-    expect(otherSignupRes.status).toBe(200);
-
-    let otherSetCookie = otherSignupRes.headers.get('Set-Cookie');
-    if (!otherSetCookie && 'getSetCookie' in otherSignupRes.headers) {
-      const cookies = (otherSignupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      otherSetCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!otherSetCookie) throw new Error('No cookie from other signup');
-    otherCookie = otherSetCookie;
+    const otherPrincipal = await signupPrincipal('test-other');
+    otherCookie = otherPrincipal.cookie;
   });
 
   it('PATCH /api/sessions/:id updates title', async () => {
@@ -732,89 +691,58 @@ describe('Audit log', () => {
   let auditOrgId: string;
   let nonOwnerCookie: string;
   let nonOwnerUserId: string;
-  let nonOwnerOrgId: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
     // Create owner user
-    const ownerUser = {
-      email: `test-audit-owner-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'Audit Owner',
-    };
-    const ownerSignup = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(ownerUser),
-    });
-    expect(ownerSignup.status).toBe(200);
-    let setCookie = ownerSignup.headers.get('Set-Cookie');
-    if (!setCookie && 'getSetCookie' in ownerSignup.headers) {
-      const cookies = (ownerSignup.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!setCookie) throw new Error('No cookie from owner signup');
-    auditCookie = setCookie;
-
-    const ownerUserRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?').bind(ownerUser.email).run();
-    auditUserId = (ownerUserRes.results[0] as { id: string }).id;
-
-    const ownerOrgRes = await env.DB.prepare(
-      `SELECT organization_id FROM member WHERE user_id = ? AND role = 'owner'`
-    ).bind(auditUserId).run();
-    auditOrgId = (ownerOrgRes.results[0] as { organization_id: string }).organization_id;
+    const ownerPrincipal = await signupPrincipal('test-audit-owner');
+    auditCookie = ownerPrincipal.cookie;
+    auditUserId = ownerPrincipal.userId;
+    auditOrgId = ownerPrincipal.orgId;
 
     // Create a non-owner user (their own personal org won't be the one with audit logs)
-    const memberUser = {
-      email: `test-audit-member-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'Audit Member',
-    };
-    const memberSignup = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(memberUser),
-    });
-    expect(memberSignup.status).toBe(200);
-    let memberSetCookie = memberSignup.headers.get('Set-Cookie');
-    if (!memberSetCookie && 'getSetCookie' in memberSignup.headers) {
-      const cookies = (memberSignup.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      memberSetCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!memberSetCookie) throw new Error('No cookie from member signup');
-
-    const memberUserRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?').bind(memberUser.email).run();
-    nonOwnerUserId = (memberUserRes.results[0] as { id: string }).id;
-
-    const memberOrgRes = await env.DB.prepare(
-      `SELECT organization_id FROM member WHERE user_id = ? AND role = 'owner'`
-    ).bind(nonOwnerUserId).run();
-    nonOwnerOrgId = (memberOrgRes.results[0] as { organization_id: string }).organization_id;
+    const memberPrincipal = await signupPrincipal('test-audit-member');
+    nonOwnerCookie = memberPrincipal.cookie;
+    nonOwnerUserId = memberPrincipal.userId;
 
     // Invite and accept the non-owner user into the owner's org as a 'member'
-    await env.DB.prepare(
-      `INSERT INTO invitation (id, organization_id, email, role, status, expires_at, created_at, inviter_id) VALUES ('audit-invite-id', ?, ?, 'member', 'accepted', 9999999999999, 1, ?)`
-    ).bind(auditOrgId, memberUser.email, auditUserId).run();
-    await env.DB.prepare(
-      `INSERT INTO member (id, organization_id, user_id, role, created_at) VALUES ('audit-cross-member-id', ?, ?, 'member', 1)`
-    ).bind(auditOrgId, nonOwnerUserId).run();
-
-    nonOwnerCookie = memberSetCookie;
+    const now = new Date();
+    await withTestDb(async (db) => {
+      await db.insert(invitation).values({
+        id: 'audit-invite-' + crypto.randomUUID(),
+        organizationId: auditOrgId,
+        email: memberPrincipal.email,
+        role: 'member',
+        status: 'accepted',
+        expiresAt: new Date(9999999999999),
+        createdAt: now,
+        inviterId: auditUserId,
+      });
+      await db.insert(member).values({
+        id: 'audit-cross-member-' + crypto.randomUUID(),
+        organizationId: auditOrgId,
+        userId: nonOwnerUserId,
+        role: 'member',
+        createdAt: now,
+      });
+    });
 
     // Set the non-owner's active org to the owner's org so requireAuth resolves there
-    const nonOwnerTokenRes = await env.DB.prepare(
-      `SELECT token FROM session WHERE user_id = ? LIMIT 1`
-    ).bind(nonOwnerUserId).run();
-    const nonOwnerToken = (nonOwnerTokenRes.results[0] as { token: string }).token;
-    await env.DB.prepare(
-      `UPDATE session SET active_organization_id = ? WHERE token = ?`
-    ).bind(auditOrgId, nonOwnerToken).run();
+    const nonOwnerTokenRows = await withTestDb((db) =>
+      db
+        .select({ token: session.token })
+        .from(session)
+        .where(eq(session.userId, nonOwnerUserId))
+        .limit(1),
+    );
+    const nonOwnerToken = nonOwnerTokenRows[0].token;
+    await withTestDb((db) =>
+      db
+        .update(session)
+        .set({ activeOrganizationId: auditOrgId })
+        .where(eq(session.token, nonOwnerToken)),
+    );
   });
 
   it('GET /api/audit without auth returns 401', async () => {
@@ -928,59 +856,20 @@ describe('Audit log', () => {
 
 describe('Secrets', () => {
   let secretsCookie: string;
+  let secretsOrgId: string;
   let otherCookie: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
     // Create primary user
-    const primaryUser = {
-      email: `test-secrets-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'Secrets Tester',
-    };
-
-    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(primaryUser),
-    });
-    expect(signupRes.status).toBe(200);
-
-    let setCookie = signupRes.headers.get('Set-Cookie');
-    if (!setCookie && 'getSetCookie' in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!setCookie) throw new Error('No cookie from primary user signup');
-    secretsCookie = setCookie;
+    const primaryPrincipal = await signupPrincipal('test-secrets');
+    secretsCookie = primaryPrincipal.cookie;
+    secretsOrgId = primaryPrincipal.orgId;
 
     // Create second user for cross-org denial tests
-    const otherUser = {
-      email: `test-secrets-other-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'Secrets Other',
-    };
-
-    const otherSignupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(otherUser),
-    });
-    expect(otherSignupRes.status).toBe(200);
-
-    let otherSetCookie = otherSignupRes.headers.get('Set-Cookie');
-    if (!otherSetCookie && 'getSetCookie' in otherSignupRes.headers) {
-      const cookies = (otherSignupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      otherSetCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!otherSetCookie) throw new Error('No cookie from other signup');
-    otherCookie = otherSetCookie;
+    const otherPrincipal = await signupPrincipal('test-secrets-other');
+    otherCookie = otherPrincipal.cookie;
   });
 
   it('GET /api/secrets without auth returns 401', async () => {
@@ -1001,7 +890,7 @@ describe('Secrets', () => {
   });
 
   it('PUT then DELETE /api/secrets/:key writes audit rows without the secret value', async () => {
-    const auditKey = `audit-probe-${Date.now()}`;
+    const auditKey = `audit-probe-${crypto.randomUUID().slice(0, 8)}`;
     const secretValue = 'sk-audit-probe-do-not-leak';
 
     const putRes = await SELF.fetch(`http://localhost/api/secrets/${auditKey}`, {
@@ -1011,15 +900,28 @@ describe('Secrets', () => {
     });
     expect(putRes.status).toBe(200);
 
-    const updatedRow = await env.DB.prepare(
-      'SELECT action, target_type, metadata FROM audit_log WHERE target_id = ? AND action = ?',
-    )
-      .bind(auditKey, 'secret.updated')
-      .first<{ action: string; target_type: string; metadata: string | null }>();
-    expect(updatedRow).not.toBeNull();
-    expect(updatedRow?.target_type).toBe('secret');
+    // Query audit_log scoped to this org + target_id for isolation
+    const updatedRows = await withTestDb((db) =>
+      db
+        .select({
+          action: auditLog.action,
+          targetType: auditLog.targetType,
+          metadata: auditLog.metadata,
+        })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.organizationId, secretsOrgId),
+            eq(auditLog.targetId, auditKey),
+            eq(auditLog.action, 'secret.updated'),
+          ),
+        ),
+    );
+    expect(updatedRows.length).toBeGreaterThan(0);
+    const updatedRow = updatedRows[0];
+    expect(updatedRow.targetType).toBe('secret');
     // The value must never reach the audit log (key name + scope only).
-    expect(updatedRow?.metadata ?? '').not.toContain(secretValue);
+    expect(updatedRow.metadata ?? '').not.toContain(secretValue);
 
     const delRes = await SELF.fetch(`http://localhost/api/secrets/${auditKey}`, {
       method: 'DELETE',
@@ -1027,12 +929,19 @@ describe('Secrets', () => {
     });
     expect(delRes.status).toBe(204);
 
-    const deletedRow = await env.DB.prepare(
-      'SELECT action FROM audit_log WHERE target_id = ? AND action = ?',
-    )
-      .bind(auditKey, 'secret.deleted')
-      .first<{ action: string }>();
-    expect(deletedRow).not.toBeNull();
+    const deletedRows = await withTestDb((db) =>
+      db
+        .select({ action: auditLog.action })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.organizationId, secretsOrgId),
+            eq(auditLog.targetId, auditKey),
+            eq(auditLog.action, 'secret.deleted'),
+          ),
+        ),
+    );
+    expect(deletedRows.length).toBeGreaterThan(0);
   });
 
   it('PUT /api/secrets/:key with bad JSON returns 400', async () => {
@@ -1274,41 +1183,12 @@ describe('API key auth', () => {
   let apiKeyOrgId: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
-    const apiKeyUser = {
-      email: `test-apikey-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'API Key Tester',
-    };
-
-    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(apiKeyUser),
-    });
-    expect(signupRes.status).toBe(200);
-
-    let setCookie = signupRes.headers.get('Set-Cookie');
-    if (!setCookie && 'getSetCookie' in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!setCookie) throw new Error('No cookie from API key user signup');
-    apiKeyCookie = setCookie;
-
-    const userRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?').bind(apiKeyUser.email).run();
-    apiKeyUserId = (userRes.results[0] as { id: string }).id;
-
-    const orgRes = await env.DB.prepare(
-      'SELECT organization_id FROM member WHERE user_id = ? LIMIT 1'
-    ).bind(apiKeyUserId).run();
-    apiKeyOrgId = (orgRes.results[0] as { organization_id: string }).organization_id;
+    const principal = await signupPrincipal('test-apikey');
+    apiKeyCookie = principal.cookie;
+    apiKeyUserId = principal.userId;
+    apiKeyOrgId = principal.orgId;
   });
 
   it('POST /api/auth/api-key/create returns a key when authenticated', async () => {
@@ -1406,9 +1286,9 @@ describe('API key auth', () => {
       body: JSON.stringify({ title: 'Session via API key' }),
     });
     expect(sessionRes.status).toBe(201);
-    const session = (await sessionRes.json()) as { id: string; title: string };
-    expect(session.id).toBeDefined();
-    expect(session.title).toBe('Session via API key');
+    const s = (await sessionRes.json()) as { id: string; title: string };
+    expect(s.id).toBeDefined();
+    expect(s.title).toBe('Session via API key');
   });
 });
 
@@ -1416,31 +1296,10 @@ describe('Session config + start', () => {
   let cookie: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
-    const u = {
-      email: `test-spawn-${Date.now()}@example.com`,
-      password: 'testpass123',
-      name: 'Spawn Tester',
-    };
-    const res = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(u),
-    });
-    expect(res.status).toBe(200);
-    let setCookie = res.headers.get('Set-Cookie');
-    if (!setCookie && 'getSetCookie' in res.headers) {
-      const cookies = (res.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!setCookie) throw new Error('No cookie from spawn user signup');
-    cookie = setCookie;
+    const principal = await signupPrincipal('test-spawn');
+    cookie = principal.cookie;
   });
 
   it('POST /api/sessions accepts repo info and seeds DO config', async () => {
@@ -1623,45 +1482,16 @@ describe('SDK consumer integration — full walkthrough', () => {
   let consumerOrgId: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
     // ── ONE-TIME SETUP ─────────────────────────────────────────────────────
     // Sign up a "consumer" user. In production, this happens once via the
     // dashboard; the consumer's runtime never sees this credential — it
     // only sees the api-key minted in the next step.
-    const consumerUser = {
-      email: `sdk-consumer-${Date.now()}@autoworkz.org`,
-      password: 'consumer-password-not-used-after-key-mint',
-      name: 'SDK Consumer',
-    };
-    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(consumerUser),
-    });
-    expect(signupRes.status).toBe(200);
-
-    let setCookie = signupRes.headers.get('Set-Cookie');
-    if (!setCookie && 'getSetCookie' in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!setCookie) throw new Error('Consumer signup did not return a cookie');
-    consumerCookie = setCookie;
-
-    const userRes = await env.DB.prepare('SELECT id FROM user WHERE email = ?')
-      .bind(consumerUser.email).run();
-    consumerUserId = (userRes.results[0] as { id: string }).id;
-
-    const orgRes = await env.DB.prepare(
-      'SELECT organization_id FROM member WHERE user_id = ? LIMIT 1',
-    ).bind(consumerUserId).run();
-    consumerOrgId = (orgRes.results[0] as { organization_id: string }).organization_id;
+    const principal = await signupPrincipal('sdk-consumer');
+    consumerCookie = principal.cookie;
+    consumerUserId = principal.userId;
+    consumerOrgId = principal.orgId;
   });
 
   it('mints api key, creates session, starts sandbox, posts prompt, reads event stream', async () => {
@@ -1809,38 +1639,11 @@ describe('POST /api/sessions/:id/smoke-test', () => {
   let smokeOrgId: string;
 
   beforeAll(async () => {
-    const statements = SCHEMA_SQL.split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    for (const sql of statements) {
-      await env.DB.prepare(`${sql};`).run();
-    }
+    await resetSchema();
 
-    const user = {
-      email: `smoke-${Date.now()}@example.com`,
-      password: 'smokepass123',
-      name: 'Smoke Tester',
-    };
-    const signupRes = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(user),
-    });
-    expect(signupRes.status).toBe(200);
-
-    let setCookie = signupRes.headers.get('Set-Cookie');
-    if (!setCookie && 'getSetCookie' in signupRes.headers) {
-      const cookies = (signupRes.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      setCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!setCookie) throw new Error('No cookie from smoke test signup');
-    smokeCookie = setCookie;
-
-    const meRes = await SELF.fetch('http://localhost/api/me', {
-      headers: { Cookie: smokeCookie },
-    });
-    const me = (await meRes.json()) as { organizationId: string };
-    smokeOrgId = me.organizationId;
+    const principal = await signupPrincipal('smoke');
+    smokeCookie = principal.cookie;
+    smokeOrgId = principal.orgId;
   });
 
   it('rejects unauthenticated request to fake session (sandbox DO returns 409)', async () => {
@@ -1984,24 +1787,7 @@ describe('POST /api/sessions/:id/smoke-test', () => {
   });
 
   it('forbids cross-org access to another org session', async () => {
-    const otherUser = {
-      email: `smoke-other-${Date.now()}@example.com`,
-      password: 'smokepass456',
-      name: 'Other Org User',
-    };
-    const otherSignup = await SELF.fetch('http://localhost/api/auth/sign-up/email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(otherUser),
-    });
-    expect(otherSignup.status).toBe(200);
-
-    let otherCookie = otherSignup.headers.get('Set-Cookie');
-    if (!otherCookie && 'getSetCookie' in otherSignup.headers) {
-      const cookies = (otherSignup.headers as unknown as { getSetCookie(): string[] }).getSetCookie();
-      otherCookie = cookies.find((c) => c.includes('better-auth')) || cookies[0];
-    }
-    if (!otherCookie) throw new Error('No cookie from other user signup');
+    const otherPrincipal = await signupPrincipal('smoke-other');
 
     const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
       method: 'POST',
@@ -2018,7 +1804,7 @@ describe('POST /api/sessions/:id/smoke-test', () => {
 
     const smokeRes = await SELF.fetch(`http://localhost/api/sessions/${sessionId}/smoke-test`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: otherCookie },
+      headers: { 'Content-Type': 'application/json', Cookie: otherPrincipal.cookie },
       body: JSON.stringify({ model: 'groq/llama-3' }),
     });
 

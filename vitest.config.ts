@@ -1,12 +1,23 @@
-import { defineWorkersConfig, readD1Migrations } from '@cloudflare/vitest-pool-workers/config';
+import { defineWorkersConfig } from '@cloudflare/vitest-pool-workers/config';
 import { configDefaults } from 'vitest/config';
 
 export default defineWorkersConfig(async () => {
-  const migrations = await readD1Migrations('./drizzle');
+  // The PG test DB: a Neon branch in CI (TEST_DATABASE_URL secret), pg0 locally.
+  // Used by BOTH the globalSetup migrator (Node side) and the HYPERDRIVE binding
+  // (worker side) so they target the same database.
+  const testPgConnectionString =
+    process.env.TEST_DATABASE_URL || 'postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator';
 
   return {
     test: {
       exclude: [...configDefaults.exclude, 'packages/**', '.sisyphus/**'],
+      // Ensures the PG schema exists once before the suite (idempotent no-op
+      // against an already-migrated DB). Runs in Node, not the worker isolate.
+      globalSetup: ['./test/helpers/pg-global-setup.ts'],
+      // Runs INSIDE the worker isolate: disables getPgDb's cross-request pool
+      // cache, which hangs under miniflare (no Hyperdrive proxy). See the file
+      // header and src/db/pg/pool.ts for why.
+      setupFiles: ['./test/helpers/pg-no-pool-cache.ts'],
       pool: '@cloudflare/vitest-pool-workers',
       poolOptions: {
         workers: {
@@ -22,8 +33,15 @@ export default defineWorkersConfig(async () => {
           },
           main: './src/index.ts',
           miniflare: {
-            d1Databases: ['DB'],
-            d1Migrations: [{ migrations }],
+            // Point the HYPERDRIVE binding at the test PG DB. @cloudflare/vitest-pool-workers
+            // forwards poolOptions.workers.miniflare.* to miniflare's WorkerOptions, and
+            // miniflare exposes `hyperdrives: Record<binding, connectionString>` — so the
+            // worker's c.env.HYPERDRIVE.connectionString resolves to TEST_DATABASE_URL (CI)
+            // or pg0 (local). Chosen over the wrangler env-var override because it keeps the
+            // resolution in one typed place alongside d1Databases.
+            hyperdrives: {
+              HYPERDRIVE: testPgConnectionString,
+            },
             bindings: {
               ALLOW_LOCAL_ORIGIN: '1',
               ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',

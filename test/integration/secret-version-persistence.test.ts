@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { env } from "cloudflare:test";
+import { and, count, eq, isNull, desc } from "drizzle-orm";
 import { TestKit, type TestUser } from "../helpers/test-client";
+import { withTestDb } from "../helpers/auth";
 import { AuditActions } from "../../src/lib/audit";
+import { tenantSecret, secretVersion, auditLog } from "../../src/db/pg/app-schema";
 
 /**
  * DoD GAP #14 — secret-version persistence over the HTTP surface.
@@ -13,48 +15,71 @@ import { AuditActions } from "../../src/lib/audit";
  *   2. The `secret.updated` audit row carries the KEY NAME (target_id) and never
  *      the plaintext value, in either target or metadata.
  *
- * Table/column names verified against src/db/app-schema.ts + src/lib/secret-repo.ts:
+ * Table/column names verified against src/db/pg/app-schema.ts + src/lib/secret-repo.ts:
  *   - history table: `secret_versions` (cols `secret_id`, `organization_id`, `version`, …)
  *   - live row:      `tenant_secret` (org-root row has `scope_id IS NULL`)
  *   - audit:         `audit_log` (action `secret.updated`, target_id = key name)
  *
  * Runs in @cloudflare/vitest-pool-workers: drive the worker via the cookie path
  * (owner of a fresh personal org passes both `secrets:write` scope and the
- * `secret`→`create` capability), then read D1 state directly via env.DB.
+ * `secret`→`create` capability), then read Postgres state directly via withTestDb.
  */
 
 const SECRET_KEY = "TEST_VERSIONED";
 
 /** Look up the live org-root tenant_secret row id for a key in an org. */
 async function liveOrgSecretId(orgId: string, key: string): Promise<string | null> {
-  const row = await env.DB.prepare(
-    "SELECT id FROM tenant_secret WHERE organization_id = ? AND key = ? AND scope_id IS NULL",
-  )
-    .bind(orgId, key)
-    .first<{ id: string }>();
-  return row?.id ?? null;
+  const rows = await withTestDb((db) =>
+    db
+      .select({ id: tenantSecret.id })
+      .from(tenantSecret)
+      .where(
+        and(
+          eq(tenantSecret.organizationId, orgId),
+          eq(tenantSecret.key, key),
+          isNull(tenantSecret.scopeId),
+        ),
+      )
+      .limit(1),
+  );
+  return rows[0]?.id ?? null;
 }
 
 /** Count secret_versions rows linked to a given live secret id. */
 async function versionCountForSecret(secretId: string): Promise<number> {
-  const row = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM secret_versions WHERE secret_id = ?",
-  )
-    .bind(secretId)
-    .first<{ n: number }>();
-  return row?.n ?? 0;
+  const rows = await withTestDb((db) =>
+    db
+      .select({ n: count() })
+      .from(secretVersion)
+      .where(eq(secretVersion.secretId, secretId)),
+  );
+  return Number(rows[0]?.n ?? 0);
 }
 
 /** Read the secret.updated audit row for a key in an org (newest first). */
 async function latestSecretUpdatedAudit(
   orgId: string,
   key: string,
-): Promise<{ target_id: string; target_type: string; metadata: string | null } | null> {
-  return env.DB.prepare(
-    "SELECT target_id, target_type, metadata FROM audit_log WHERE organization_id = ? AND action = ? AND target_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-  )
-    .bind(orgId, AuditActions.SECRET_UPDATED, key)
-    .first<{ target_id: string; target_type: string; metadata: string | null }>();
+): Promise<{ targetId: string; targetType: string; metadata: string | null } | null> {
+  const rows = await withTestDb((db) =>
+    db
+      .select({
+        targetId: auditLog.targetId,
+        targetType: auditLog.targetType,
+        metadata: auditLog.metadata,
+      })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.organizationId, orgId),
+          eq(auditLog.action, AuditActions.SECRET_UPDATED),
+          eq(auditLog.targetId, key),
+        ),
+      )
+      .orderBy(desc(auditLog.createdAt))
+      .limit(1),
+  );
+  return rows[0] ?? null;
 }
 
 describe("secret-version persistence (HTTP) — every PUT appends a version row", () => {
@@ -78,13 +103,20 @@ describe("secret-version persistence (HTTP) — every PUT appends a version row"
     const r = await owner.call("PUT", `/api/secrets/${SECRET_KEY}`, { value: "v2" });
     expect(r.status).toBe(200);
 
-    // Live ciphertext is overwritten in place: still a single org-root row.
-    const liveRows = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM tenant_secret WHERE organization_id = ? AND key = ? AND scope_id IS NULL",
-    )
-      .bind(owner.orgId, SECRET_KEY)
-      .first<{ n: number }>();
-    expect(liveRows?.n).toBe(1);
+    // Live ciphertext is overwritten in place: still a single org-root row (tenant-scoped count).
+    const liveCount = await withTestDb((db) =>
+      db
+        .select({ n: count() })
+        .from(tenantSecret)
+        .where(
+          and(
+            eq(tenantSecret.organizationId, owner.orgId),
+            eq(tenantSecret.key, SECRET_KEY),
+            isNull(tenantSecret.scopeId),
+          ),
+        ),
+    );
+    expect(Number(liveCount[0]?.n ?? 0)).toBe(1);
 
     // History is append-only: two writes → two version rows on the same secret_id.
     const secretId = await liveOrgSecretId(owner.orgId, SECRET_KEY);
@@ -95,20 +127,22 @@ describe("secret-version persistence (HTTP) — every PUT appends a version row"
   it("the two version rows carry monotonic versions 1,2 (append-only history)", async () => {
     const secretId = await liveOrgSecretId(owner.orgId, SECRET_KEY);
     expect(secretId).not.toBeNull();
-    const { results } = await env.DB.prepare(
-      "SELECT version FROM secret_versions WHERE secret_id = ? ORDER BY version ASC",
-    )
-      .bind(secretId!)
-      .all<{ version: number }>();
-    expect(results.map((v) => v.version)).toEqual([1, 2]);
+    const rows = await withTestDb((db) =>
+      db
+        .select({ version: secretVersion.version })
+        .from(secretVersion)
+        .where(eq(secretVersion.secretId, secretId!))
+        .orderBy(secretVersion.version),
+    );
+    expect(rows.map((v) => v.version)).toEqual([1, 2]);
   });
 
   it("secret.updated audit row carries the key name (target) but never the plaintext value", async () => {
     const audit = await latestSecretUpdatedAudit(owner.orgId, SECRET_KEY);
     expect(audit).not.toBeNull();
-    // target_id is the KEY NAME, not the value.
-    expect(audit!.target_id).toBe(SECRET_KEY);
-    expect(audit!.target_type).toBe("secret");
+    // targetId is the KEY NAME, not the value.
+    expect(audit!.targetId).toBe(SECRET_KEY);
+    expect(audit!.targetType).toBe("secret");
     // No plaintext anywhere in the audit row's metadata.
     const metadata = audit!.metadata ?? "";
     expect(metadata).not.toContain("v1");

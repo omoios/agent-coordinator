@@ -1,27 +1,56 @@
 import { SELF, env } from "cloudflare:test";
 import { expect } from "vitest";
-import { SCHEMA_SQL } from "../schema-sql";
+import { and, count, eq, isNull } from "drizzle-orm";
+import { withPgDb, type PgDatabase } from "../../src/db/pg/client";
+import {
+  member,
+  organization,
+  session,
+  githubInstallation,
+  installationRepository,
+  auditLog,
+} from "../../src/db/pg/index";
 
 /**
- * Harness-native auth/tenant test factories.
+ * Harness-native auth/tenant test factories (Postgres-backed).
  *
  * Why not Better Auth's `testUtils` plugin? That plugin exposes `auth.$context.test.*`
  * for use in a Node test process holding a live auth instance. This project runs on
  * `@cloudflare/vitest-pool-workers`: the auth instance lives INSIDE the worker isolate
- * (`createAuth(env)` per request), so tests drive it over HTTP via `SELF.fetch()` and
- * read/seed state directly through the `env.DB` D1 binding. These helpers are the
- * equivalent factories (createUser/login/addMember/getCookies) expressed in that model,
- * and keep the integration suite faithful by exercising the real worker auth pipeline.
+ * (`createAuth(env)` per request) and writes to Postgres via the PG adapter, so tests
+ * drive it over HTTP via `SELF.fetch()` and read/seed state directly against Postgres
+ * through the miniflare `HYPERDRIVE` binding. These helpers are the equivalent
+ * factories (createUser/login/addMember/getCookies) expressed in that model, and keep
+ * the integration suite faithful by exercising the real worker auth pipeline.
  *
  * (If a Node-context auth unit test is ever needed, the `testUtils` plugin is the right
  * tool there — see the better-auth-test-utils skill.)
  */
 
-/** Apply the full D1 schema. Call in beforeAll; storage is isolated per test file. */
+/**
+ * The Postgres connection string for the test DB, read from the miniflare
+ * `HYPERDRIVE` binding. Locally this resolves to pg0
+ * (postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator); in CI it
+ * resolves to a Neon branch via TEST_DATABASE_URL. Never hardcode a DSN — the
+ * binding is the single source of truth, and the runtime (Better Auth + all
+ * repos) reads/writes the SAME database, so seeding here is visible to the worker.
+ */
+export const TEST_CONN = (env as unknown as { HYPERDRIVE: { connectionString: string } })
+  .HYPERDRIVE.connectionString;
+
+/** Open a Postgres connection against the test DB, run `fn`, and always close it. */
+export async function withTestDb<T>(fn: (db: PgDatabase) => Promise<T>): Promise<T> {
+  return withPgDb(TEST_CONN, fn);
+}
+
+/**
+ * No-op. Schema is ensured ONCE by the vitest globalSetup migrator
+ * (test/helpers/pg-global-setup.ts) against the shared pre-migrated DB; test
+ * isolation is now by unique random ids/emails per test, not per-file schema reset.
+ * Kept as an export so existing beforeAll callers don't need to change.
+ */
 export async function resetSchema(): Promise<void> {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
+  return;
 }
 
 /** Extract the Better Auth session cookie from a Set-Cookie response, with the
@@ -58,14 +87,16 @@ export async function signupPrincipal(emailPrefix: string): Promise<Principal> {
   const me = await SELF.fetch("http://localhost/api/me", { headers: { Cookie: cookie } });
   const userId = ((await me.json()) as { userId: string }).userId;
 
-  const memberRow = await env.DB.prepare(
-    "SELECT organization_id AS org FROM member WHERE user_id = ? LIMIT 1",
-  )
-    .bind(userId)
-    .first<{ org: string }>();
-  if (!memberRow) throw new Error("signup did not create a membership");
+  const memberRow = await withTestDb((db) =>
+    db
+      .select({ org: member.organizationId })
+      .from(member)
+      .where(eq(member.userId, userId))
+      .limit(1),
+  );
+  if (memberRow.length === 0) throw new Error("signup did not create a membership");
 
-  return { cookie, userId, orgId: memberRow.org, email };
+  return { cookie, userId, orgId: memberRow[0].org, email };
 }
 
 /** Authenticated fetch helper (cookie principal). */
@@ -97,9 +128,12 @@ export function keyFetch(method: string, path: string, key: string, body?: unkno
 
 /** Set a user's role within an org (defaults to their personal org). */
 export async function setRole(userId: string, organizationId: string, role: string): Promise<void> {
-  await env.DB.prepare("UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?")
-    .bind(role, userId, organizationId)
-    .run();
+  await withTestDb((db) =>
+    db
+      .update(member)
+      .set({ role })
+      .where(and(eq(member.userId, userId), eq(member.organizationId, organizationId))),
+  );
 }
 
 /** Create a second org and add the user to it with the given role. Returns the org id. */
@@ -110,36 +144,52 @@ export async function addOrgMembership(
 ): Promise<string> {
   const orgId = "org-" + crypto.randomUUID();
   const slug = "org-" + crypto.randomUUID().slice(0, 12);
-  await env.DB.prepare(
-    "INSERT INTO organization (id, name, slug, created_at) VALUES (?, ?, ?, unixepoch('subsecond') * 1000)",
-  )
-    .bind(orgId, opts?.name ?? "Second Org", slug)
-    .run();
-  await env.DB.prepare(
-    "INSERT INTO member (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, ?, unixepoch('subsecond') * 1000 + 1)",
-  )
-    .bind("mem-" + crypto.randomUUID(), orgId, userId, role)
-    .run();
+  const now = new Date();
+  await withTestDb(async (db) => {
+    await db.insert(organization).values({
+      id: orgId,
+      name: opts?.name ?? "Second Org",
+      slug,
+      createdAt: now,
+    });
+    await db.insert(member).values({
+      id: "mem-" + crypto.randomUUID(),
+      organizationId: orgId,
+      userId,
+      role,
+      // +1ms so a later "earliest membership" ordering is deterministic vs the personal org.
+      createdAt: new Date(now.getTime() + 1),
+    });
+  });
   return orgId;
 }
 
 /** The user's current session token (for active-org switching). When `activeOrgIsNull`
  *  is true, returns the personal-context token (active_organization_id IS NULL). */
 export async function sessionTokenFor(userId: string, activeOrgIsNull = true): Promise<string> {
-  const row = await env.DB.prepare(
-    `SELECT token FROM session WHERE user_id = ?${activeOrgIsNull ? " AND active_organization_id IS NULL" : ""} LIMIT 1`,
-  )
-    .bind(userId)
-    .first<{ token: string }>();
-  if (!row) throw new Error("no session token for user");
-  return row.token;
+  const rows = await withTestDb((db) =>
+    db
+      .select({ token: session.token })
+      .from(session)
+      .where(
+        activeOrgIsNull
+          ? and(eq(session.userId, userId), isNull(session.activeOrganizationId))
+          : eq(session.userId, userId),
+      )
+      .limit(1),
+  );
+  if (rows.length === 0) throw new Error("no session token for user");
+  return rows[0].token;
 }
 
 /** Point the user's session at a given active org (or null for personal fallback). */
 export async function setActiveOrg(token: string, organizationId: string | null): Promise<void> {
-  await env.DB.prepare("UPDATE session SET active_organization_id = ? WHERE token = ?")
-    .bind(organizationId, token)
-    .run();
+  await withTestDb((db) =>
+    db
+      .update(session)
+      .set({ activeOrganizationId: organizationId })
+      .where(eq(session.token, token)),
+  );
 }
 
 /** Entitle an org to a repo by seeding a GitHub App installation that covers it. */
@@ -150,18 +200,29 @@ export async function entitleRepo(
 ): Promise<number> {
   const installationId = opts.installationId ?? Math.floor(900000 + Math.random() * 99999);
   const selection = opts.selection ?? "selected";
-  await env.DB.prepare(
-    "INSERT INTO github_installation (id, organization_id, installation_id, account_login, account_type, repository_selection, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'Organization', ?, ?, ?, ?)",
-  )
-    .bind(crypto.randomUUID(), organizationId, installationId, opts.owner, selection, createdByUserId, Date.now(), Date.now())
-    .run();
-  if (selection === "selected") {
-    await env.DB.prepare(
-      "INSERT INTO installation_repository (id, installation_id, repo_owner, repo_name, created_at) VALUES (?, ?, ?, ?, ?)",
-    )
-      .bind(crypto.randomUUID(), installationId, opts.owner, opts.name, Date.now())
-      .run();
-  }
+  const now = new Date();
+  await withTestDb(async (db) => {
+    await db.insert(githubInstallation).values({
+      id: crypto.randomUUID(),
+      organizationId,
+      installationId,
+      accountLogin: opts.owner,
+      accountType: "Organization",
+      repositorySelection: selection,
+      createdByUserId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    if (selection === "selected") {
+      await db.insert(installationRepository).values({
+        id: crypto.randomUUID(),
+        installationId,
+        repoOwner: opts.owner,
+        repoName: opts.name,
+        createdAt: now,
+      });
+    }
+  });
   return installationId;
 }
 
@@ -174,14 +235,17 @@ export async function mintApiKey(cookie: string, scopes: string[]): Promise<stri
 
 /** Count audit_log rows for an action (optionally scoped to a target id). */
 export async function auditCount(action: string, targetId?: string): Promise<number> {
-  const sql = targetId
-    ? "SELECT COUNT(*) AS n FROM audit_log WHERE action = ? AND target_id = ?"
-    : "SELECT COUNT(*) AS n FROM audit_log WHERE action = ?";
-  const stmt = targetId
-    ? env.DB.prepare(sql).bind(action, targetId)
-    : env.DB.prepare(sql).bind(action);
-  const r = await stmt.first<{ n: number }>();
-  return Number(r?.n ?? 0);
+  const rows = await withTestDb((db) =>
+    db
+      .select({ n: count() })
+      .from(auditLog)
+      .where(
+        targetId
+          ? and(eq(auditLog.action, action), eq(auditLog.targetId, targetId))
+          : eq(auditLog.action, action),
+      ),
+  );
+  return Number(rows[0]?.n ?? 0);
 }
 
 /** Poll for an audit row written via fire-and-forget logAsync (up to ~600ms). */

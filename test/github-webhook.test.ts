@@ -1,6 +1,8 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF } from "cloudflare:test";
 import { describe, it, expect, beforeAll } from "vitest";
-import { SCHEMA_SQL } from "./schema-sql";
+import { and, count, eq, inArray } from "drizzle-orm";
+import { withTestDb, resetSchema } from "./helpers/auth";
+import { githubInstallation, installationRepository } from "../src/db/pg/app-schema";
 
 // Matches vitest.config.ts bindings.
 const WEBHOOK_SECRET = "test-webhook-secret";
@@ -9,13 +11,6 @@ const SFX = "wh-" + crypto.randomUUID().slice(0, 8);
 const ORG = `org-${SFX}`;
 const USER = `user-${SFX}`;
 const INSTALL = 90_000 + Math.floor(Number(`0x${crypto.randomUUID().slice(0, 4)}`) % 9000);
-const now = 1_700_000_000_000;
-
-async function applySchema() {
-  for (const stmt of SCHEMA_SQL.split(";").map((s) => s.trim()).filter(Boolean)) {
-    await env.DB.prepare(`${stmt};`).run();
-  }
-}
 
 async function sign(body: string): Promise<string> {
   const key = await crypto.subtle.importKey(
@@ -46,33 +41,33 @@ async function post(body: object, event: string, opts: { sig?: string; targetId?
 }
 
 async function repoCount(): Promise<number> {
-  const r = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM installation_repository WHERE installation_id = ?",
-  )
-    .bind(INSTALL)
-    .first<{ n: number }>();
-  return Number(r?.n ?? 0);
+  const rows = await withTestDb((db) =>
+    db
+      .select({ n: count() })
+      .from(installationRepository)
+      .where(eq(installationRepository.installationId, INSTALL)),
+  );
+  return Number(rows[0]?.n ?? 0);
 }
 
 describe("POST /api/webhooks/github", () => {
   beforeAll(async () => {
-    await applySchema();
-    await env.DB.prepare(
-      "INSERT OR IGNORE INTO user (id, name, email, email_verified, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
-    )
-      .bind(USER, "WH Tester", `${USER}@example.com`, now, now)
-      .run();
-    await env.DB.prepare(
-      "INSERT OR IGNORE INTO organization (id, name, slug, created_at) VALUES (?, ?, ?, ?)",
-    )
-      .bind(ORG, "WH Org", ORG, now)
-      .run();
+    await resetSchema();
+    const now = new Date();
     // A bound installation (Setup would normally create this).
-    await env.DB.prepare(
-      "INSERT INTO github_installation (id, organization_id, installation_id, account_login, account_type, repository_selection, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, 'acme', 'Organization', 'selected', ?, ?, ?)",
-    )
-      .bind(crypto.randomUUID(), ORG, INSTALL, USER, now, now)
-      .run();
+    await withTestDb((db) =>
+      db.insert(githubInstallation).values({
+        id: crypto.randomUUID(),
+        organizationId: ORG,
+        installationId: INSTALL,
+        accountLogin: "acme",
+        accountType: "Organization",
+        repositorySelection: "selected",
+        createdByUserId: USER,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
   });
 
   it("rejects a tampered signature with 401 and does not mutate", async () => {
@@ -118,12 +113,18 @@ describe("POST /api/webhooks/github", () => {
       "installation_repositories",
     );
     expect(res.status).toBe(200);
-    const row = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM installation_repository WHERE installation_id = ? AND repo_name IN ('widgets','gadgets')",
-    )
-      .bind(INSTALL)
-      .first<{ n: number }>();
-    expect(Number(row?.n)).toBe(2);
+    const rows = await withTestDb((db) =>
+      db
+        .select({ n: count() })
+        .from(installationRepository)
+        .where(
+          and(
+            eq(installationRepository.installationId, INSTALL),
+            inArray(installationRepository.repoName, ["widgets", "gadgets"]),
+          ),
+        ),
+    );
+    expect(Number(rows[0]?.n)).toBe(2);
   });
 
   it("is idempotent on duplicate added delivery", async () => {
@@ -133,12 +134,18 @@ describe("POST /api/webhooks/github", () => {
       repositories_added: [{ id: 11, full_name: "acme/widgets" }],
     };
     await post(body, "installation_repositories");
-    const after = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM installation_repository WHERE installation_id = ? AND repo_name = 'widgets'",
-    )
-      .bind(INSTALL)
-      .first<{ n: number }>();
-    expect(Number(after?.n)).toBe(1);
+    const after = await withTestDb((db) =>
+      db
+        .select({ n: count() })
+        .from(installationRepository)
+        .where(
+          and(
+            eq(installationRepository.installationId, INSTALL),
+            eq(installationRepository.repoName, "widgets"),
+          ),
+        ),
+    );
+    expect(Number(after[0]?.n)).toBe(1);
   });
 
   it("removes repositories on installation_repositories/removed", async () => {
@@ -151,41 +158,52 @@ describe("POST /api/webhooks/github", () => {
       "installation_repositories",
     );
     expect(res.status).toBe(200);
-    const row = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM installation_repository WHERE installation_id = ? AND repo_name = 'gadgets'",
-    )
-      .bind(INSTALL)
-      .first<{ n: number }>();
-    expect(Number(row?.n)).toBe(0);
+    const rows = await withTestDb((db) =>
+      db
+        .select({ n: count() })
+        .from(installationRepository)
+        .where(
+          and(
+            eq(installationRepository.installationId, INSTALL),
+            eq(installationRepository.repoName, "gadgets"),
+          ),
+        ),
+    );
+    expect(Number(rows[0]?.n)).toBe(0);
   });
 
   it("suspend sets suspended_at; unsuspend clears it", async () => {
     await post({ action: "suspend", installation: { id: INSTALL } }, "installation");
-    let row = await env.DB.prepare(
-      "SELECT suspended_at FROM github_installation WHERE installation_id = ?",
-    )
-      .bind(INSTALL)
-      .first<{ suspended_at: number | null }>();
-    expect(row?.suspended_at).not.toBeNull();
+    let rows = await withTestDb((db) =>
+      db
+        .select({ suspendedAt: githubInstallation.suspendedAt })
+        .from(githubInstallation)
+        .where(eq(githubInstallation.installationId, INSTALL))
+        .limit(1),
+    );
+    expect(rows[0]?.suspendedAt).not.toBeNull();
 
     await post({ action: "unsuspend", installation: { id: INSTALL } }, "installation");
-    row = await env.DB.prepare(
-      "SELECT suspended_at FROM github_installation WHERE installation_id = ?",
-    )
-      .bind(INSTALL)
-      .first<{ suspended_at: number | null }>();
-    expect(row?.suspended_at).toBeNull();
+    rows = await withTestDb((db) =>
+      db
+        .select({ suspendedAt: githubInstallation.suspendedAt })
+        .from(githubInstallation)
+        .where(eq(githubInstallation.installationId, INSTALL))
+        .limit(1),
+    );
+    expect(rows[0]?.suspendedAt).toBeNull();
   });
 
   it("installation/deleted removes the binding and cascades repos", async () => {
     const res = await post({ action: "deleted", installation: { id: INSTALL } }, "installation");
     expect(res.status).toBe(200);
-    const inst = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM github_installation WHERE installation_id = ?",
-    )
-      .bind(INSTALL)
-      .first<{ n: number }>();
-    expect(Number(inst?.n)).toBe(0);
+    const inst = await withTestDb((db) =>
+      db
+        .select({ n: count() })
+        .from(githubInstallation)
+        .where(eq(githubInstallation.installationId, INSTALL)),
+    );
+    expect(Number(inst[0]?.n)).toBe(0);
     expect(await repoCount()).toBe(0);
   });
 });

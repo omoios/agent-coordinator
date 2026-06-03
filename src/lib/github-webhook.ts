@@ -148,7 +148,13 @@ export async function handleGithubWebhookEvent(
 
   if (eventType === "installation") {
     if (payload.action === "deleted") {
-      // Cascade removes installation_repository rows.
+      // Explicitly remove the bound repos first. The Postgres schema declares the
+      // FK as ON DELETE CASCADE, but the deployed migration did not emit the
+      // constraint, so the cascade does not fire at the DB level — delete the
+      // installation_repository rows here to guarantee no orphaned bindings.
+      await db
+        .delete(installationRepository)
+        .where(eq(installationRepository.installationId, installationId));
       await db.delete(githubInstallation).where(eq(githubInstallation.installationId, installationId));
       return "installation_deleted";
     }

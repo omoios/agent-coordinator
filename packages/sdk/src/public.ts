@@ -3,53 +3,55 @@
 // matching platform-specific runPrompt baked in; everything else is
 // runtime-agnostic and lives here.
 
-export type { ClientOptions } from "./client.js";
-
-export { Session, SessionsResource } from "./sessions.js";
-export { FilesResource } from "./files.js";
-export { SecretsResource } from "./secrets.js";
-export { AuthResource, ApiKeysResource } from "./auth.js";
-export { RunsResource } from "./runs.js";
-export { EnvironmentsResource } from "./environments.js";
-export type { ListEnvironmentsOptions } from "./environments.js";
 export type {
-  CreateApiKeyInput,
-  CreateApiKeyResult,
+	CreateApiKeyInput,
+	CreateApiKeyResult,
 } from "./auth.js";
-export type { FilePutOptions, FilePutResult } from "./files.js";
 
+export { ApiKeysResource, AuthResource } from "./auth.js";
+export type { ClientOptions } from "./client.js";
+export type { ListEnvironmentsOptions } from "./environments.js";
+export { EnvironmentsResource } from "./environments.js";
 export {
-  AgentCoordinatorError,
-  Unauthorized,
-  NotFound,
-  SandboxNotConnected,
-  RunTimeout,
-  BridgeError,
+	AgentCoordinatorError,
+	BridgeError,
+	NotFound,
+	RunTimeout,
+	SandboxNotConnected,
+	Unauthorized,
 } from "./errors.js";
+export type { EventHandler, EventType, PlatformEvent } from "./events.js";
+export { EventsClient, EventTypes } from "./events.js";
+export type { FilePutOptions, FilePutResult } from "./files.js";
+export { FilesResource } from "./files.js";
+export { RunsResource } from "./runs.js";
+export { SecretsResource } from "./secrets.js";
+export { Session, SessionsResource } from "./sessions.js";
 
 export type {
-  Me,
-  SessionRow,
-  MessageRow,
-  RunRow,
-  RunEventRow,
-  RunDetail,
-  RunApproval,
-  RunDecision,
-  ApproveRunInput,
-  EnvironmentProfile,
-  EnvironmentInput,
-  EnvironmentSecretStatus,
-  SecretSummary,
-  RepoSpec,
-  CreateSessionInput,
-  PostMessageInput,
-  StreamOptions,
-  StreamEvent,
-  StreamTokenEvent,
-  StreamReasoningEvent,
-  StreamToolCallEvent,
-  StreamStepEvent,
-  StreamErrorEvent,
-  StreamDoneEvent,
+	ApproveRunInput,
+	CreateSessionInput,
+	EnvironmentInput,
+	EnvironmentProfile,
+	EnvironmentSecretStatus,
+	Me,
+	MessageRow,
+	PostMessageInput,
+	RepoSpec,
+	RunApproval,
+	RunDecision,
+	RunDetail,
+	RunEventRow,
+	RunRow,
+	SecretSummary,
+	SessionRow,
+	StreamDoneEvent,
+	StreamErrorEvent,
+	StreamEvent,
+	StreamOptions,
+	StreamReasoningEvent,
+	StreamStepEvent,
+	StreamTokenEvent,
+	StreamToolCallEvent,
+	UserProfile,
 } from "./types.js";
