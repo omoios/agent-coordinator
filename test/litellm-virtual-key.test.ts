@@ -4,6 +4,8 @@ import {
   stripProviderSecrets,
   mintRunVirtualKey,
   revokeRunVirtualKey,
+  createLiteLLMOrganization,
+  createLiteLLMTeam,
 } from "../src/lib/litellm";
 import type { Env } from "../src/env";
 
@@ -120,6 +122,90 @@ describe("mintRunVirtualKey", () => {
     await expect(
       mintRunVirtualKey({} as unknown as Env, { runId: "r", tenantId: "o" }),
     ).rejects.toThrow(/not configured/i);
+  });
+
+  it("scopes the key to team/user/models when given (spend rolls up person→team→org)", async () => {
+    const get = stubFetch({ ok: true, json: { key: "sk-scoped" } });
+    await mintRunVirtualKey(ENV, {
+      runId: "run-2",
+      tenantId: "org-1",
+      teamId: "team-9",
+      userId: "alice@acme.test",
+      models: ["coding.default", "dev-mock"],
+    });
+    const [call] = get();
+    expect(call.body.team_id).toBe("team-9");
+    expect(call.body.user_id).toBe("alice@acme.test");
+    expect(call.body.models).toEqual(["coding.default", "dev-mock"]);
+  });
+
+  it("omits team_id/user_id/models when absent (org-unattached key, minimal body)", async () => {
+    const get = stubFetch({ ok: true, json: { key: "sk-bare" } });
+    await mintRunVirtualKey(ENV, { runId: "r", tenantId: "o" });
+    const [call] = get();
+    expect(call.body).not.toHaveProperty("team_id");
+    expect(call.body).not.toHaveProperty("user_id");
+    expect(call.body).not.toHaveProperty("models");
+  });
+});
+
+describe("createLiteLLMOrganization", () => {
+  it("POSTs /organization/new and returns the organization_id", async () => {
+    const get = stubFetch({ ok: true, json: { organization_id: "org-abc" } });
+    const id = await createLiteLLMOrganization(ENV, {
+      alias: "acme",
+      models: ["dev-mock"],
+      maxBudget: 50,
+    });
+    expect(id).toBe("org-abc");
+    const [call] = get();
+    expect(call.url).toBe("http://litellm.test/organization/new");
+    expect(call.method).toBe("POST");
+    expect(call.auth).toBe("Bearer sk-master");
+    expect(call.body).toMatchObject({
+      organization_alias: "acme",
+      models: ["dev-mock"],
+      max_budget: 50,
+    });
+  });
+
+  it("throws (fail-closed) on gateway error, missing id, or unconfigured", async () => {
+    stubFetch({ ok: false, status: 500 });
+    await expect(createLiteLLMOrganization(ENV, { alias: "x" })).rejects.toThrow(/500/);
+    stubFetch({ ok: true, json: {} });
+    await expect(createLiteLLMOrganization(ENV, { alias: "x" })).rejects.toThrow(
+      /organization_id/i,
+    );
+    await expect(
+      createLiteLLMOrganization({} as unknown as Env, { alias: "x" }),
+    ).rejects.toThrow(/not configured/i);
+  });
+});
+
+describe("createLiteLLMTeam", () => {
+  it("POSTs /team/new under the organization and returns the team_id", async () => {
+    const get = stubFetch({ ok: true, json: { team_id: "team-xyz" } });
+    const id = await createLiteLLMTeam(ENV, {
+      alias: "platform-eng",
+      organizationId: "org-abc",
+      models: ["dev-mock"],
+    });
+    expect(id).toBe("team-xyz");
+    const [call] = get();
+    expect(call.url).toBe("http://litellm.test/team/new");
+    expect(call.body).toMatchObject({
+      team_alias: "platform-eng",
+      organization_id: "org-abc",
+      models: ["dev-mock"],
+    });
+  });
+
+  it("omits organization_id when standalone, and fails closed on error", async () => {
+    const get = stubFetch({ ok: true, json: { team_id: "t" } });
+    await createLiteLLMTeam(ENV, { alias: "solo" });
+    expect(get()[0].body).not.toHaveProperty("organization_id");
+    stubFetch({ ok: false, status: 403 });
+    await expect(createLiteLLMTeam(ENV, { alias: "x" })).rejects.toThrow(/403/);
   });
 });
 

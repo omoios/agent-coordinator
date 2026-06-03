@@ -211,4 +211,28 @@ describe("Run History API — approval checkpoint (T6)", () => {
     const res = await postApproval(defaultKey, FOREIGN, { decision: "approved" });
     expect(res.status).toBe(404);
   });
+
+  it("audits run.approval_granted ONLY for an 'approved' decision", async (ctx) => {
+    if (!pgUp) return ctx.skip();
+    const grantCount = async () => {
+      const r = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'run.approval_granted' AND target_id = ?",
+      )
+        .bind(MINE)
+        .first<{ n: number }>();
+      return Number(r?.n ?? 0);
+    };
+
+    const before = await grantCount();
+
+    // A non-grant decision must NOT write an approval_granted audit row.
+    const cr = await postApproval(defaultKey, MINE, { decision: "changes_requested" });
+    expect(cr.status).toBe(201);
+    expect(await grantCount()).toBe(before);
+
+    // An actual grant writes exactly one row.
+    const ap = await postApproval(defaultKey, MINE, { decision: "approved" });
+    expect(ap.status).toBe(201);
+    expect(await grantCount()).toBe(before + 1);
+  });
 });

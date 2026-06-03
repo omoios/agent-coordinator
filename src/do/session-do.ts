@@ -2,17 +2,20 @@ import { type Env } from "../env";
 import { createDb } from "../db/schema";
 import { withPgDb } from "../db/pg/client";
 import { agentRuns, agentRunEvents } from "../db/pg/schema";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { isRepoEntitled } from "../lib/repo-entitlement";
 import { providerUsage } from "../db/app-schema";
-import { createSecretRepo } from "../lib/secret-repo";
-import { SecretError } from "../lib/crypto";
+import { createSecretRepo, type AccessPrincipal } from "../lib/secret-repo";
+import { createAuditLogger, AuditActions } from "../lib/audit";
+import { member } from "../db/auth-schema";
 import {
-  isGatewayConfigured,
-  mintRunVirtualKey,
-  revokeRunVirtualKey,
-  stripProviderSecrets,
-} from "../lib/litellm";
+  owner as ownerRole,
+  admin as adminRole,
+  member as memberRole,
+} from "../lib/permissions";
+import { SecretError } from "../lib/crypto";
+import { stripProviderSecrets } from "../lib/litellm";
+import { selectModelGateway } from "../lib/model-gateway";
 import {
   resolveInstallationToken,
   type GitHubAppCredentials,
@@ -31,6 +34,15 @@ const INACTIVITY_MS = 30 * 60 * 1000; // 30 minutes
 const CONNECTING_TIMEOUT_MS = 30 * 1000; // 30 seconds
 const STALE_HEARTBEAT_MS = 60 * 1000; // 1 minute
 const MAX_MESSAGES = 1000;
+
+// Capability grants by role, derived from the single RBAC source of truth in
+// lib/permissions.ts. Mirrors the ROLE_STATEMENTS map in src/index.ts so the
+// DO-side runtime-secret gate matches the route-side requireCapability gates.
+const ROLE_STATEMENTS: Record<string, Record<string, readonly string[]>> = {
+  owner: ownerRole.statements,
+  admin: adminRole.statements,
+  member: memberRole.statements,
+};
 
 // Reserved system keys that cannot be overridden by user secrets
 const RESERVED_SYSTEM_KEYS = new Set([
@@ -96,6 +108,19 @@ export class SessionDO implements DurableObject {
     } catch {
       /* column already present */
     }
+    // Scope columns for the generalized secret resolver (Phase 4 follow-up): the
+    // run's team + environment, threaded from /init → spawn → getEffectiveSecrets.
+    // Additive for DOs created before they landed.
+    try {
+      this.sql.exec("ALTER TABLE session ADD COLUMN team_id TEXT");
+    } catch {
+      /* column already present */
+    }
+    try {
+      this.sql.exec("ALTER TABLE session ADD COLUMN environment_profile_id TEXT");
+    } catch {
+      /* column already present */
+    }
     // Run-scoped LiteLLM virtual key (T5). Stored so it can be revoked on
     // stop/cleanup; deliberately NOT selected by getSandboxState so it never
     // leaks via ?action=state. Additive for DOs created before T5.
@@ -122,6 +147,8 @@ export class SessionDO implements DurableObject {
         organization_id TEXT,
         actor_user_id TEXT,
         api_key_id TEXT,
+        team_id TEXT,
+        environment_profile_id TEXT,
         base_branch TEXT DEFAULT 'main',
         branch_name TEXT,
         base_sha TEXT,
@@ -1534,10 +1561,12 @@ export class SessionDO implements DurableObject {
   }
 
   /**
-   * Fetch and decrypt tenant secrets for the session's organization.
-   * When repoOwner and repoName are both provided, returns only the
-   * effective secrets for that repo (org secrets minus exclusions,
-   * plus repo-scoped overrides). Otherwise falls back to all org secrets.
+   * Fetch and decrypt the effective tenant secrets for a run, resolving across
+   * the generalized scope model (org → team → repo → environment → user → run,
+   * later wins on key collision). The `target` selects which scopes apply; the
+   * resolver applies per-row exclusions and per-secret access policies, where
+   * `initiatingUserId` is the principal whose access-policy/role grants govern
+   * which secrets are visible.
    *
    * Provider key decryption failures propagate (throw) to halt spawn.
    * Non-provider key failures are silently skipped.
@@ -1546,8 +1575,15 @@ export class SessionDO implements DurableObject {
   private async fetchTenantSecrets(
     env: Env,
     organizationId: string,
-    repoOwner?: string,
-    repoName?: string,
+    target: {
+      repoOwner?: string;
+      repoName?: string;
+      environmentId?: string;
+      teamId?: string;
+      userId?: string;
+      runId?: string;
+      principals?: readonly AccessPrincipal[];
+    } = {},
   ): Promise<Record<string, string>> {
     if (!organizationId || !env.ENCRYPTION_KEY) {
       if (!env.ENCRYPTION_KEY && organizationId) {
@@ -1566,25 +1602,36 @@ export class SessionDO implements DurableObject {
         logger: this.log,
       });
 
-      // Create a minimal context for secret retrieval
+      // The resolver runs as the initiating principal so per-secret access
+      // policies (allowlist narrowing) and role grants are evaluated against
+      // the user who created the run, not a synthetic "system" identity.
       const ctx = {
-        userId: "system",
+        userId: target.userId ?? "system",
         organizationId,
       };
 
-      if (repoOwner && repoName) {
-        this.log.info("secrets.repo_scoped_fetch", {
-          organization_id: organizationId,
-          repo_owner: repoOwner,
-          repo_name: repoName,
-        });
-        return await secretRepo.getEffectiveForRepo(
-          ctx, env.ENCRYPTION_KEY, repoOwner, repoName, env.ENCRYPTION_KEY_PREVIOUS,
-        );
-      }
+      this.log.info("secrets.effective_fetch", {
+        organization_id: organizationId,
+        repo_owner: target.repoOwner ?? null,
+        repo_name: target.repoName ?? null,
+        environment_id: target.environmentId ?? null,
+        team_id: target.teamId ?? null,
+        run_id: target.runId ?? null,
+      });
 
-      return await secretRepo.getAllDecrypted(
-        ctx, env.ENCRYPTION_KEY, env.ENCRYPTION_KEY_PREVIOUS,
+      return await secretRepo.getEffectiveSecrets(
+        ctx,
+        env.ENCRYPTION_KEY,
+        {
+          repoOwner: target.repoOwner,
+          repoName: target.repoName,
+          environmentId: target.environmentId,
+          teamId: target.teamId,
+          userId: target.userId,
+          runId: target.runId,
+          principals: target.principals,
+        },
+        env.ENCRYPTION_KEY_PREVIOUS,
       );
     } catch (error) {
       if (error instanceof SecretError) {
@@ -1607,6 +1654,48 @@ export class SessionDO implements DurableObject {
         reason: "decrypt_failed",
       });
       return {};
+    }
+  }
+
+  /**
+   * Whether the initiating principal holds `secret:use_runtime` — the
+   * capability required to inject org/tenant secrets into a run. Mirrors the
+   * route-side requireCapability gate, but evaluated DO-side at spawn against
+   * the run's actor. Fails closed: no actor, no membership, unknown role, or a
+   * role whose grant lacks `secret:use_runtime` => false (no secrets injected).
+   * Per-secret access policies (allowlist narrowing) are applied separately by
+   * the resolver via the initiating principal threaded into getEffectiveSecrets.
+   */
+  private async resolveRuntimeSecretPrincipal(
+    env: Env,
+    organizationId: string,
+    actorUserId: string | null,
+    teamId: string | null,
+  ): Promise<{ canUseRuntime: boolean; principals: AccessPrincipal[] }> {
+    if (!actorUserId || !organizationId) return { canUseRuntime: false, principals: [] };
+    try {
+      const db = createDb(env.DB);
+      const membership = await db.query.member.findFirst({
+        where: and(
+          eq(member.organizationId, organizationId),
+          eq(member.userId, actorUserId),
+        ),
+      });
+      const grants = membership ? ROLE_STATEMENTS[membership.role] : undefined;
+      const canUseRuntime = !!grants && grants.secret?.includes("use_runtime") === true;
+      // Principals the access-policy allowlist is evaluated against: the actor
+      // (user), their org role, and the run's team (when carried).
+      const principals: AccessPrincipal[] = [{ type: "user", id: actorUserId }];
+      if (membership) principals.push({ type: "role", id: membership.role });
+      if (teamId) principals.push({ type: "team", id: teamId });
+      return { canUseRuntime, principals };
+    } catch (err) {
+      this.log.warn("secrets.capability_check_failed", {
+        organization_id: organizationId,
+        reason: "membership_lookup_error",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return { canUseRuntime: false, principals: [] };
     }
   }
 
@@ -1735,13 +1824,43 @@ export class SessionDO implements DurableObject {
           this.log.warn("github.token.error", { error: tokenError });
         }
       }
-      // Fetch tenant secrets for injection (repo-scoped when repo info available)
-      const tenantSecrets = await this.fetchTenantSecrets(
-        env,
-        session.organization_id,
-        session.repo_owner,
-        session.repo_name,
-      );
+      // Fetch the effective tenant secrets for injection, resolved across the
+      // generalized scope model (org → team → repo → environment → user → run).
+      // Gate on secret:use_runtime against the initiating principal: if the run's
+      // actor lacks that capability, inject NO tenant secrets (fail-closed on
+      // secrets only — the run still spawns with system/model env). The resolver
+      // additionally narrows per-secret via access policies for that principal.
+      const { canUseRuntime: canUseRuntimeSecrets, principals } =
+        await this.resolveRuntimeSecretPrincipal(
+          env,
+          session.organization_id,
+          session.actor_user_id,
+          session.team_id,
+        );
+      let tenantSecrets: Record<string, string> = {};
+      if (canUseRuntimeSecrets) {
+        tenantSecrets = await this.fetchTenantSecrets(
+          env,
+          session.organization_id,
+          {
+            repoOwner: session.repo_owner,
+            repoName: session.repo_name,
+            teamId: session.team_id ?? undefined,
+            environmentId: session.environment_profile_id ?? undefined,
+            userId: session.actor_user_id ?? undefined,
+            runId: session.id,
+            // Per-secret access policies are narrowed against these principals.
+            principals,
+          },
+        );
+      } else {
+        this.log.warn("secrets.use_runtime_denied", {
+          organization_id: session.organization_id,
+          run_id: session.id,
+          actor_user_id: session.actor_user_id ?? null,
+          reason: "principal_lacks_secret_use_runtime",
+        });
+      }
 
       // Build system vars (reserved keys)
       const systemVars: Record<string, string> = {
@@ -1764,15 +1883,18 @@ export class SessionDO implements DurableObject {
       // Fail-closed: a mint failure throws (the outer catch fails the spawn).
       let sandboxSecrets = tenantSecrets;
       const modelEnv: Record<string, string> = {};
-      if (isGatewayConfigured(env)) {
-        const virtualKey = await mintRunVirtualKey(env, {
+      const gateway = selectModelGateway(env);
+      if (gateway.isConfigured()) {
+        const minted = await gateway.mintRunKey({
           runId: session.id,
           tenantId: session.organization_id,
           traceId: this.correlation?.trace_id ?? null,
         });
+        // Column stores the REVOKE REF (LiteLLM: == the key; Bifrost: the VK id),
+        // not necessarily the secret. revokeModelKey() reads it back.
         this.sql.exec(
           "UPDATE sandbox_state SET litellm_virtual_key = ? WHERE id = 'default'",
-          virtualKey,
+          minted.ref,
         );
         let stripped: string[] = [];
         if (env.LITELLM_STRIP_BYOK === "1") {
@@ -1780,13 +1902,14 @@ export class SessionDO implements DurableObject {
           sandboxSecrets = result.sanitized;
           stripped = result.stripped;
         }
-        modelEnv.OPENAI_BASE_URL = env.LITELLM_BASE_URL ?? "";
-        modelEnv.OPENAI_API_KEY = virtualKey;
+        modelEnv.OPENAI_BASE_URL = gateway.sandboxBaseUrl() ?? "";
+        modelEnv.OPENAI_API_KEY = minted.secret;
         this.log.info("model.gateway.key_minted", {
           sandbox_id: sbxId,
           run_id: session.id,
           organization_id: session.organization_id,
-          base_url: env.LITELLM_BASE_URL,
+          gateway: gateway.name,
+          base_url: modelEnv.OPENAI_BASE_URL,
           injected: ["OPENAI_BASE_URL", "OPENAI_API_KEY"],
           byok_stripped: env.LITELLM_STRIP_BYOK === "1",
           stripped_provider_keys: stripped, // names only, never values
@@ -1894,6 +2017,25 @@ export class SessionDO implements DurableObject {
         provider_object_id: result.providerObjectId ?? null,
       });
 
+      // Audit the sandbox start. Non-blocking (logAsync swallows). Gated on a
+      // real org + actor: auditLog.user_id is NOT NULL with an FK to user.id, so
+      // an api-key-only run (actor_user_id null) or a sandbox:* smoke session
+      // (no org) would otherwise FK-violate and the row would be silently
+      // dropped — skip those rather than attempt a doomed insert.
+      if (session.organization_id && session.actor_user_id) {
+        createAuditLogger(createDb(env.DB)).logAsync({
+          organizationId: session.organization_id,
+          userId: session.actor_user_id,
+          action: AuditActions.SANDBOX_STARTED,
+          targetType: "session",
+          targetId: session.id,
+          metadata: JSON.stringify({
+            sandbox_id: this.sandboxId ?? null,
+            provider_object_id: result.providerObjectId ?? null,
+          }),
+        });
+      }
+
       this.scheduleAlarm(now + CONNECTING_TIMEOUT_MS);
       this.resetCircuitBreaker();
     } catch (error) {
@@ -1919,7 +2061,7 @@ export class SessionDO implements DurableObject {
 
   private getSession(): SessionInfo | null {
     const stmt = this.sql.exec(
-      "SELECT id, session_name, repo_owner, repo_name, base_branch, model, reasoning_effort, current_sha, organization_id, installation_id FROM session LIMIT 1"
+      "SELECT id, session_name, repo_owner, repo_name, base_branch, model, reasoning_effort, current_sha, organization_id, installation_id, actor_user_id, team_id, environment_profile_id FROM session LIMIT 1"
     );
     const rows = [...stmt];
     if (rows.length === 0) return null;
@@ -1955,6 +2097,11 @@ export class SessionDO implements DurableObject {
         row.installation_id != null && row.installation_id !== ""
           ? Number(row.installation_id)
           : null,
+      actor_user_id: row.actor_user_id ? String(row.actor_user_id) : null,
+      team_id: row.team_id ? String(row.team_id) : null,
+      environment_profile_id: row.environment_profile_id
+        ? String(row.environment_profile_id)
+        : null,
     };
 
   }
@@ -2066,8 +2213,12 @@ export class SessionDO implements DurableObject {
       tenantSecrets = await this.fetchTenantSecrets(
         this.env,
         session.organization_id,
-        session.repo_owner,
-        session.repo_name,
+        {
+          repoOwner: session.repo_owner,
+          repoName: session.repo_name,
+          userId: session.actor_user_id ?? undefined,
+          runId: session.id,
+        },
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -2271,7 +2422,7 @@ export class SessionDO implements DurableObject {
       ][0];
       const key = row?.litellm_virtual_key;
       if (typeof key !== "string" || key.length === 0) return;
-      const ok = await revokeRunVirtualKey(this.env, key);
+      const ok = await selectModelGateway(this.env).revokeKey(key);
       this.sql.exec("UPDATE sandbox_state SET litellm_virtual_key = NULL WHERE id = 'default'");
       this.log.info("model.gateway.key_revoked", { ok });
     } catch (err) {
@@ -2359,6 +2510,8 @@ private async handleSessionInit(request: Request): Promise<Response> {
       installation_id?: number | null;
       actor_user_id?: string | null;
       api_key_id?: string | null;
+      team_id?: string | null;
+      environment_profile_id?: string | null;
     }>();
 
     if (!body.session_id || !body.organization_id) {
@@ -2375,8 +2528,8 @@ private async handleSessionInit(request: Request): Promise<Response> {
       `INSERT OR REPLACE INTO session
         (id, session_name, title, repo_owner, repo_name, base_branch,
          organization_id, model, reasoning_effort, installation_id,
-         actor_user_id, api_key_id, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created')`,
+         actor_user_id, api_key_id, team_id, environment_profile_id, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created')`,
       body.session_id,
       body.session_id,
       body.title ?? null,
@@ -2389,6 +2542,8 @@ private async handleSessionInit(request: Request): Promise<Response> {
       body.installation_id ?? null,
       body.actor_user_id ?? null,
       body.api_key_id ?? null,
+      body.team_id ?? null,
+      body.environment_profile_id ?? null,
     );
 
     this.sessionId = body.session_id;
@@ -2548,6 +2703,12 @@ interface SessionInfo {
   current_sha: string;
   organization_id: string;
   installation_id: number | null;
+  /** The initiating principal (user) who created this run. Drives secret:use_runtime. */
+  actor_user_id: string | null;
+  /** Run's team scope (null until team-context threading lands). */
+  team_id: string | null;
+  /** environment_profile.id for environment-scoped secret resolution, if any. */
+  environment_profile_id: string | null;
 }
 
 interface SmokeTestBridgeResult {

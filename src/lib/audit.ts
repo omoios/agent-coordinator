@@ -38,6 +38,11 @@ export const AuditActions = {
   ENVIRONMENT_CREATED: "environment.created",
   ENVIRONMENT_UPDATED: "environment.updated",
   ENVIRONMENT_DELETED: "environment.deleted",
+  RUN_CREATED: "run.created",
+  SANDBOX_STARTED: "sandbox.started",
+  KEY_CREATED: "api_key.created",
+  KEY_RESTRICTION_DENIED: "api_key.restriction_denied",
+  APPROVAL_GRANTED: "run.approval_granted",
 } as const;
 
 export type AuditAction = (typeof AuditActions)[keyof typeof AuditActions];

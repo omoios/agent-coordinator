@@ -47,8 +47,13 @@ curl localhost:8789/health/db
 | File | Purpose |
 |---|---|
 | `docker-compose.dev.yml` | LiteLLM proxy (`:4000`) + its own Postgres (`litellm-db`, no host port). |
-| `litellm/config.dev.yaml` | LiteLLM model list. Ships `dev-mock` — a **keyless** mock route (`mock_response`) so `verify` needs no provider keys. |
+| `docker-compose.debug.yml` | Opt-in overlay that appends `--detailed_debug` to the proxy. Used by `litellm/watch.sh`; not loaded by `acdev up`. |
+| `docker-compose.watch.yml` | Opt-in overlay: native Compose `watch` rule (`action: restart`) that restarts the proxy when `config.dev.yaml` is saved. Used by `litellm/watch.sh`. |
+| `litellm/config.dev.yaml` | LiteLLM model list. Ships `dev-mock` — a **keyless** mock route (`mock_response`) so `verify` needs no provider keys. The file you iterate on. |
 | `litellm/.env.example` | Copy to `litellm/.env` (gitignored) to add real provider keys / change the master key. |
+| `litellm/watch.sh` | Fast-iteration harness (native Compose `watch`): restart the proxy on `config.dev.yaml` save + stream the `--detailed_debug` log. |
+| `litellm/smoke.sh` | Mint a virtual key → call a completion → print the served model. `./infra/litellm/smoke.sh dev-mock`. |
+| `litellm/PROTOTYPING.md` | The iterative LiteLLM prototyping plan (the loop, the route ladder, the reference playbook). |
 
 ## Connection details
 

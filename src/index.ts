@@ -10,11 +10,11 @@ import { isLocalDevEnvironment } from "./lib/debug-action-gate";
 import { createDb } from "./db/schema";
 import { withPgDb } from "./db/pg/client";
 import { agentRuns, agentRunEvents, agentRunApprovals } from "./db/pg/schema";
-import { user, organization, member, session as sessionTable, invitation, account } from "./db/auth-schema";
+import { user, organization, member, team, session as sessionTable, invitation, account } from "./db/auth-schema";
 import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
-import { auditLog, githubInstallation, installationRepository } from "./db/app-schema";
+import { auditLog, githubInstallation, installationRepository, environmentProfile } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
-import { createSecretRepo, parseRepoSlug, parseExcludedRepos } from "./lib/secret-repo";
+import { createSecretRepo, parseRepoSlug, parseExcludedRepos, type ScopeType } from "./lib/secret-repo";
 import { owner as ownerRole, admin as adminRole, member as memberRole } from "./lib/permissions";
 import {
   createEnvironmentRepo,
@@ -35,6 +35,14 @@ import {
   type Scopes,
   type PrincipalKind,
 } from "./lib/require-scope";
+import {
+  validateSelfMintRestrictions,
+  normalizeRestrictions,
+  normalizeLimits,
+  checkRepoRestriction,
+  type ApiKeyRestrictions,
+  type ApiKeyLimits,
+} from "./lib/api-key-restrictions";
 import { createLogger, type Logger } from "./lib/logger";
 import {
   correlationFromHeaders,
@@ -78,6 +86,13 @@ type Bindings = {
 type Variables = {
   userId: string;
   organizationId: string;
+  // The active team for the request. Populated by requireAuth from the auth
+  // session's activeTeamId (wired at both the Bearer fast-path and the
+  // full-session resolveContext call sites); null when the principal has no
+  // active team. Flows into team-scoped secret resolution. A stale/revoked
+  // activeTeamId fail-closes (403) on the full-session path. See
+  // docs/design/secrets-and-environments.
+  teamId?: string | null;
   correlation: CorrelationContext;
   log: Logger;
   // Set by requireAuth: the principal kind and (for api-key principals) the
@@ -87,6 +102,10 @@ type Variables = {
   // The verified api-key id when the principal is an api-key, else null. Threaded
   // into the run record so cost/attribution resolves to the key, not just the org.
   apiKeyId: string | null;
+  // Normalized restrictions from the key's metadata (api-key principal only).
+  // Read at session creation to enforce repo/environment/model gate. Null for
+  // human principals and grandfathered keys without restrictions.
+  keyRestrictions: ApiKeyRestrictions | null;
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -275,6 +294,11 @@ async function requireAuth(
         c.set("principalKind", "apiKey");
         c.set("scopes", scopes);
         c.set("apiKeyId", result.key.id);
+        // Extract normalized restrictions from key metadata
+        const rawRestrictions = typeof metadata.restrictions === "object" && metadata.restrictions !== null
+          ? (metadata.restrictions as Record<string, unknown>)
+          : undefined;
+        c.set("keyRestrictions", rawRestrictions ? normalizeRestrictions(rawRestrictions) : null);
         return;
       }
     } catch {
@@ -293,13 +317,16 @@ async function requireAuth(
       });
       if (sessionRow && sessionRow.expiresAt > new Date()) {
         const orgId = (sessionRow as { activeOrganizationId?: string | null }).activeOrganizationId;
+        const teamId = (sessionRow as { activeTeamId?: string | null }).activeTeamId;
         try {
-          const ctx = await resolveContext(c.env, sessionRow.userId, orgId);
+          const ctx = await resolveContext(c.env, sessionRow.userId, orgId, teamId);
           c.set("userId", ctx.userId);
           c.set("organizationId", ctx.organizationId);
+          c.set("teamId", ctx.teamId ?? null);
           c.set("principalKind", "user");
           c.set("scopes", null);
           c.set("apiKeyId", null);
+          c.set("keyRestrictions", null);
           return;
         } catch { /* fall through to full auth */ }
       }
@@ -345,12 +372,15 @@ async function requireAuth(
       c.env,
       authSession.user.id,
       (authSession.session as { activeOrganizationId?: string | null }).activeOrganizationId,
+      (authSession.session as { activeTeamId?: string | null }).activeTeamId,
     );
     c.set("userId", ctx.userId);
     c.set("organizationId", ctx.organizationId);
+    c.set("teamId", ctx.teamId ?? null);
     c.set("principalKind", "user");
     c.set("scopes", null);
     c.set("apiKeyId", null);
+    c.set("keyRestrictions", null);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     c.get("log")?.error("auth.resolve.error", { error: msg });
@@ -423,8 +453,21 @@ app.post("/api/me/api-key", async (c) => {
   };
   type CreateApiKeyResult = { id: string; key: string; name?: string | null };
 
-  const body: { name?: string; expiresIn?: number | null; scopes?: string[] } =
-    await c.req.json<{ name?: string; expiresIn?: number | null; scopes?: string[] }>().catch(() => ({}));
+  const body: {
+    name?: string;
+    expiresIn?: number | null;
+    scopes?: string[];
+    restrictions?: Record<string, unknown>;
+    limits?: Record<string, unknown>;
+  } = await c.req
+    .json<{
+      name?: string;
+      expiresIn?: number | null;
+      scopes?: string[];
+      restrictions?: Record<string, unknown>;
+      limits?: Record<string, unknown>;
+    }>()
+    .catch(() => ({}));
 
   // Resolve the requested scope set. Default to least-privilege (run create/manage/
   // stream — NOT secrets/audit/keys). Validate against the taxonomy.
@@ -450,6 +493,37 @@ app.post("/api/me/api-key", async (c) => {
         ? body.expiresIn
         : DEFAULT_EXPIRES_IN;
 
+  // Validate restrictions/limits before proceeding
+  const validationError = validateSelfMintRestrictions(
+    body.restrictions,
+    body.limits,
+  );
+  if (validationError) {
+    return c.json({ error: validationError }, 400);
+  }
+
+  // Build metadata with normalized restrictions + limits
+  const metadata: Record<string, unknown> = { organizationId };
+  const restrictions = normalizeRestrictions(body.restrictions);
+  const limits = normalizeLimits(body.limits);
+
+  // Only attach non-default restrictions to keep metadata lean
+  const hasRestrictions =
+    restrictions.repos.length > 0 ||
+    restrictions.environments.length > 0 ||
+    restrictions.modelRoutes.length > 0 ||
+    restrictions.agentMode !== "full_access" ||
+    restrictions.productionSecrets ||
+    restrictions.approvalBypass;
+
+  const hasLimits =
+    limits.perRunBudget !== null ||
+    limits.concurrency !== null ||
+    limits.maxRunsPerDay !== null;
+
+  if (hasRestrictions) metadata.restrictions = restrictions;
+  if (hasLimits) metadata.limits = limits;
+
   const auth = createAuth({
     DB: c.env.DB,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
@@ -467,18 +541,45 @@ app.post("/api/me/api-key", async (c) => {
       body: {
         name: body.name ?? "self-minted",
         userId,
-        metadata: { organizationId },
+        metadata,
         expiresIn,
         permissions: scopesToPermissions(requestedScopes),
       },
     });
-    return c.json({
+    // Build audit and response metadata with restrictions/limits
+    const auditMeta: Record<string, unknown> = {
+      name: result.name ?? body.name ?? "self-minted",
+      scopes: requestedScopes,
+    };
+    if (hasRestrictions) auditMeta.restrictions = restrictions;
+    if (hasLimits) auditMeta.limits = limits;
+
+    // Audit the mint (key id + granted scopes only — NEVER the key value).
+    // Awaited-but-swallowed so a logging failure cannot fail a successful mint.
+    try {
+      await createAuditLogger(createDb(c.env.DB)).log({
+        organizationId,
+        userId,
+        action: AuditActions.KEY_CREATED,
+        targetType: "api_key",
+        targetId: result.id,
+        metadata: JSON.stringify(auditMeta),
+      });
+    } catch {
+      // audit must not block the key mint
+    }
+
+    const response: Record<string, unknown> = {
       id: result.id,
       key: result.key,
       name: result.name ?? null,
       organizationId,
       scopes: requestedScopes,
-    });
+    };
+    if (hasRestrictions) response.restrictions = restrictions;
+    if (hasLimits) response.limits = limits;
+
+    return c.json(response);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // Better Auth throws EXPIRES_IN_IS_TOO_LARGE for >365d — surface as 400, not 500.
@@ -708,6 +809,8 @@ app.post("/api/sessions/:id/stop", async (c) => {
   const sessionId = c.req.param("id");
   const resolved = await resolveSessionAndDo(c, sessionId, "sessions:stop");
   if (resolved.response) return resolved.response;
+  const roleError = await requireCapability(c, "session", "stop");
+  if (roleError) return roleError;
   const url = new URL("http://do/stop");
   const forwardReq = new Request(url, c.req.raw);
   return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
@@ -901,6 +1004,16 @@ app.get("/api/sessions/:id/ws", async (c) => {
     return c.json({ error: "Unauthorized" }, 401);
   }
 
+  // Set context variables so requireCapability can read them (inline auth path
+  // does not use the requireAuth middleware).
+  c.set("userId", resolvedUserId);
+  c.set("organizationId", resolvedOrgId);
+  c.set("principalKind", "user");
+
+  // RBAC gate: only roles with session:read may connect.
+  const roleError = await requireCapability(c, "session", "read");
+  if (roleError) return roleError;
+
   // 2. Verify session exists and belongs to org (defense in depth / cross-org protection).
   const db = createDb(c.env.DB);
   const repo = createSessionRepo(db);
@@ -935,6 +1048,8 @@ app.get("/api/runs", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("runs:read")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "run", "read");
+  if (roleError) return roleError;
 
   const conn = c.env.HYPERDRIVE?.connectionString;
   if (!conn) return c.json({ error: "Run store unavailable" }, 503);
@@ -962,6 +1077,8 @@ app.get("/api/runs/:id", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("runs:read")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "run", "read");
+  if (roleError) return roleError;
 
   const conn = c.env.HYPERDRIVE?.connectionString;
   if (!conn) return c.json({ error: "Run store unavailable" }, 503);
@@ -1052,6 +1169,25 @@ app.post("/api/runs/:id/approval", async (c) => {
       decision,
       organization_id: organizationId,
     });
+    // Audit only actual grants — "changes_requested" / "discarded" are not
+    // approvals. Awaited-but-swallowed: must not fail a recorded decision.
+    if (decision === "approved") {
+      try {
+        await createAuditLogger(createDb(c.env.DB)).log({
+          organizationId,
+          userId: c.get("userId"),
+          action: AuditActions.APPROVAL_GRANTED,
+          targetType: "run",
+          targetId: id,
+          metadata: JSON.stringify({
+            decision,
+            reviewerApiKeyId: c.get("apiKeyId") ?? null,
+          }),
+        });
+      } catch {
+        // audit must not block the approval
+      }
+    }
     return c.json(result, 201);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -1065,6 +1201,8 @@ app.post("/api/sessions", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("sessions:write")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "session", "create");
+  if (roleError) return roleError;
 
   type SessionCreateBody = {
     title?: string;
@@ -1073,6 +1211,8 @@ app.post("/api/sessions", async (c) => {
     base_branch?: string;
     model?: string;
     reasoning_effort?: string;
+    /** Optional environment_profile.id to resolve environment-scoped secrets for the run. */
+    environment_profile_id?: string;
   };
 
   let body: SessionCreateBody;
@@ -1141,6 +1281,36 @@ app.post("/api/sessions", async (c) => {
       }
     }
 
+    // API key repo restriction enforcement: if the key has a repo allowlist,
+    // the target repo must be in it. Applies only to api-key principals with
+    // non-empty restriction lists.
+    const keyRestrictions = c.get("keyRestrictions");
+    if (hasOwner && hasName && keyRestrictions) {
+      const restrictionError = checkRepoRestriction(
+        keyRestrictions,
+        body.repo_owner!,
+        body.repo_name!,
+      );
+      if (restrictionError) {
+        try {
+          await createAuditLogger(db).log({
+            organizationId: c.get("organizationId"),
+            userId: c.get("userId"),
+            action: AuditActions.KEY_RESTRICTION_DENIED,
+            targetType: "repo",
+            targetId: `${body.repo_owner}/${body.repo_name}`,
+            metadata: JSON.stringify({
+              reason: restrictionError,
+              apiKeyId: c.get("apiKeyId"),
+            }),
+          });
+        } catch {
+          /* audit must not block */
+        }
+        return c.json({ error: restrictionError }, 403);
+      }
+    }
+
     const repo = createSessionRepo(db);
     const row = await repo.create(
       { userId: c.get("userId"), organizationId: c.get("organizationId") },
@@ -1171,6 +1341,8 @@ app.post("/api/sessions", async (c) => {
           installation_id: entitledInstallationId ?? null,
           actor_user_id: c.get("userId"),
           api_key_id: c.get("apiKeyId"),
+          team_id: c.get("teamId") ?? null,
+          environment_profile_id: body.environment_profile_id ?? null,
         }),
       });
       if (!initRes.ok) {
@@ -1185,7 +1357,7 @@ app.post("/api/sessions", async (c) => {
       await audit.log({
         organizationId: c.get("organizationId"),
         userId: c.get("userId"),
-        action: "session.create",
+        action: AuditActions.RUN_CREATED,
         targetType: "session",
         targetId: row.id,
       });
@@ -1329,7 +1501,7 @@ app.get("/api/secrets", async (c) => {
     const db = createDb(c.env.DB);
     const secretRepo = createSecretRepo(db);
     const repoParam = c.req.query("repo");
-    const scopeParam = c.req.query("scope") as "org" | "repo" | undefined;
+    const scopeParam = c.req.query("scope") as string | undefined;
 
     let listOptions: Parameters<typeof secretRepo.list>[1] | undefined;
     if (repoParam) {
@@ -1339,10 +1511,25 @@ app.get("/api/secrets", async (c) => {
       }
       listOptions = { repoOwner: parsed[0], repoName: parsed[1] };
     } else if (scopeParam) {
-      if (scopeParam !== "org" && scopeParam !== "repo") {
-        return c.json({ error: "scope must be 'org' or 'repo'" }, 400);
+      if (scopeParam === "org" || scopeParam === "repo") {
+        listOptions = { scope: scopeParam };
+      } else if (["team", "environment", "user"].includes(scopeParam)) {
+        const scopeIdParam =
+          scopeParam === "team"
+            ? c.req.query("teamId")
+            : scopeParam === "environment"
+              ? c.req.query("environmentProfileId")
+              : c.req.query("userId");
+        if (!scopeIdParam) {
+          return c.json(
+            { error: `scope_id (${scopeParam === "team" ? "teamId" : scopeParam === "environment" ? "environmentProfileId" : "userId"}) is required for scope=${scopeParam}` },
+            400,
+          );
+        }
+        listOptions = { scopeType: scopeParam as ScopeType, scopeScopeId: scopeIdParam };
+      } else {
+        return c.json({ error: "scope must be one of: org, repo, team, environment, user" }, 400);
       }
-      listOptions = { scope: scopeParam };
     }
 
     const secrets = await secretRepo.list(
@@ -1398,14 +1585,57 @@ app.put("/api/secrets/:key", async (c) => {
     [repoOwner, repoName] = parsed;
   }
 
+  // Non-repo scopes: ?scope=team|environment|user&scope_id=<id>. Validated to
+  // belong to the org (run-scope is not writable; org/repo use their own paths).
+  let scope: { type: ScopeType; id: string } | undefined;
+  const scopeParam = c.req.query("scope");
+  if (scopeParam && scopeParam !== "org" && scopeParam !== "repo") {
+    if (repoParam) {
+      return c.json({ error: "Cannot combine ?repo= with ?scope=" }, 400);
+    }
+    if (!["team", "environment", "user"].includes(scopeParam)) {
+      return c.json(
+        { error: "scope must be one of: org, repo, team, environment, user" },
+        400,
+      );
+    }
+    const scopeId = c.req.query("scope_id");
+    if (!scopeId) {
+      return c.json({ error: `scope_id is required for scope=${scopeParam}` }, 400);
+    }
+    const orgId = c.get("organizationId");
+    if (scopeParam === "team") {
+      const t = await db.query.team.findFirst({
+        where: and(eq(team.id, scopeId), eq(team.organizationId, orgId)),
+      });
+      if (!t) return c.json({ error: "team not found in this organization" }, 404);
+    } else if (scopeParam === "environment") {
+      const e = await db.query.environmentProfile.findFirst({
+        where: and(
+          eq(environmentProfile.id, scopeId),
+          eq(environmentProfile.organizationId, orgId),
+        ),
+      });
+      if (!e) {
+        return c.json({ error: "environment profile not found in this organization" }, 404);
+      }
+    } else {
+      const m = await db.query.member.findFirst({
+        where: and(eq(member.userId, scopeId), eq(member.organizationId, orgId)),
+      });
+      if (!m) return c.json({ error: "user is not a member of this organization" }, 404);
+    }
+    scope = { type: scopeParam as ScopeType, id: scopeId };
+  }
+
   // Parse excluded_repos: must be valid repo slugs, no duplicates
   let excludedRepos: string[] | undefined;
   if (body.excluded_repos) {
     if (!Array.isArray(body.excluded_repos)) {
       return c.json({ error: "excluded_repos must be a JSON array of 'owner/name' strings" }, 400);
     }
-    if (repoOwner) {
-      return c.json({ error: "excluded_repos is only valid for org-level secrets (no ?repo=)" }, 400);
+    if (repoOwner || scope) {
+      return c.json({ error: "excluded_repos is only valid for org-level secrets (no ?repo= / ?scope=)" }, 400);
     }
     const seen = new Set<string>();
     excludedRepos = [];
@@ -1433,6 +1663,7 @@ app.put("/api/secrets/:key", async (c) => {
     repoOwner,
     repoName,
     excludedRepos,
+    scope,
   });
 
   // Audit the mutation (key name + scope only — never the value). Awaited so it
@@ -1445,7 +1676,11 @@ app.put("/api/secrets/:key", async (c) => {
       action: AuditActions.SECRET_UPDATED,
       targetType: "secret",
       targetId: secretKey,
-      metadata: JSON.stringify({ repoOwner: repoOwner ?? null, repoName: repoName ?? null }),
+      metadata: JSON.stringify({
+        repoOwner: repoOwner ?? null,
+        repoName: repoName ?? null,
+        scope: scope ? `${scope.type}:${scope.id}` : null,
+      }),
     });
   } catch {
     // audit must not block the secret write
@@ -1466,14 +1701,50 @@ app.delete("/api/secrets/:key", async (c) => {
   const secretRepo = createSecretRepo(db);
 
   const repoParam = c.req.query("repo");
-  let deleteOptions: { repoOwner?: string; repoName?: string } | undefined;
+  const scopeParam = c.req.query("scope");
+  let deleteOptions: Parameters<typeof secretRepo.delete>[2] | undefined;
 
   if (repoParam) {
+    if (scopeParam) return c.json({ error: "Cannot combine ?repo= with ?scope=" }, 400);
     const parsed = parseRepoSlug(repoParam);
     if (!parsed) {
       return c.json({ error: "Malformed repo parameter. Expected 'owner/name'." }, 400);
     }
     deleteOptions = { repoOwner: parsed[0], repoName: parsed[1] };
+  } else if (scopeParam && ["team", "environment", "user"].includes(scopeParam)) {
+    const scopeIdParam =
+      scopeParam === "team"
+        ? c.req.query("teamId")
+        : scopeParam === "environment"
+          ? c.req.query("environmentProfileId")
+          : c.req.query("userId");
+    if (!scopeIdParam) {
+      return c.json(
+        { error: `scope_id (${scopeParam === "team" ? "teamId" : scopeParam === "environment" ? "environmentProfileId" : "userId"}) is required for scope=${scopeParam}` },
+        400,
+      );
+    }
+    const orgId = c.get("organizationId");
+    if (scopeParam === "team") {
+      const t = await db.query.team.findFirst({
+        where: and(eq(team.id, scopeIdParam), eq(team.organizationId, orgId)),
+      });
+      if (!t) return c.json({ error: "team not found in this organization" }, 404);
+    } else if (scopeParam === "environment") {
+      const e = await db.query.environmentProfile.findFirst({
+        where: and(
+          eq(environmentProfile.id, scopeIdParam),
+          eq(environmentProfile.organizationId, orgId),
+        ),
+      });
+      if (!e) return c.json({ error: "environment profile not found in this organization" }, 404);
+    } else {
+      const m = await db.query.member.findFirst({
+        where: and(eq(member.userId, scopeIdParam), eq(member.organizationId, orgId)),
+      });
+      if (!m) return c.json({ error: "user is not a member of this organization" }, 404);
+    }
+    deleteOptions = { scopeType: scopeParam as ScopeType, scopeScopeId: scopeIdParam };
   }
 
   const organizationId = c.get("organizationId");
@@ -1501,6 +1772,7 @@ app.delete("/api/secrets/:key", async (c) => {
       metadata: JSON.stringify({
         repoOwner: deleteOptions?.repoOwner ?? null,
         repoName: deleteOptions?.repoName ?? null,
+        scope: deleteOptions?.scopeType ? `${deleteOptions.scopeType}:${deleteOptions.scopeScopeId}` : null,
       }),
     });
   } catch {
@@ -1557,6 +1829,41 @@ app.post("/api/environments", async (c) => {
   const db = createDb(c.env.DB);
   const repo = createEnvironmentRepo(db);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+
+  // Repo entitlement: a profile binds to a repo and feeds the warm-image build +
+  // spawn path, so an org may only bind to a repo its GitHub App installation
+  // covers — the same gate as session create (POST /api/sessions). Without it,
+  // an org could attach a profile to another tenant's repo. Shadow mode (default)
+  // logs the would-be denial but allows; ENTITLEMENT_ENFORCE=enforce hard-denies.
+  const ent = await isRepoEntitled(db, ctx.organizationId, body.repoOwner, body.repoName);
+  if (!ent.allowed) {
+    try {
+      await createAuditLogger(db).log({
+        organizationId: ctx.organizationId,
+        userId: ctx.userId,
+        action: AuditActions.ENTITLEMENT_DENIED,
+        targetType: "repo",
+        targetId: `${body.repoOwner}/${body.repoName}`,
+        metadata: JSON.stringify({
+          surface: "environment_profile",
+          name: body.name,
+          enforced: c.env.ENTITLEMENT_ENFORCE === "enforce",
+        }),
+      });
+    } catch {
+      /* audit must not block */
+    }
+    if (c.env.ENTITLEMENT_ENFORCE === "enforce") {
+      return c.json(
+        {
+          error:
+            "Organization is not entitled to this repository. Install the GitHub App on it.",
+        },
+        403,
+      );
+    }
+  }
+
   try {
     const created = await repo.create(ctx, body);
     createAuditLogger(db).logAsync({

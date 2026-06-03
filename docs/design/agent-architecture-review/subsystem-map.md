@@ -2,6 +2,22 @@
 
 Maturity legend: **solid** (production-grade, matches pack intent) · **partial** (works but materially incomplete vs pack) · **thin** (minimal/edge-only) · **absent** (not built).
 
+> **⟦Refreshed 2026-06-02⟧** Re-verified against current code. The maturity table below is the **original audit**; the rows that changed are corrected here and this banner is **authoritative** on conflict. The Mermaid "real wiring" diagram further down reflects the **original snapshot** (direct-BYOK / no-gateway / no-org-gate) — retained for provenance; see `final-report.md` for current wiring.
+>
+> | Subsystem | Maturity now | What changed |
+> |---|---|---|
+> | Auth / identity | solid (authn) / **partial (authz)** | scopes enforced (`require-scope.ts:23`), rate limit **on** (`auth.ts:80`); repo/env restrictions still pending |
+> | API surface | partial | added `/api/runs*` + `/api/environments`; webhooks + 3-tier split still absent |
+> | Persistence / data | **solid (runs) / partial (split)** | PostgreSQL run store now authoritative (`src/db/pg/`); secrets/installations/env still D1 |
+> | Per-session DO | solid (actor) / **resolved (durability)** | flushes runs+events to Postgres on terminal transitions (`session-do.ts:1037`) |
+> | Model access | **partial → mostly** | gateway + run-scoped virtual keys wired (`model-gateway/`, `session-do.ts:1764`), revoked on teardown; raw-BYOK still default by choice |
+> | Sandbox / data plane | partial / divergent (unchanged) | Modal still hardwired, no signed contract; model-key revoke added |
+> | GitHub integration | **resolved (shadow default)** | org→repo entitlement + installation-scoped cache (`repo-entitlement.ts`, `github-token-resolver.ts:151`) |
+> | Observability / audit | thin → **partial** | audit now covers secret update/delete + entitlement; still no OTel export; secret-create + lifecycle unaudited |
+> | UI | **5 of 5 pages routed** | init / chat / run-history / diff-PR(+approval, diff viewer placeholder) / environments |
+> | SDK | partial | now sessions + secrets + auth + **runs + environments + files**; eval/webhook/PR-diff/model-route/billing still missing |
+> | Teams / RBAC | **solid (new, bonus)** | `permissions.ts`, `resolve-context.ts`, `drizzle/0010,0012` |
+
 | Subsystem | Purpose (as built) | Key files | Maturity | Maps to pack subsystem / gap |
 |---|---|---|---|---|
 | Auth / identity | Better Auth cookie/Bearer/x-api-key; one `requireAuth` precedence chain | `src/lib/auth.ts`, `src/index.ts:119-253` | solid (authn) / thin (authz) | Pack 03/permission-model layers 4-9 (scopes, restrictions, limits) absent; `rateLimit:{enabled:false}` (`auth.ts:61`) |

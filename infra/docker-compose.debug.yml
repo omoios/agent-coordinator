@@ -1,0 +1,12 @@
+# Debug overlay for the local LiteLLM stack. Opt-in — NOT loaded by `acdev up`.
+#
+# Layer it on top of the base compose to get verbose proxy logs while iterating:
+#
+#   docker compose -f infra/docker-compose.dev.yml -f infra/docker-compose.debug.yml up -d
+#
+# `infra/litellm/watch.sh` composes both files for you. The only change vs the
+# base file is appending `--detailed_debug` to the proxy command, so request
+# routing / fallback / virtual-key decisions print to the container log.
+services:
+  litellm:
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--detailed_debug"]

@@ -842,10 +842,10 @@ describe('Audit log', () => {
       targetType: string;
       userId: string;
     }>;
-    const sessionCreateLog = logs.find((l) => l.action === 'session.create' && l.targetId === created.id);
-    expect(sessionCreateLog).toBeDefined();
-    expect(sessionCreateLog!.targetType).toBe('session');
-    expect(sessionCreateLog!.userId).toBe(auditUserId);
+    const runCreatedLog = logs.find((l) => l.action === 'run.created' && l.targetId === created.id);
+    expect(runCreatedLog).toBeDefined();
+    expect(runCreatedLog!.targetType).toBe('session');
+    expect(runCreatedLog!.userId).toBe(auditUserId);
   });
 
   it('audit log created on session delete', async () => {

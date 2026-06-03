@@ -1,6 +1,9 @@
 import { eq, and, asc } from "drizzle-orm";
 import { createDb } from "../db/schema";
 import { member, organization, team, teamMember } from "../db/auth-schema";
+import { createLogger } from "./logger";
+
+const log = createLogger("resolve-context");
 
 export type AppContext = {
   userId: string;
@@ -18,16 +21,28 @@ export async function resolveContext(
 
   async function withTeam(organizationId: string): Promise<AppContext> {
     if (activeTeamId == null) return { userId, organizationId };
+
+    // Does the active team belong to the org we just resolved?
+    const t = await db.query.team.findFirst({
+      where: and(eq(team.id, activeTeamId), eq(team.organizationId, organizationId)),
+    });
+    if (!t) {
+      // The active team is not part of the resolved org — it belongs to a
+      // different org (e.g. the active org was switched and the team pointer is
+      // now stale) or no longer exists. It simply does not apply here, so we
+      // DROP the team context rather than lock the user out of a valid org
+      // membership. Fail-SOFT on cross-org / stale teams.
+      return { userId, organizationId };
+    }
+
+    // The team IS in this org: the user must still be a member of it. A revoked
+    // team membership within the active org is a real privilege concern, so we
+    // fail CLOSED here (a team-scoped secret must never resolve for a non-member).
     const tm = await db.query.teamMember.findFirst({
       where: and(eq(teamMember.teamId, activeTeamId), eq(teamMember.userId, userId)),
     });
-    const t = tm
-      ? await db.query.team.findFirst({
-          where: and(eq(team.id, activeTeamId), eq(team.organizationId, organizationId)),
-        })
-      : null;
-    if (!tm || !t) {
-      throw new Error("Active team not found or membership revoked");
+    if (!tm) {
+      throw new Error("Active team membership revoked");
     }
     return { userId, organizationId, teamId: activeTeamId };
   }
@@ -39,17 +54,46 @@ export async function resolveContext(
   });
 
   if (memberships.length === 0) {
-    const orgId = crypto.randomUUID();
-    const memberId = crypto.randomUUID();
     const slug = `personal-${userId.slice(0, 8)}`;
 
-    await db.insert(organization).values({
-      id: orgId,
-      name: "Personal Workspace",
-      slug,
-      createdAt: new Date(),
-      metadata: JSON.stringify({ kind: "personal" }),
+    // Check if a Personal Workspace already exists for this user (race condition
+    // guard: the signup hook in auth.ts may have just created one). We look for
+    // an org with our slug AND a member record for this user, which is the
+    // invariant a successful personal-workspace creation produces.
+    const existingOrg = await db.query.organization.findFirst({
+      where: eq(organization.slug, slug),
+      with: { members: true },
     });
+
+    if (existingOrg && existingOrg.members.some((m) => m.userId === userId)) {
+      log.warn("personal.workspace.already.exists", { userId, orgId: existingOrg.id });
+      return await withTeam(existingOrg.id);
+    }
+
+    const orgId = crypto.randomUUID();
+    const memberId = crypto.randomUUID();
+
+    try {
+      await db.insert(organization).values({
+        id: orgId,
+        name: "Personal Workspace",
+        slug,
+        createdAt: new Date(),
+        metadata: JSON.stringify({ kind: "personal" }),
+      });
+    } catch (err: unknown) {
+      // Unique constraint on slug — another path (signup hook) won the race.
+      // Find the org the other path created and use it.
+      const winner = await db.query.organization.findFirst({
+        where: eq(organization.slug, slug),
+      });
+      if (winner) {
+        log.warn("personal.workspace.race.lost", { userId, orgId: winner.id });
+        return await withTeam(winner.id);
+      }
+      // Slug was claimed but we can't find it — rethrow
+      throw err;
+    }
 
     await db.insert(member).values({
       id: memberId,

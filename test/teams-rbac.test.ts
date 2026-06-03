@@ -116,11 +116,13 @@ describe("Secret-route RBAC matrix (org role gate)", () => {
   });
 });
 
-describe("resolveContext active-team scope (fail closed)", () => {
+describe("resolveContext active-team scope (fail-soft cross-org, fail-closed revoked)", () => {
   const u = "u-" + crypto.randomUUID();
   const orgA = "oA-" + crypto.randomUUID();
   const orgB = "oB-" + crypto.randomUUID();
   const teamA = "tA-" + crypto.randomUUID();
+  // A team that lives in orgA but which `u` is NOT a member of (revoked-style).
+  const teamANoMember = "tAx-" + crypto.randomUUID();
 
   beforeAll(async () => {
     await applySchema();
@@ -156,6 +158,12 @@ describe("resolveContext active-team scope (fail closed)", () => {
     )
       .bind("tm-" + crypto.randomUUID(), teamA, u, now)
       .run();
+    // teamANoMember is in orgA but has NO team_member row for `u`.
+    await env.DB.prepare(
+      "INSERT INTO team (id, name, organization_id, created_at) VALUES (?,?,?,?)",
+    )
+      .bind(teamANoMember, "Team A (no member)", orgA, now)
+      .run();
   });
 
   it("returns teamId for a valid team membership within the resolved org", async () => {
@@ -170,18 +178,174 @@ describe("resolveContext active-team scope (fail closed)", () => {
     expect(ctx.teamId).toBeUndefined();
   });
 
-  it("throws when the active team does not exist / user is not a member", async () => {
-    await expect(resolveContext(env, u, orgA, "no-such-team")).rejects.toThrow(
-      /Active team not found or membership revoked/,
-    );
+  it("drops a non-existent active team rather than locking the user out (fail-soft)", async () => {
+    const ctx = await resolveContext(env, u, orgA, "no-such-team");
+    expect(ctx.organizationId).toBe(orgA);
+    expect(ctx.teamId).toBeUndefined();
   });
 
-  it("throws when the team belongs to a different org than the resolved one (cross-org)", async () => {
+  it("drops a cross-org active team (stale after an org switch) rather than 403ing", async () => {
     // teamA lives in orgA; resolving under orgB (where the user is also a member)
-    // must reject — a team must belong to the resolved org.
-    await expect(resolveContext(env, u, orgB, teamA)).rejects.toThrow(
-      /Active team not found or membership revoked/,
+    // must NOT reject — the team simply does not apply to orgB, so it is dropped.
+    const ctx = await resolveContext(env, u, orgB, teamA);
+    expect(ctx.organizationId).toBe(orgB);
+    expect(ctx.teamId).toBeUndefined();
+  });
+
+  it("FAILS CLOSED when the team is in the active org but membership was revoked", async () => {
+    // teamANoMember belongs to orgA but `u` is not a member of it — a real
+    // privilege concern, so resolveContext must reject.
+    await expect(resolveContext(env, u, orgA, teamANoMember)).rejects.toThrow(
+      /Active team membership revoked/,
     );
+  });
+});
+
+describe("Session-route RBAC matrix (org role gate)", () => {
+  let cookie: string;
+  let userId: string;
+  let orgId: string;
+  let sessionId: string;
+
+  beforeAll(async () => {
+    await applySchema();
+    cookie = await signup(`session-rbac-${SFX}@example.com`);
+    const me = await withCookie("GET", "/api/me", cookie);
+    expect(me.status).toBe(200);
+    userId = ((await me.json()) as { userId: string }).userId;
+    const row = await env.DB.prepare(
+      "SELECT organization_id AS org FROM member WHERE user_id = ?",
+    )
+      .bind(userId)
+      .first<{ org: string }>();
+    if (!row) throw new Error("signed-up user has no membership");
+    orgId = row.org;
+  });
+
+  async function setRole(role: string) {
+    await env.DB.prepare(
+      "UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?",
+    )
+      .bind(role, userId, orgId)
+      .run();
+  }
+
+  it("owner can create a session (POST /api/sessions) and stop it", async () => {
+    await setRole("owner");
+    const createRes = await withCookie("POST", "/api/sessions", cookie, {
+      title: `owner-${SFX}`,
+    });
+    expect(createRes.status).toBe(201);
+    const body = (await createRes.json()) as { id: string };
+    sessionId = body.id;
+
+    // Stop the session — 409 means "no sandbox running" (not an RBAC denial)
+    const stopRes = await withCookie("POST", `/api/sessions/${sessionId}/stop`, cookie);
+    expect(stopRes.status).not.toBe(403);
+  });
+
+  it("admin can create a session (POST /api/sessions) and stop it", async () => {
+    await setRole("admin");
+    const createRes = await withCookie("POST", "/api/sessions", cookie, {
+      title: `admin-${SFX}`,
+    });
+    expect(createRes.status).toBe(201);
+
+    // Insert a D1 session row for the stop test
+    await env.DB.prepare(
+      "INSERT INTO session_index (id, organization_id, created_by_user_id, title, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+    )
+      .bind(`admin-session-${SFX}`, orgId, userId, `admin-stop-${SFX}`, "active", Date.now(), Date.now())
+      .run();
+
+    const stopRes = await withCookie("POST", `/api/sessions/admin-session-${SFX}/stop`, cookie);
+    expect(stopRes.status).not.toBe(403);
+  });
+
+  it("member cannot create a session (403 insufficient_role)", async () => {
+    await setRole("member");
+    const createRes = await withCookie("POST", "/api/sessions", cookie, {
+      title: `member-${SFX}`,
+    });
+    expect(createRes.status).toBe(403);
+    const body = (await createRes.json()) as { error: string; required: string };
+    expect(body.error).toBe("insufficient_role");
+    expect(body.required).toBe("session:create");
+  });
+
+  it("member cannot stop a session (403 insufficient_role)", async () => {
+    await setRole("member");
+
+    // First create a session as owner, then try to stop as member
+    await setRole("owner");
+    const createRes = await withCookie("POST", "/api/sessions", cookie, {
+      title: `member-stop-${SFX}`,
+    });
+    expect(createRes.status).toBe(201);
+    const body = (await createRes.json()) as { id: string };
+    const stopSessionId = body.id;
+
+    await setRole("member");
+    const stopRes = await withCookie("POST", `/api/sessions/${stopSessionId}/stop`, cookie);
+    expect(stopRes.status).toBe(403);
+    const err = (await stopRes.json()) as { error: string };
+    expect(err.error).toBe("insufficient_role");
+  });
+
+  it("restores owner role for isolation", async () => {
+    await setRole("owner");
+  });
+});
+
+describe("Run-route RBAC matrix (org role gate)", () => {
+  let cookie: string;
+  let userId: string;
+  let orgId: string;
+
+  beforeAll(async () => {
+    await applySchema();
+    cookie = await signup(`run-rbac-${SFX}@example.com`);
+    const me = await withCookie("GET", "/api/me", cookie);
+    expect(me.status).toBe(200);
+    userId = ((await me.json()) as { userId: string }).userId;
+    const row = await env.DB.prepare(
+      "SELECT organization_id AS org FROM member WHERE user_id = ?",
+    )
+      .bind(userId)
+      .first<{ org: string }>();
+    if (!row) throw new Error("signed-up user has no membership");
+    orgId = row.org;
+  });
+
+  async function setRole(role: string) {
+    await env.DB.prepare(
+      "UPDATE member SET role = ? WHERE user_id = ? AND organization_id = ?",
+    )
+      .bind(role, userId, orgId)
+      .run();
+  }
+
+  it("owner can list runs (GET /api/runs — may be 503 if no Hyperdrive, but not 403)", async () => {
+    await setRole("owner");
+    const res = await withCookie("GET", "/api/runs", cookie);
+    // Run store may be unavailable (503 in test env), but RBAC gate should pass
+    // (not 403 insufficient_role)
+    expect([200, 503]).toContain(res.status);
+    if (res.status === 200) {
+      expect(Array.isArray(await res.json())).toBe(true);
+    }
+  });
+
+  it("admin can list runs (no 403)", async () => {
+    await setRole("admin");
+    const res = await withCookie("GET", "/api/runs", cookie);
+    expect([200, 503]).toContain(res.status);
+  });
+
+  it("member can list runs (run:read is granted to member role)", async () => {
+    await setRole("member");
+    const res = await withCookie("GET", "/api/runs", cookie);
+    expect([200, 503]).toContain(res.status);
   });
 });
 

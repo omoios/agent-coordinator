@@ -1,10 +1,24 @@
-import { eq, and, sql, isNull, isNotNull } from "drizzle-orm";
+import { eq, and, sql, isNull, isNotNull, desc, inArray } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
-import { tenantSecret } from "../db/app-schema";
+import {
+  tenantSecret,
+  secretVersion,
+  secretAccessPolicy,
+} from "../db/app-schema";
 import { encrypt, decrypt, decryptWithFallback, SecretError, PROVIDER_API_KEYS } from "./crypto";
 import type { Logger } from "./logger";
 import type { AppContext } from "./resolve-context";
 import type { Schema } from "../db/schema";
+
+/**
+ * Read filter: a secret is live unless explicitly `disabled`/`revoked`. A NULL
+ * status means active (legacy/pre-lifecycle rows). Returned as a fresh fragment
+ * per call so it can be composed into multiple `and(...)` clauses without
+ * sharing a builder node. EVERY value-returning read path must apply this, or a
+ * disabled secret leaks at the one unfiltered path.
+ */
+const activeStatusFilter = () =>
+  sql`(${tenantSecret.status} = 'active' OR ${tenantSecret.status} IS NULL)`;
 
 export type SecretRow = {
   id: string;
@@ -21,7 +35,60 @@ export type SecretListItem = {
   repoOwner?: string | null;
   repoName?: string | null;
   excludedRepos?: string | null;
+  /** Lifecycle status; null means active (legacy rows). Surfaced so operators
+   *  can see and re-enable disabled/revoked secrets without a value read. */
+  status?: "active" | "disabled" | "revoked" | null;
 };
+
+/** The generalized secret scope types, in precedence order (later wins on key collision). */
+export const SCOPE_PRECEDENCE = [
+  "org",
+  "team",
+  "repo",
+  "environment",
+  "user",
+  "run",
+] as const;
+
+export type ScopeType = (typeof SCOPE_PRECEDENCE)[number];
+
+/** Rank of a scope_type for precedence sorting (lower = applied first, higher = wins). */
+const SCOPE_RANK: Record<ScopeType, number> = SCOPE_PRECEDENCE.reduce(
+  (acc, type, idx) => {
+    acc[type] = idx;
+    return acc;
+  },
+  {} as Record<ScopeType, number>,
+);
+
+/** The principal a secret access policy can grant a capability to. */
+export type AccessPrincipal = {
+  type: "role" | "team" | "user";
+  id: string;
+};
+
+/** The capabilities an access policy can grant. */
+export type SecretCapability = "read_metadata" | "use_runtime";
+
+/** Shape of a stored access-policy row, narrowed to what allowlist checks need. */
+type PolicyRow = { capability: string; principalType: string; principalId: string };
+
+/**
+ * Allowlist test: do `principalKeys` (`"type:id"`) satisfy any policy that grants
+ * `capability`? Pure — shared by checkAccessPolicy and the runtime resolver so the
+ * two never drift.
+ */
+function principalSatisfiesPolicies(
+  policies: readonly PolicyRow[],
+  capability: SecretCapability,
+  principalKeys: ReadonlySet<string>,
+): boolean {
+  return policies.some(
+    (p) =>
+      p.capability === capability &&
+      principalKeys.has(`${p.principalType}:${p.principalId}`),
+  );
+}
 
 /** Parse and normalize a repo slug like "owner/name". Returns [owner, name] or null if malformed. */
 export function parseRepoSlug(slug: string): [string, string] | null {
@@ -65,6 +132,65 @@ export function parseExcludedRepos(raw: string): string[] {
   return normalized;
 }
 
+/**
+ * A reference to a scope a secret may be withheld from, encoded in the
+ * `exclusions` JSON column as "scopeType:scopeId" (or bare "scopeType" for
+ * the org scope which has a null scope_id). Mirrors the legacy
+ * excluded_repos contract (a list of repo slugs) but generalized.
+ */
+export type ScopeRef = { scopeType: ScopeType; scopeId: string | null };
+
+/** Parse the per-row `exclusions` JSON column into normalized scope refs. */
+export function parseExclusions(raw: string | null | undefined): ScopeRef[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const refs: ScopeRef[] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== "string") continue;
+    const idx = entry.indexOf(":");
+    if (idx === -1) {
+      // Legacy excluded_repos rows are backfilled verbatim as bare "owner/name"
+      // slugs (no scopeType prefix). Normalize those to repo refs so exclusions
+      // carried over from the pre-0013 excluded_repos column still apply.
+      if (entry.includes("/")) {
+        refs.push({ scopeType: "repo", scopeId: entry });
+      } else {
+        refs.push({ scopeType: entry as ScopeType, scopeId: null });
+      }
+    } else {
+      refs.push({
+        scopeType: entry.slice(0, idx) as ScopeType,
+        scopeId: entry.slice(idx + 1),
+      });
+    }
+  }
+  return refs;
+}
+
+/** The resolution target: which concrete scope ids a run/request is bound to. */
+export type SecretTarget = {
+  repoOwner?: string;
+  repoName?: string;
+  environmentId?: string;
+  teamId?: string;
+  userId?: string;
+  runId?: string;
+  /**
+   * The initiating run's principals (user + role + team). When provided,
+   * getEffectiveSecrets enforces per-secret access policies: a secret carrying
+   * any `use_runtime` policy rows is injected ONLY if one of these principals is
+   * on its allowlist. Omitted (e.g. the getEffectiveForRepo shim / list paths) →
+   * no policy narrowing, role grants are the only gate.
+   */
+  principals?: readonly AccessPrincipal[];
+};
+
 export type SecretRepoOptions = {
   /** Previous encryption key for rotation fallback. */
   previousKey?: string;
@@ -76,10 +202,41 @@ export function createSecretRepo(
   db: DrizzleD1Database<Schema>,
   options?: SecretRepoOptions,
 ) {
+  /**
+   * Build the ordered list of applicable (scope_type, scope_id) selectors for a
+   * resolution target. Order is precedence order (org first … run last); the
+   * later entries win on key collision during merge.
+   */
+  function applicableScopes(target: SecretTarget): ScopeRef[] {
+    const scopes: ScopeRef[] = [{ scopeType: "org", scopeId: null }];
+    if (target.teamId) {
+      scopes.push({ scopeType: "team", scopeId: target.teamId });
+    }
+    if (target.repoOwner && target.repoName) {
+      scopes.push({
+        scopeType: "repo",
+        scopeId: `${target.repoOwner}/${target.repoName}`,
+      });
+    }
+    if (target.environmentId) {
+      scopes.push({ scopeType: "environment", scopeId: target.environmentId });
+    }
+    if (target.userId) {
+      scopes.push({ scopeType: "user", scopeId: target.userId });
+    }
+    if (target.runId) {
+      scopes.push({ scopeType: "run", scopeId: target.runId });
+    }
+    return scopes;
+  }
+
   return {
     /**
      * Encrypt and store a secret value for an organization.
-     * If the key already exists, it is overwritten.
+     * If the key already exists for the same scope, it is overwritten in place.
+     * Every write also appends an immutable `secret_versions` row (monotonic
+     * version per secret_id) capturing the ciphertext written.
+     *
      * Optionally scope to a repo or set excluded_repos for org-level secrets.
      */
     async set(
@@ -91,32 +248,59 @@ export function createSecretRepo(
         repoOwner?: string;
         repoName?: string;
         excludedRepos?: string[];
+        /**
+         * Explicit non-org/repo scope (team | environment | user). Mutually
+         * exclusive with repoOwner/repoName; ignored when those are set. The
+         * caller is responsible for validating that `id` belongs to the org.
+         */
+        scope?: { type: ScopeType; id: string };
       },
     ): Promise<void> {
+      // Resolve the target scope. Repo params take precedence (legacy path),
+      // then an explicit generic scope, else org.
+      let scopeType: ScopeType;
+      let scopeId: string | null;
+      let repoOwner: string | null = null;
+      let repoName: string | null = null;
+      if (input.repoOwner && input.repoName) {
+        scopeType = "repo";
+        scopeId = `${input.repoOwner}/${input.repoName}`;
+        repoOwner = input.repoOwner;
+        repoName = input.repoName;
+      } else if (input.scope) {
+        scopeType = input.scope.type;
+        scopeId = input.scope.id;
+      } else {
+        scopeType = "org";
+        scopeId = null;
+      }
+      const isOrg = scopeType === "org";
+
       const encrypted = await encrypt(
         encryptionKey,
         ctx.organizationId,
         input.value,
       );
 
-      const isRepoScoped = input.repoOwner && input.repoName;
-      const excludedReposStr = input.excludedRepos
-        ? JSON.stringify(input.excludedRepos)
-        : null;
+      // excluded_repos / exclusions only apply to org-level secrets.
+      const excludedReposStr =
+        isOrg && input.excludedRepos ? JSON.stringify(input.excludedRepos) : null;
+      const exclusionsStr =
+        isOrg && input.excludedRepos && input.excludedRepos.length > 0
+          ? JSON.stringify(input.excludedRepos.map((slug) => `repo:${slug}`))
+          : null;
 
-      // Build the WHERE clause for the upsert update.
-      // For org-level secrets: match on org + key + repoOwner IS NULL
-      // For repo-scoped secrets: match on org + key + repoOwner + repoName
+      // Upsert keyed on the FULL scope tuple (org, scope_type, scope_id, key).
+      // Keying on repo_owner alone would collide org and team/env/user rows
+      // (all of which have repo_owner IS NULL).
       const conditions = [
         eq(tenantSecret.organizationId, ctx.organizationId),
         eq(tenantSecret.key, input.key),
+        eq(tenantSecret.scopeType, scopeType),
+        scopeId === null
+          ? isNull(tenantSecret.scopeId)
+          : eq(tenantSecret.scopeId, scopeId),
       ];
-      if (isRepoScoped) {
-        conditions.push(eq(tenantSecret.repoOwner, input.repoOwner!));
-        conditions.push(eq(tenantSecret.repoName, input.repoName!));
-      } else {
-        conditions.push(isNull(tenantSecret.repoOwner));
-      }
 
       const updated = await db
         .update(tenantSecret)
@@ -126,14 +310,20 @@ export function createSecretRepo(
           keyId: encrypted.keyId,
           iv: encrypted.iv,
           tag: encrypted.tag,
+          // Writing a new value reactivates a previously disabled/revoked secret:
+          // the live value is being replaced, so it is active again.
+          status: "active",
           updatedAt: new Date(),
-          ...(isRepoScoped ? {} : { excludedRepos: excludedReposStr }),
+          ...(isOrg ? { excludedRepos: excludedReposStr, exclusions: exclusionsStr } : {}),
         })
         .where(and(...conditions))
         .returning();
+
+      let secretId: string;
       if (updated.length === 0) {
+        secretId = crypto.randomUUID();
         await db.insert(tenantSecret).values({
-          id: crypto.randomUUID(),
+          id: secretId,
           organizationId: ctx.organizationId,
           key: input.key,
           encryptedValue: encrypted.encryptedValue,
@@ -141,12 +331,113 @@ export function createSecretRepo(
           keyId: encrypted.keyId,
           iv: encrypted.iv,
           tag: encrypted.tag,
+          status: "active",
+          scopeType,
+          scopeId,
           createdByUserId: ctx.userId,
-          ...(isRepoScoped
-            ? { repoOwner: input.repoOwner, repoName: input.repoName }
-            : { excludedRepos: excludedReposStr }),
+          repoOwner,
+          repoName,
+          excludedRepos: excludedReposStr,
+          exclusions: exclusionsStr,
         });
+      } else {
+        secretId = updated[0].id;
       }
+
+      await this.appendVersion(ctx, secretId, encrypted, null);
+    },
+
+    /**
+     * Append an immutable version row for a secret. Version numbers are
+     * monotonic per secret_id. Never mutates an existing version row.
+     */
+    async appendVersion(
+      ctx: AppContext,
+      secretId: string,
+      encrypted: {
+        encryptedValue: string;
+        keyVersion: number;
+        keyId: string;
+        iv: string;
+        tag: string;
+      },
+      rotatedReason: string | null,
+    ): Promise<number> {
+      const latest = await db.query.secretVersion.findFirst({
+        where: eq(secretVersion.secretId, secretId),
+        orderBy: desc(secretVersion.version),
+        columns: { version: true },
+      });
+      const nextVersion = (latest?.version ?? 0) + 1;
+
+      await db.insert(secretVersion).values({
+        id: crypto.randomUUID(),
+        organizationId: ctx.organizationId,
+        secretId,
+        version: nextVersion,
+        encryptedValue: encrypted.encryptedValue,
+        keyVersion: encrypted.keyVersion,
+        keyId: encrypted.keyId,
+        iv: encrypted.iv,
+        tag: encrypted.tag,
+        createdByUserId: ctx.userId,
+        rotatedReason,
+      });
+
+      return nextVersion;
+    },
+
+    /**
+     * Restore a prior version's ciphertext as the live value on tenant_secret,
+     * and record the restore as a new version row (so history stays append-only).
+     * Returns the new (post-restore) version number, or null if the target
+     * version/secret was not found for this org.
+     */
+    async rollback(
+      ctx: AppContext,
+      secretId: string,
+      version: number,
+    ): Promise<number | null> {
+      const target = await db.query.secretVersion.findFirst({
+        where: and(
+          eq(secretVersion.organizationId, ctx.organizationId),
+          eq(secretVersion.secretId, secretId),
+          eq(secretVersion.version, version),
+        ),
+      });
+      if (!target) return null;
+
+      const restored = await db
+        .update(tenantSecret)
+        .set({
+          encryptedValue: target.encryptedValue,
+          keyVersion: target.keyVersion,
+          keyId: target.keyId,
+          iv: target.iv,
+          tag: target.tag,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(tenantSecret.organizationId, ctx.organizationId),
+            eq(tenantSecret.id, secretId),
+          ),
+        )
+        .returning();
+      if (restored.length === 0) return null;
+
+      return this.appendVersion(
+        ctx,
+        secretId,
+        {
+          encryptedValue: target.encryptedValue,
+          keyVersion: target.keyVersion,
+          keyId: target.keyId,
+          iv: target.iv,
+          tag: target.tag,
+        },
+        `rollback_to_v${version}`,
+      );
     },
 
     /**
@@ -163,6 +454,7 @@ export function createSecretRepo(
           eq(tenantSecret.organizationId, ctx.organizationId),
           eq(tenantSecret.key, key),
           isNull(tenantSecret.repoOwner),
+          activeStatusFilter(),
         ),
       });
 
@@ -185,6 +477,9 @@ export function createSecretRepo(
         repoOwner?: string;
         repoName?: string;
         scope?: "org" | "repo";
+        /** Filter by specific non-org/repo scope type. Requires scopeType + scopeScopeId. */
+        scopeType?: ScopeType;
+        scopeScopeId?: string;
       },
     ): Promise<SecretListItem[]> {
       const conditions = [eq(tenantSecret.organizationId, ctx.organizationId)];
@@ -192,6 +487,9 @@ export function createSecretRepo(
       if (options?.repoOwner && options?.repoName) {
         conditions.push(eq(tenantSecret.repoOwner, options.repoOwner));
         conditions.push(eq(tenantSecret.repoName, options.repoName));
+      } else if (options?.scopeType && options?.scopeScopeId) {
+        conditions.push(eq(tenantSecret.scopeType, options.scopeType));
+        conditions.push(eq(tenantSecret.scopeId, options.scopeScopeId));
       } else if (options?.scope === "org") {
         conditions.push(isNull(tenantSecret.repoOwner));
       } else if (options?.scope === "repo") {
@@ -207,6 +505,9 @@ export function createSecretRepo(
           repoOwner: true,
           repoName: true,
           excludedRepos: true,
+          scopeType: true,
+          scopeId: true,
+          status: true,
         },
       });
       return rows;
@@ -220,7 +521,14 @@ export function createSecretRepo(
     async delete(
       ctx: AppContext,
       key: string,
-      options?: { repoOwner?: string; repoName?: string },
+      options?: {
+        repoOwner?: string;
+        repoName?: string;
+        /** Scope type for non-repo, non-org deletions (team/environment/user). */
+        scopeType?: ScopeType;
+        /** Scope id for non-repo, non-org deletions (teamId/environmentProfileId/userId). */
+        scopeScopeId?: string;
+      },
     ): Promise<boolean> {
       const conditions = [
         eq(tenantSecret.organizationId, ctx.organizationId),
@@ -229,6 +537,9 @@ export function createSecretRepo(
       if (options?.repoOwner && options?.repoName) {
         conditions.push(eq(tenantSecret.repoOwner, options.repoOwner));
         conditions.push(eq(tenantSecret.repoName, options.repoName));
+      } else if (options?.scopeType && options?.scopeScopeId) {
+        conditions.push(eq(tenantSecret.scopeType, options.scopeType));
+        conditions.push(eq(tenantSecret.scopeId, options.scopeScopeId));
       } else {
         conditions.push(isNull(tenantSecret.repoOwner));
       }
@@ -238,6 +549,49 @@ export function createSecretRepo(
         .where(and(...conditions))
         .returning();
       return result.length > 0;
+    },
+
+    /**
+     * Set a secret's lifecycle status (active/disabled/revoked) WITHOUT deleting
+     * it — the disable/revoke entry point. Mutates the single per-scope-tuple row
+     * in place (never inserts a status-discriminated duplicate, which would trip
+     * the partial unique indexes). Scope resolution mirrors delete(): repo params,
+     * else an explicit scope tuple, else the org/non-repo row. Returns true if a
+     * row changed, false if no matching secret was found.
+     */
+    async setStatus(
+      ctx: AppContext,
+      key: string,
+      status: "active" | "disabled" | "revoked",
+      options?: {
+        repoOwner?: string;
+        repoName?: string;
+        /** Scope type for non-repo, non-org targets (team/environment/user). */
+        scopeType?: ScopeType;
+        /** Scope id for non-repo, non-org targets (teamId/environmentProfileId/userId). */
+        scopeScopeId?: string;
+      },
+    ): Promise<boolean> {
+      const conditions = [
+        eq(tenantSecret.organizationId, ctx.organizationId),
+        eq(tenantSecret.key, key),
+      ];
+      if (options?.repoOwner && options?.repoName) {
+        conditions.push(eq(tenantSecret.repoOwner, options.repoOwner));
+        conditions.push(eq(tenantSecret.repoName, options.repoName));
+      } else if (options?.scopeType && options?.scopeScopeId) {
+        conditions.push(eq(tenantSecret.scopeType, options.scopeType));
+        conditions.push(eq(tenantSecret.scopeId, options.scopeScopeId));
+      } else {
+        conditions.push(isNull(tenantSecret.repoOwner));
+      }
+
+      const updated = await db
+        .update(tenantSecret)
+        .set({ status, updatedAt: new Date() })
+        .where(and(...conditions))
+        .returning();
+      return updated.length > 0;
     },
 
     /**
@@ -253,7 +607,10 @@ export function createSecretRepo(
       previousKey?: string,
     ): Promise<Record<string, string>> {
       const rows = await db.query.tenantSecret.findMany({
-        where: eq(tenantSecret.organizationId, ctx.organizationId),
+        where: and(
+          eq(tenantSecret.organizationId, ctx.organizationId),
+          activeStatusFilter(),
+        ),
       });
 
       const result: Record<string, string> = {};
@@ -304,6 +661,7 @@ export function createSecretRepo(
           eq(tenantSecret.organizationId, ctx.organizationId),
           eq(tenantSecret.repoOwner, repoOwner),
           eq(tenantSecret.repoName, repoName),
+          activeStatusFilter(),
         ),
       });
 
@@ -337,9 +695,154 @@ export function createSecretRepo(
     },
 
     /**
+     * Resolve the effective decrypted secret set for a target across all six
+     * scopes (org → team → repo → environment → user → run). Precedence:
+     * later scopes win on key collision.
+     *
+     * For each candidate row we honor its per-row `exclusions` (a JSON list of
+     * "scopeType:scopeId" refs the secret is withheld from): if any applicable
+     * scope of the target matches an exclusion, that row is skipped.
+     *
+     * Decryption uses decryptWithFallback (key rotation) and the provider-key
+     * fail-hard contract: a provider key that won't decrypt halts (throws);
+     * non-provider keys that fail decryption are skipped.
+     */
+    async getEffectiveSecrets(
+      ctx: AppContext,
+      encryptionKey: string,
+      target: SecretTarget,
+      previousKey?: string,
+    ): Promise<Record<string, string>> {
+      const scopes = applicableScopes(target);
+
+      // Build the set of (scope_type, scope_id) selectors this target matches.
+      const scopeMatchers = scopes.map((s) =>
+        s.scopeId === null
+          ? and(
+              eq(tenantSecret.scopeType, s.scopeType),
+              isNull(tenantSecret.scopeId),
+            )
+          : and(
+              eq(tenantSecret.scopeType, s.scopeType),
+              eq(tenantSecret.scopeId, s.scopeId),
+            ),
+      );
+
+      const rows = await db.query.tenantSecret.findMany({
+        where: and(
+          eq(tenantSecret.organizationId, ctx.organizationId),
+          sql`(${tenantSecret.scopeType} IS NOT NULL)`,
+          // Disabled/revoked secrets are never injected into a sandbox.
+          activeStatusFilter(),
+          // OR across all applicable scope selectors.
+          scopeMatchers.length === 1
+            ? scopeMatchers[0]
+            : sql.join(
+                scopeMatchers.map((m) => sql`(${m})`),
+                sql` OR `,
+              ),
+        ),
+      });
+
+      // Refs the target itself represents — used to test row exclusions.
+      const targetRefKeys = new Set(
+        scopes.map((s) => `${s.scopeType}:${s.scopeId ?? ""}`),
+      );
+
+      // Per-secret access-policy narrowing (use_runtime). Only when the caller
+      // supplies the run's principals; one batched query keyed by secret id.
+      const principalKeys = new Set(
+        (target.principals ?? []).map((p) => `${p.type}:${p.id}`),
+      );
+      const policiesBySecret = new Map<string, PolicyRow[]>();
+      if (target.principals && rows.length > 0) {
+        const policyRows = await db.query.secretAccessPolicy.findMany({
+          where: and(
+            eq(secretAccessPolicy.organizationId, ctx.organizationId),
+            inArray(
+              secretAccessPolicy.secretId,
+              rows.map((r) => r.id),
+            ),
+          ),
+        });
+        for (const p of policyRows) {
+          const list = policiesBySecret.get(p.secretId) ?? [];
+          list.push(p);
+          policiesBySecret.set(p.secretId, list);
+        }
+      }
+
+      // Sort by scope precedence so lower-ranked scopes apply first and
+      // higher-ranked scopes overwrite (later wins).
+      const ordered = [...rows].sort(
+        (a, b) =>
+          (SCOPE_RANK[(a.scopeType ?? "org") as ScopeType] ?? 0) -
+          (SCOPE_RANK[(b.scopeType ?? "org") as ScopeType] ?? 0),
+      );
+
+      const result: Record<string, string> = {};
+      for (const row of ordered) {
+        // Per-row exclusions: skip if this row is withheld from any scope the
+        // target matches.
+        const exclusions = parseExclusions(row.exclusions);
+        if (exclusions.length > 0) {
+          const excluded = exclusions.some((ex) =>
+            targetRefKeys.has(`${ex.scopeType}:${ex.scopeId ?? ""}`),
+          );
+          if (excluded) continue;
+        }
+
+        // Access-policy narrowing (per-capability): a secret that carries any
+        // use_runtime policy row is withheld unless one of the run's principals
+        // is on its use_runtime allowlist. Policies for other capabilities
+        // (e.g. read_metadata) do not gate runtime injection.
+        if (target.principals) {
+          const rowPolicies = policiesBySecret.get(row.id);
+          const hasRuntimePolicy = rowPolicies?.some(
+            (p) => p.capability === "use_runtime",
+          );
+          if (
+            hasRuntimePolicy &&
+            !principalSatisfiesPolicies(rowPolicies!, "use_runtime", principalKeys)
+          ) {
+            continue;
+          }
+        }
+
+        try {
+          const decrypted = await decryptWithFallback(
+            encryptionKey,
+            previousKey,
+            ctx.organizationId,
+            {
+              encryptedValue: row.encryptedValue,
+              iv: row.iv,
+              tag: row.tag,
+            },
+          );
+          if (decrypted.usedKey === "previous" && options?.logger) {
+            options.logger.info("secrets.key_rotation_fallback", {
+              key: row.key,
+              organization_id: ctx.organizationId,
+            });
+          }
+          result[row.key] = decrypted.value;
+        } catch (error) {
+          if (PROVIDER_API_KEYS.has(row.key)) {
+            throw SecretError.fromDecryptError(error, ctx.organizationId);
+          }
+          // Non-provider secrets that fail decryption are skipped.
+        }
+      }
+
+      return result;
+    },
+
+    /**
      * Get effective secrets for a repo: (org secrets - exclusions) + repo secrets.
      * Repo-scoped values win on collision with org-level keys.
-     * Provider keys that fail decryption throw.
+     *
+     * THIN SHIM over getEffectiveSecrets so existing callers/tests keep passing.
      */
     async getEffectiveForRepo(
       ctx: AppContext,
@@ -348,80 +851,49 @@ export function createSecretRepo(
       repoName: string,
       previousKey?: string,
     ): Promise<Record<string, string>> {
-      const repoSlug = `${repoOwner}/${repoName}`;
+      return this.getEffectiveSecrets(
+        ctx,
+        encryptionKey,
+        { repoOwner, repoName },
+        previousKey,
+      );
+    },
 
-      // Fetch all org-level secrets + repo-scoped secrets for this repo
-      const rows = await db.query.tenantSecret.findMany({
+    /**
+     * Decide whether a principal holds a capability on a secret.
+     *
+     * Allowlist-narrowing semantics, scoped PER CAPABILITY: if any
+     * secret_access_policies rows exist for the secret *for this capability*,
+     * only listed principals are granted it (`hasPolicies: true`, `allowed`
+     * authoritative). Policies for a different capability are ignored here, so a
+     * read_metadata allowlist never gates use_runtime (and vice-versa). Callers
+     * fall back to role grants only when this returns `{ hasPolicies: false }`.
+     */
+    async checkAccessPolicy(
+      ctx: AppContext,
+      secretId: string,
+      capability: SecretCapability,
+      principals: AccessPrincipal[],
+    ): Promise<{ hasPolicies: boolean; allowed: boolean }> {
+      const policies = await db.query.secretAccessPolicy.findMany({
         where: and(
-          eq(tenantSecret.organizationId, ctx.organizationId),
-          sql`(${tenantSecret.repoOwner} IS NULL OR (${tenantSecret.repoOwner} = ${repoOwner} AND ${tenantSecret.repoName} = ${repoName}))`,
+          eq(secretAccessPolicy.organizationId, ctx.organizationId),
+          eq(secretAccessPolicy.secretId, secretId),
+          eq(secretAccessPolicy.capability, capability),
         ),
       });
 
-      const result: Record<string, string> = {};
-
-      // Helper to decrypt a row with optional key rotation fallback
-      const decryptRow = async (
-        row: typeof rows[number],
-      ): Promise<{ key: string; value: string }> => {
-        const decrypted = await decryptWithFallback(
-          encryptionKey,
-          previousKey,
-          ctx.organizationId,
-          {
-            encryptedValue: row.encryptedValue,
-            iv: row.iv,
-            tag: row.tag,
-          },
-        );
-        if (decrypted.usedKey === "previous" && options?.logger) {
-          options.logger.info("secrets.key_rotation_fallback", {
-            key: row.key,
-            organization_id: ctx.organizationId,
-          });
-        }
-        return { key: row.key, value: decrypted.value };
-      };
-
-      // First pass: org-level secrets, applying exclusions
-      for (const row of rows) {
-        if (row.repoOwner !== null) continue; // skip repo-scoped for now
-
-        // Check if this org secret is excluded for this repo
-        if (row.excludedRepos) {
-          try {
-            const excluded: string[] = JSON.parse(row.excludedRepos);
-            if (excluded.includes(repoSlug)) continue;
-          } catch {
-            // If excluded_repos is malformed, treat as no exclusions
-          }
-        }
-
-        try {
-          const decrypted = await decryptRow(row);
-          result[decrypted.key] = decrypted.value;
-        } catch (error) {
-          if (PROVIDER_API_KEYS.has(row.key)) {
-            throw SecretError.fromDecryptError(error, ctx.organizationId);
-          }
-        }
+      if (policies.length === 0) {
+        // No allowlist for this capability -> defer to role grants.
+        return { hasPolicies: false, allowed: false };
       }
 
-      // Second pass: repo-scoped secrets override org-level on collision
-      for (const row of rows) {
-        if (row.repoOwner === null) continue;
+      const principalKeys = new Set(
+        principals.map((p) => `${p.type}:${p.id}`),
+      );
+      const allowed = principalSatisfiesPolicies(policies, capability, principalKeys);
 
-        try {
-          const decrypted = await decryptRow(row);
-          result[decrypted.key] = decrypted.value;
-        } catch (error) {
-          if (PROVIDER_API_KEYS.has(row.key)) {
-            throw SecretError.fromDecryptError(error, ctx.organizationId);
-          }
-        }
-      }
-
-      return result;
+      return { hasPolicies: true, allowed };
     },
   };
 }

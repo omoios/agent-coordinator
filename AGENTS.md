@@ -3,7 +3,18 @@
 ## Skill Management
 Use the **skill-freezer** skill to pull skills in and out of cold storage (`~/.agents/skills-cold/`). Say things like "pull in wiki skills", "freeze the ads stuff", or "I'm working on a Rust project — set up my skills". See [Claude skills directory](https://skills.sh/) for installable skills.
 
+## Project Skills (design-pack contracts)
+Five project-scoped skills in `.claude/skills/` encode the `docs/design/background-agent-platform/` contracts, mapped to the `docs/design/agent-architecture-review/` slices. Claude Code auto-loads them by keyword; **other harnesses, use this routing table** — when the work matches, read the skill's `SKILL.md` first. They are thin pointers (checklist + one copy-into-`src/` artifact); the design pack stays the source of truth, and `.opencode/rules/*.md` still owns the always-on invariants.
 
+| If you are working on… | Read this skill | Slice |
+|---|---|---|
+| spawn path, run creation, cancel, API-key minting, credential chain (`src/do/session-do.ts` `doSpawn`, `src/index.ts`) | `.claude/skills/governing-agent-runs/SKILL.md` | 1–3 |
+| sandbox config, bridge protocol, LiteLLM gateway / virtual keys | `.claude/skills/agent-run-contract/SKILL.md` (+ `agent-run-contract.schema.ts`) | 6 |
+| adding/swapping a sandbox provider, lifecycle/heartbeat/cleanup | `.claude/skills/provider-adapter-contract/SKILL.md` (+ `sandbox-provider.ts`) | 7 |
+| `src/db/schema.ts`, migrations, where run/event data lives (Postgres vs D1) | `.claude/skills/tenant-data-boundary/SKILL.md` (+ `agent-runs.schema.ts`, `adr-0001-*.md`) | 4 |
+| making a repo agent-runnable: env profiles, setup autodiscovery | `.claude/skills/environment-profiles/SKILL.md` | §06 |
+
+Artifacts are starters, **not wired into the build** — copy into `src/` before they type-check.
 
 ## Principles
 - New Cloudflare packages use **Void** from day one (not as a later migration).

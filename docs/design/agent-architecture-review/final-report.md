@@ -1,104 +1,112 @@
 # Final Architecture Report
 
+> **Refreshed 2026-06-02.** Re-verified against the current code via a 5-way subsystem fan-out (data layer · model access · auth/keys/security · sandbox/runtime/env · product/evals/obs). The original audit (committed on branch `docs/architecture-review-complete-pack`, ~15h earlier) is **superseded**: between it and this refresh the codebase added PostgreSQL + a durable run store, the model gateway + run-scoped virtual keys, API-key scopes + rate limiting, the GitHub org→repo entitlement gate, environment profiles, teams/RBAC, and 4 of the 5 product pages. This document is the authoritative current state; the prior version is in git history. Every status below carries `file:line` evidence re-checked on 2026-06-02.
+
 ## Summary
 
-`agent-coordinator` is a well-engineered **chat/session control plane**: a single Cloudflare Worker (Hono, `src/index.ts`) that authenticates via Better Auth, resolves every request to `(userId, organizationId)` through one fail-closed resolver, and routes each session to a per-session Durable Object (`SessionDO`) whose ID `${organizationId}:${sessionId}` gives tenant isolation by construction. The DO owns a private SQLite, a FIFO queue, a hibernation-safe WS hub, and watchdogs; it spawns sandboxes on a **Modal-only** data plane and streams events back over a robust ackable bridge.
+`agent-coordinator` is a governed multi-tenant **control plane for background coding agents**: a single Cloudflare Worker (Hono, `src/index.ts`) that authenticates via Better Auth, resolves every request to `(userId, organizationId)` through one fail-closed resolver, and routes each session to a per-session Durable Object (`SessionDO`, `src/do/session-do.ts`) whose ID `${organizationId}:${sessionId}` gives tenant isolation by construction. The DO owns a private SQLite, a FIFO queue, a hibernation-safe WS hub, and watchdogs; it spawns sandboxes on a **Modal-only** data plane and streams events back over an ackable bridge.
 
-Measured against the design pack, the project has built the part the pack explicitly says *not* to over-invest in (a polished chat surface) and deferred the differentiator (the governed multi-tenant control plane). The pack's authoritative-metadata layer (PostgreSQL), its model-access layer (LiteLLM gateway + short-lived virtual keys), its provider abstraction (SandboxProvider + Agent Controller), its signed AgentRunContract, and 4 of 5 product pages are **absent or divergent**. The auth/tenant-isolation/per-tenant-crypto core is genuinely strong; the credential-minimization and metadata core that the pack is organized around is largely unbuilt. I re-verified the most load-bearing claims directly against the code — all ten hold.
+The original audit's headline — "built the polished chat surface, deferred the governed control plane" — **no longer holds.** The foundational seams the audit called missing are now substantially built: PostgreSQL is the authoritative run store, the model gateway mints run-scoped virtual keys, API keys carry enforced scopes with rate limiting on, repo access is entitlement-gated, and all five product pages are routed. What remains genuinely unbuilt is the second half of the roadmap: the signed AgentRunContract, the SandboxProvider abstraction (Modal is still hardwired), environment profiles consumed *in a run*, evals/quality-gates, and memory/policy/skills. Two items are **deliberate**, not unfinished: raw-BYOK-into-sandbox is on by default (a conscious v1 choice now that the gateway exists as the opt-in alternative), and Modal-only is an accepted deferral of the provider adapter.
 
-## What exists today
+## Roadmap position (Phases 0-10)
 
-- **Control plane Worker** (`src/index.ts`): one `/api/*` surface (sessions, secrets, audit, me) behind one `requireAuth` helper; precedence `x-api-key` → Bearer → cookie.
-- **Single fail-closed tenant resolver** `resolveContext` (`src/lib/resolve-context.ts:10`), used everywhere (`index.ts:195,238,559`).
-- **Per-session DO** (`src/do/session-do.ts`): authoritative `session`/`messages`/`events`(append-only)/`artifacts`/`sandbox_state` in private SQLite; FIFO queue; ackable critical-event resend.
-- **D1** with exactly 4 app tables (`session_index`, `audit_log`, `tenant_secret`, `provider_usage` — `src/db/app-schema.ts`) + generated Better Auth tables; migrations `drizzle/0000-0008`.
-- **Per-tenant AES-GCM secrets** via HKDF(ENCRYPTION_KEY, org_id) (`src/lib/crypto.ts`, `secret-repo.ts`).
-- **Modal data plane** (`packages/modal-infra/`) + **in-sandbox bridge** (`packages/sandbox-runtime/`).
-- **Short-lived GitHub App installation tokens** (`src/lib/github-token-resolver.ts`).
-- **Two UIs** (`packages/chat` mock-first, `packages/web` live) + **typed SDK** (`packages/sdk`, object model = sessions + secrets + auth).
+| Phase | Status | Note |
+|---|---|---|
+| 0 Static shell · 1 Mock runtime · 2 Auth+tenant | **Done** | chat shell, schema-driven events, fail-closed tenant resolver |
+| 3 API keys | **Done** | scopes enforced, rate limit on, mandatory expiry; per-key usage attribution still partial |
+| 4 LiteLLM gateway | **Mostly done** | gateway + run-scoped virtual keys + revoke wired; "no raw key in sandbox" unmet **by choice** |
+| 5 Local Docker sandbox | **N/A / deferred** | platform runs Modal; no local-Docker provider (ties to Phase 9) |
+| 6 GitHub App | **Done** | installation-scoped tokens + org→repo entitlement (shadow-mode default) |
+| 7 Draft PR run | **Partial** | approvals + Run/RunDetail pages exist; real branch/PR + literal diff viewer are placeholders |
+| 8 Environment profiles | **Partial** | editor + CRUD + schema done; **not consumed in a run**; no validation run; no autodiscovery |
+| 9 Managed provider adapter | **Not started** | Modal hardwired; no `SandboxProvider` interface |
+| 10 Evals + memory | **Not started** | no eval/quality-gate/memory/skill code |
 
 ## Intended architecture alignment
 
-| Pack pillar | Status |
-|---|---|
-| Multi-tenant control plane, tenant resolved by control plane | matches |
-| Tenant isolation by construction | matches (DO ID `orgId:sessionId`) |
-| Customer platform key never enters the sandbox | matches |
-| Per-tenant secret encryption | matches (crypto sound; storage model divergent) |
-| Credential chain: long-lived → short-lived run/model/git tokens | partial (only GitHub layer short-lived) |
-| LiteLLM gateway + virtual keys + model routes | missing |
-| PostgreSQL authoritative metadata; D1 chat-only | divergent (no Postgres; boundary inverted) |
-| SandboxProvider adapter + Agent Controller | missing (Modal hardwired) |
-| Signed AgentRunContract | missing (config pushed as env) |
-| Environment profiles + autodiscovery | missing |
-| Evals + quality gates | missing |
-| Memory/policy/skill + approvals | missing |
-| OTel observability; broad audit; billing/metering | partial/thin |
-| 5 product pages | 1 of 5 (incomplete) |
+| Pack pillar | Status (2026-06-02) | Evidence |
+|---|---|---|
+| Multi-tenant control plane; tenant resolved by control plane | matches | `resolve-context.ts:10` |
+| Tenant isolation by construction | matches | DO ID `orgId:sessionId` |
+| Customer platform key never enters the sandbox | matches | spawn injects only run-scoped creds |
+| Per-tenant secret encryption | matches | `crypto.ts`, `secret-repo.ts` (HKDF per org) |
+| PostgreSQL authoritative metadata; durable run store | **matches now** | `src/db/pg/schema.ts` (agent_runs / agent_run_events / agent_run_approvals); flush `session-do.ts:1037` |
+| Credential chain: long-lived → short-lived run/model/git creds | **mostly** | GitHub install token short-lived; run-scoped LiteLLM virtual key minted+revoked; no first-class signed run token |
+| LiteLLM gateway + virtual keys + model routes | **mostly** | `litellm.ts`, `model-gateway/`, `session-do.ts:1764`; routes in `infra/litellm/*` |
+| API-key scopes / restrictions / rate limit | **done (scopes+limits)** | `require-scope.ts:23`, `auth.ts:80`; repo/env/budget *restrictions* not yet enforced |
+| GitHub org→repo entitlement | **done (shadow default)** | `repo-entitlement.ts`, `index.ts:1108`, re-check `session-do.ts:1691` |
+| Teams / RBAC | **done (bonus)** | `permissions.ts`, `drizzle/0010,0012` |
+| 5 product pages | **5 of 5 routed** | `packages/web/src/router.tsx` |
+| Signed AgentRunContract | **missing** | schema in skill only; not in `src/lib`; config still pushed as env |
+| SandboxProvider adapter + Agent Controller | **missing** | Modal hardwired `session-do.ts:1980`, `modal.ts` |
+| Environment profiles used in a run | **missing** | stored but no `profileId` on session-create `index.ts:1063` |
+| Evals + quality gates | **missing** | no code |
+| Memory / policy / skill + approvals | **partial** | approvals done (`agent_run_approvals` + `POST /api/runs/:id/approval`); memory/policy/skill model absent |
+| OTel observability; broad audit; billing/metering | **partial** | correlation headers + structured logs (no OTel export); audit improved (see below); usage per-session not per-key |
 
-## Major gaps
+## What flipped to built since the original audit
 
-1. **No PostgreSQL / no authoritative metadata layer.** The entire relational model (api_keys, repositories, github_installations, environment_profiles, secret versions/policies, model routes/usage, agent_runs/events/artifacts/approvals, evals, billing, policies) has no home; authoritative run data lives in per-DO SQLite and dies with the DO (`session-do.ts:75,137`).
-2. **No model gateway.** Raw BYOK provider keys are injected directly into the untrusted sandbox env (`session-do.ts:1496,1521`).
-3. **No provider abstraction, no Agent Controller, no signed run contract.** Modal is hardwired; the sandbox is configured by pushed env.
-4. **Least-privilege keys absent.** No scopes/restrictions/limits; rate limiting disabled (`auth.ts:61`); self-mint never expires.
-5. **4 of 5 product pages absent**; the polished chat is mock-first.
+1. **PostgreSQL + durable run store (was the #1 gap).** `src/db/pg/{schema,client}.ts` + Hyperdrive binding (`wrangler.jsonc:23`); `SessionDO.flushRunToPostgres` (`session-do.ts:1037`, called via `waitUntil` at `:597,:827,:1365`) upserts `agent_runs` and replaces `agent_run_events` on terminal transitions; queryable at `GET /api/runs` (`index.ts:933`) and `GET /api/runs/:id` (`:960`), tenant-scoped. Run history now survives DO reclamation.
+2. **Model gateway + run-scoped virtual keys.** `selectModelGateway` (neutral `ModelGateway` with LiteLLM + Bifrost adapters) mints a per-run key and injects `OPENAI_BASE_URL`+`OPENAI_API_KEY` (`session-do.ts:1764-1784`); revoked on stop/delete (`revokeModelKey` `:2267`, called `:830,:2254`).
+3. **API-key least-privilege.** 12 enforced scopes (`require-scope.ts:23`) on 20+ routes; rate limit **enabled** (`auth.ts:80`); 90-day default / 365-max mandatory expiry (`index.ts:442`).
+4. **GitHub org→repo entitlement.** `isRepoEntitled` at session-create and re-checked at spawn; cache key now installation-scoped (`github-token-resolver.ts:151`); schema `drizzle/0009`. Defaults to **shadow mode** (logs, allows) unless `ENTITLEMENT_ENFORCE=enforce`.
+5. **Teams / RBAC** (`permissions.ts`, `resolve-context.ts`, `drizzle/0010,0012`).
+6. **All 5 product pages routed** + the SDK `runs` resource + run approvals.
 
-## Security concerns
+## Major gaps that remain
 
-- **Cross-tenant GitHub write-token path (high).** `resolveInstallationToken` keys a module-global cache by `owner/repo` (`github-token-resolver.ts:147-149`), looks up the installation by repo (`:229`), mints `contents:write`/`pull_requests:write` (`:261-265`), and is called with the caller-supplied `repo_owner`/`repo_name` with no org→repo entitlement check (`session-do.ts:1428-1433`, `index.ts:602-625`). Verified.
-- **Raw BYOK keys in the sandbox env (high).** A long-lived provider secret in an untrusted runtime; any exfil leaks the customer key. Verified.
-- **Config-fragile prod gate (medium).** The `__` debug-action gate is correct but depends on `ALLOW_LOCAL_ORIGIN` staying *absent* in prod (`debug-action-gate.ts:24`) — a silent-failure mode. `?action=state` is an ungated read.
-- **Audit blind spots (medium).** Only session.create/delete are durably audited (`index.ts:668,739`); secret mutations and run/sandbox lifecycle are not; `AuditActions.*` is defined but never written. Verified.
-- **Redaction (low-medium).** `redactSnippet` is called at exactly one site (the smoke-test snippet, `session-do.ts:1854`); streamed/stored output is unredacted.
+1. **No signed AgentRunContract.** The Zod schema lives in the `agent-run-contract` skill but is not copied to `src/lib`, not built/signed/stored, and the sandbox does not verify it — config is still pushed as env (`session-do.ts` createConfig).
+2. **No SandboxProvider abstraction.** Modal endpoints are called by name (`session-do.ts:1980`); `pg/schema.ts:58` literally notes "hardwired to modal until Slice 7."
+3. **Environment profiles are stored, not used.** Full CRUD + schema (`environment-repo.ts`, `index.ts:1516`, `drizzle/0011`) but `doSpawn` never consumes a profile; no setup-validation run; no autodiscovery.
+4. **Run-creation safety gate is partial.** Only repo entitlement runs pre-spawn; the ordered scope→env→budget→secret-allowlist gate is absent.
+5. **Evals / quality gates and memory / policy / skills** are unbuilt (roadmap Phase 10).
 
-Strong by contrast: per-tenant AES-GCM, DO-ID isolation, single fail-closed resolver, HMAC to Modal, RESERVED_SYSTEM_KEYS, customer key never entering the sandbox.
+## Security posture
 
-## Data boundary concerns
+- **Raw BYOK keys in the sandbox (deliberate v1).** Stripping is behind `LITELLM_STRIP_BYOK` (off by default), so raw provider keys are still injected unless the flag is set (`session-do.ts:1777`). This is now a conscious choice for BYOK pass-through (the gateway exists as the opt-in alternative), not an oversight — but it remains the largest standing credential exposure. The cross-tenant *leak* boundary is independently pinned by `test/secret-isolation.test.ts`.
+- **Cross-tenant GitHub write-token path — closed.** Entitlement gate + installation-scoped cache key resolve the original high-sev finding; note the default is shadow (audit-only) until `ENTITLEMENT_ENFORCE=enforce`.
+- **Config-fragile prod gate (still open, medium).** `debug-action-gate.ts:14` remains a *negative* check — safety depends on `ALLOW_LOCAL_ORIGIN` staying absent in prod. Should be a positive `ENVIRONMENT==='production'` gate.
+- **Audit coverage (improved, not complete).** Secret UPDATE (`index.ts:1445`) and DELETE (`:1498`) and session create/delete are now audited; secret CREATE (first write) and most run/sandbox lifecycle events are still unaudited; entitlement denials are logged.
+- **Rate limiting — now enabled** (`auth.ts:80`), reversing the original finding.
 
-The pack mandates Postgres (authoritative metadata) + D1 (chat-only, referencing Postgres IDs). The build has **no Postgres** (`grep -rniE 'postgres|neon|hyperdrive' src/` empty; `src/db/schema.ts` is `drizzle-orm/d1` only) and inverts the boundary: D1 holds app metadata (`session_index`, `tenant_secret`) while chat/run content lives in per-DO SQLite. None of the pack's D1 chat tables exist. Run events are append-only *within* a DO (no `DELETE FROM events`) but are never flushed to a shared store, so run history, cross-tenant analytics, billing attribution, and audit reconstruction are not supported beyond the DO's lifetime. This is the single largest architectural divergence and the prerequisite for most downstream pack capabilities.
+Strong by contrast: per-tenant AES-GCM, DO-ID isolation, single fail-closed resolver, HMAC to Modal, run-scoped model-key revocation, customer key never entering the sandbox.
 
-## API key concerns
+## Data boundary
 
-Keys are authenticated and org-membership is re-checked per call, but they carry **no scopes, restrictions, limits, or environment** (`apikey` table has no such columns; org is stuffed in `metadata.organizationId`). Rate limiting is disabled (`auth.ts:61`). Self-minted keys default to never expiring (`index.ts:269-317`). The spawn flow skips checklist steps 4-6/8-11 (scope, repo/env restriction, budget, environment profile, secret allowlist, run token, virtual key). The credential chain realizes only the GitHub-token short-lived layer; there is no first-class scoped run token (the per-spawn token is opaque, session-lifetime, no TTL) and no LiteLLM virtual key. The customer platform key correctly never enters the sandbox.
+The original "no Postgres / inverted boundary" finding is **invalid as of 2026-06-02.** PostgreSQL (Hyperdrive→Neon in prod, pg0 in dev) is now the authoritative store for run metadata + the append-only event log (`agent_runs`, `agent_run_events`) and approvals. D1 retains org-scoped operational metadata (session pointer, audit log, encrypted secrets, provider usage, GitHub installations, environment profiles) plus the Better Auth tables; per-DO SQLite remains the live session/message/event working set, flushed to Postgres on terminal transitions. The run/event authoritative layer now matches the pack; secrets/installation/environment metadata still live in D1 rather than Postgres (a conscious split worth recording in an ADR).
 
-## Sandbox/runtime concerns
+## API keys
 
-Modal is hardwired; `doSpawn` builds a Modal-shaped `createConfig` and calls Modal endpoints by name (`session-do.ts:1511-1677`) with no `SandboxProvider` interface and no Agent Controller. There is **no signed AgentRunContract** — the config lacks `tenant_id`/`workspace_id`/`run_id`/`policy`/`observability`/`callbacks`, so the internal DB shape leaks to the sandbox and the sandbox cannot verify tenant/policy authenticity. The sandbox credential is opaque and session-lifetime (no TTL). The event-stream/ack-resend subsystem is the most pack-aligned part. Lifecycle states are operational-only (no `awaiting_approval`/`cleanup_pending`/`destroyed`); warm/snapshot/restore endpoints exist Modal-side but the control plane never calls them, so snapshots are taken but never used to resume. Positively, the in-sandbox runtime makes no authorization decisions and does not mint GitHub tokens in the hot path.
+Keys now carry enforced scopes (`require-scope.ts`), have mandatory expiry, and are rate-limited — the original least-privilege gaps are closed for *scopes and limits*. Still missing: repo/environment **restrictions** on the key itself and a per-run budget/concurrency cap, and the ordered run-creation gate that would enforce them before any credential is minted. The credential chain realizes the GitHub-token and run-scoped-virtual-key short-lived layers; there is still no first-class signed run token. The customer platform key correctly never enters the sandbox.
 
-## Product/page-flow concerns
+## Sandbox / runtime
 
-Of the pack's 5 pages, only the **Chat Workspace** exists, and incompletely — no top Repo/Branch/Env/Model/Mode/Status selector bar, no right-hand Context panel, and no policy-aware approval card (the `QuestionCard` is a generic prompt). **Initialization/Start, Diff/PR Review, Agent Rules/Environment, and Run History are not built.** The polished chat (`packages/chat`) defaults to mock (`config.ts:44-49`); the live SPA (`packages/web`) lacks safety/cost surfaces. The SDK has no run/eval/approval/PR/model-route/webhook/billing types (`client.ts:65-67`). The Secrets page even invites raw provider keys destined for the sandbox (`Secrets.tsx:71-95`). Of the four highest-priority actors the pack names (DevEx, API-first devtool, Agency, Security Engineer), only the API-first devtool is servable, at "spawn a session + stream tokens" depth. This is a thesis inversion: the differentiator is deferred.
+Modal is still hardwired (`session-do.ts:1980`, `modal.ts`); there is no `SandboxProvider` interface and no Agent Controller. There is still **no signed AgentRunContract** — config lacks `tenant_id`/`run_id`/`policy`/`observability`/`callbacks`, so the sandbox cannot verify tenant/policy authenticity. Lifecycle states remain operational-only (`session-do.ts:49`: pending/spawning/connecting/ready/running/stale/stopped/failed); `awaiting_approval`/`cleanup_pending`/`destroyed` are absent, and warm/snapshot/restore endpoints exist Modal-side but the control plane still does not restore-to-resume. The event-stream/ack-resend subsystem remains the most pack-aligned part. The model-key now *is* revoked on teardown, an improvement over the prior opaque-token-only credential.
 
-## Recommended next complete-app slices
+## Product / page-flows
 
-See `recommended-next-slices.md` for full detail. Ordered:
-1. **GitHub org→repo entitlement gate** (security must-fix).
-2. **Positive prod gate for `__` actions + audit on secret mutations** (security must-fix).
-3. **API-key scopes/restrictions + fail-closed run-creation gate** (roadmap Phase 3).
-4. **Durable run record + run-event sink** — the Postgres-vs-D1 decision (foundational keystone).
-5. **Run History page** (first governance surface).
-6. **LiteLLM gateway + run-scoped virtual keys + signed run contract** (roadmap Phase 4/5).
-7. **SandboxProvider adapter interface** (roadmap Phase 9).
+All five pack pages are routed (`packages/web/src/router.tsx`): Initialization/Start (`EmptyState.tsx`), Chat Workspace (`NewSession.tsx` + `SessionView.tsx`), Run History (`Runs.tsx`, Slice 5 **done**), Diff/PR Review + approval (`RunDetail.tsx` — note the literal diff viewer is a placeholder pending GitHub-diff integration), and Agent Rules/Environments (`Environments.tsx`). The SDK exposes 6 resources (sessions, secrets, auth, runs, environments, files); still missing eval/webhook/PR-diff/model-route/billing types. The original "1 of 5 pages, thesis inverted" finding no longer holds.
 
-Each leaves the app fully working; cheap high-leverage security fixes precede the foundational seams, which precede the visible governance product.
+## Recommended next slices
 
-## Questions for Kevin
+See `recommended-next-slices.md` (refreshed). The original Slices 1, 3, 4, 5 are now done or mostly done. The live frontier is: finish the **run-creation safety gate** (Slice 3 remainder), close the two cheap **security loose ends** (positive prod gate + secret-CREATE audit), then the two foundational seams the pack is still organized around — the **signed AgentRunContract** (Slice 6 remainder) and the **SandboxProvider adapter** (Slice 7) — followed by environment-profiles-in-a-run, evals, and memory.
 
-1. **Postgres or not?** Is the absence of PostgreSQL a deliberate D1+DO-SQLite bet, or an unfinished migration? This decides Slice 4 and gates Run History, billing attribution, evals, and audit reconstruction.
-2. **LiteLLM gateway — committed?** Direct BYOK injection is the most serious confirmed exposure. Is a gateway on the roadmap, or is direct injection an accepted trade-off for now?
-3. **Provider strategy.** Is Modal the only intended provider, or is the SandboxProvider abstraction (Docker/Daytona/Kubernetes) a real future requirement worth designing the contract around now?
-4. **GitHub entitlement.** Confirm whether the single GitHub App is installed broadly enough that the missing org→repo check is exploitable today; this sets the urgency of Slice 1.
-5. **Product priority.** Should the next visible work be the governance pages (Run History/Diff-PR/Agent-Rules) the pack treats as the differentiator, or polishing the chat workspace?
-6. **Two UIs.** Is the long-term plan to converge `packages/chat` (polished, mock) and `packages/web` (live, thin) into one surface, or keep them split?
+## Questions for Kevin — now answered
 
-## Appendix: Files inspected
+1. **Postgres or not?** Answered: **Postgres is in** (Hyperdrive/Neon) as the authoritative run store. Open follow-up: record an ADR for the split (secrets/installations/env still in D1).
+2. **LiteLLM gateway — committed?** Answered: **built**, but raw-BYOK-into-sandbox is **on by default** as the v1 pass-through path; the gateway is the opt-in (`LITELLM_STRIP_BYOK`). Decision recorded with the user.
+3. **Provider strategy.** Open: Modal is the only provider; the `SandboxProvider` adapter (Slice 7) is **deferred**, not designed yet.
+4. **GitHub entitlement.** Answered: gate **built**, but defaults to **shadow mode** — confirm whether to flip `ENTITLEMENT_ENFORCE=enforce` for production.
+5. **Product priority.** Pages are built; the open product work is making them *do* the governed thing (real diff viewer, profiles-in-run, approvals enforced).
+6. **Two UIs.** Still split (`packages/chat` polished/mock vs `packages/web` live); convergence decision still open.
 
-Control plane & auth: `src/index.ts`, `src/lib/auth.ts`, `src/lib/resolve-context.ts`, `src/lib/session-repo.ts`, `src/lib/permissions.ts`, `src/lib/debug-action-gate.ts`, `src/env.ts`, `src/openapi.ts`.
-Durable Object: `src/do/session-do.ts`.
-Persistence: `src/db/schema.ts`, `src/db/app-schema.ts`, `src/db/auth-schema.ts`, `drizzle/0000`–`0008`, `wrangler.jsonc`, `vitest.config.ts`.
-Secrets/crypto/GitHub/Modal: `src/lib/crypto.ts`, `src/lib/secret-repo.ts`, `src/lib/github-token-resolver.ts`, `src/lib/modal.ts`, `src/lib/redact-snippet.ts`, `src/lib/audit.ts`, `src/lib/correlation.ts`, `src/lib/logger.ts`, `src/lib/mcp-config.ts`.
-Data plane / runtime: `packages/modal-infra/src/{app.py,web_api.py,sandbox/manager.py,images/base.py}`, `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/{entrypoint.py,bridge.py,auth/github_app.py}`.
-UI/SDK: `packages/chat/src/{components/thread.tsx,components/FileEditCard.tsx,components/QuestionCard.tsx,components/assistant-ui/tool-registry.tsx,lib/config.ts,lib/real-adapter.ts,lib/demo-adapter.ts,store/chat-store.ts}`, `packages/chat/pages/index.tsx`, `packages/web/src/{router.tsx,components/Sidebar.tsx,components/ChatScreen.tsx,components/ToolCard.tsx,components/MessageRenderer.tsx,routes/NewSession.tsx,routes/Settings.tsx,routes/Secrets.tsx,routes/EmptyState.tsx,store.ts}`, `packages/sdk/src/{client.ts,sessions.ts,auth.ts,types.ts}`.
-Tests: `test/debug-action-gate.test.ts`, `test/e2e/zai-smoke-local.sh`.
-Pack docs: `docs/design/background-agent-platform/{00-overview,01-product/page-flows/*,02-architecture/{backend-control-plane,postgres-and-d1-data-boundary,frontend-vite-react},03-api-keys/*,04-secrets-byok-litellm/*,05-sandboxes-and-agent-controller/*,06-environments-and-docker/*,07-storage-memory-policies-skills/*,08-evals/*,09-observability/*,10-security/*,11-api-surface/*,12-data-models/*,14-iteration-plan/{iterative-complete-app-roadmap,complete-app-slice-template},checklists/run-creation-safety-checklist,templates/{final-report-template,agent-run-contract.example.json}}.md`.
+## Appendix: Files inspected (2026-06-02 refresh adds)
+
+New since the original audit, re-verified now:
+- Data: `src/db/pg/{schema.ts,client.ts}`, `drizzle-pg/0000-0003`, `src/index.ts` (`/api/runs*`), `src/do/session-do.ts` (`flushRunToPostgres`, `buildRunRecord`), `test/run-flush.test.ts`, `test/runs-api.test.ts`.
+- Model access: `src/lib/litellm.ts`, `src/lib/model-gateway/{index,types,litellm-gateway,bifrost-gateway}.ts`, `infra/litellm/*`, `infra/litellm-railway/*`, `infra/bifrost/*`, `.claude/skills/agent-run-contract/agent-run-contract.schema.ts`, `test/{model-gateway,litellm-virtual-key}.test.ts`.
+- Auth/security: `src/lib/{require-scope,repo-entitlement,permissions,resolve-context,github-token-resolver,audit,debug-action-gate}.ts`, `src/lib/auth.ts`, `drizzle/0009-0012`, `test/{require-scope,api-key-scopes,repo-entitlement,entitlement-enforcement,teams-rbac,secret-isolation}.test.ts`.
+- Sandbox/env: `src/lib/environment-repo.ts`, `src/cron/repo-image-build.ts`, `src/db/pg/schema.ts` (sandboxProvider), `test/environments.test.ts`, `drizzle/0011`.
+- Product/obs: `packages/web/src/router.tsx` + `routes/{EmptyState,NewSession,SessionView,Runs,RunDetail,Environments,Secrets,Settings}.tsx`, `packages/sdk/src/{client,public,runs,types}.ts`, `src/lib/{correlation,logger}.ts`, `src/openapi.ts`, `test/tracing.test.ts`.
+
+Original-audit appendix (control plane, DO, secrets/crypto/GitHub/Modal, in-sandbox runtime, prior UI/SDK, pack docs) remains valid and is preserved in git history on branch `docs/architecture-review-complete-pack`.

@@ -2,6 +2,31 @@
 
 Grouped by category. Each item uses the required shape. Citations are file:line in the current codebase or `docs/design/background-agent-platform/...` for the intent.
 
+> **⟦Refreshed 2026-06-02⟧** Re-verified against current code. The per-item prose below is the **original audit** (retained for its evidence/rationale); where this table conflicts with an item's `Status:` line, **this table is authoritative.** Citations in the table are re-checked as of 2026-06-02.
+>
+> | Original item | Status now | Current evidence / note |
+> |---|---|---|
+> | No PostgreSQL authoritative store | **Resolved (runs)** | `src/db/pg/schema.ts` (agent_runs/agent_run_events/agent_run_approvals); flush `session-do.ts:1037`; `GET /api/runs` `index.ts:933`; Hyperdrive `wrangler.jsonc:23` |
+> | D1/Postgres boundary inverted | **Partially resolved** | run/event layer now in Postgres; secrets/installations/env metadata still in D1 (record an ADR) |
+> | Keys: no scopes/limits; rate limit disabled | **Mostly resolved** | 12 enforced scopes `require-scope.ts:23`; rate limit **on** `auth.ts:80`; 90d expiry `index.ts:442`. Repo/env *restrictions* + per-run budget still pending |
+> | Credential chain missing 2 of 4 layers | **Partial (improved)** | run-scoped virtual key minted+revoked (`session-do.ts:1764`,`:2267`); first-class **signed run token still missing** |
+> | Spawn skips safety-checklist steps | **Partial** | repo-entitlement check now pre-spawn; ordered scope→env→budget→secret-allowlist gate still absent |
+> | Raw BYOK keys injected into sandbox | **Deliberate v1** | gateway available; raw injection on by default behind `LITELLM_STRIP_BYOK` (`session-do.ts:1777`). Cross-tenant leak boundary pinned by `test/secret-isolation.test.ts` |
+> | Secret model lacks versions/policies | Unchanged (divergent) | crypto sound; no versions/access-policy tables |
+> | No SandboxProvider adapter | Unchanged (missing) | Modal hardwired `session-do.ts:1980`; `pg/schema.ts:58` notes "hardwired until Slice 7" |
+> | No Agent Controller | Unchanged (missing) | only `bridge.py` in sandbox runtime |
+> | No signed AgentRunContract | Unchanged | Zod schema in `agent-run-contract` skill only; not in `src/lib`, not built/signed/verified |
+> | Warm/snapshot/restore unwired; lifecycle operational-only | Partial (small improvement) | states unchanged (`session-do.ts:49`); model-key now revoked on teardown |
+> | Command channel lacks approval commands | **Partially resolved** | approvals modeled + `POST /api/runs/:id/approval` + RunDetail card; command-channel approve/reject still absent |
+> | GitHub token: no org entitlement, global cache | **Resolved (shadow default)** | `repo-entitlement.ts`, `index.ts:1108`, re-check `session-do.ts:1691`; cache key installation-scoped `github-token-resolver.ts:151`. Flip `ENTITLEMENT_ENFORCE=enforce` for hard-deny |
+> | No R2 / artifacts store URL only | Not re-verified in this refresh | treat original finding as still-open until checked |
+> | No memory/policy/skill model and no approvals | **Partially resolved** | approvals built; memory/policy/skill model still absent |
+> | No evals / quality gates | Unchanged (missing) | roadmap Phase 10 |
+> | Audit coverage ~2 of 11 | **Improved, incomplete** | secret UPDATE (`index.ts:1445`) + DELETE (`:1498`) + entitlement-denied now audited; secret CREATE + most run/sandbox lifecycle still unaudited |
+> | No per-key usage attribution | Unchanged (partial) | `provider_usage` keyed by org/session, not key |
+> | 4 of 5 product pages absent | **Resolved** | 5 of 5 routed (`packages/web/src/router.tsx`); RunDetail diff viewer is a placeholder |
+> | Secrets UI invites raw provider keys | Unchanged | gateway now exists as the alternative path |
+
 ## Data boundary / Postgres
 
 Item: No PostgreSQL authoritative metadata store.

@@ -1,0 +1,18 @@
+# Native Compose `watch` overlay — restarts the proxy when config.dev.yaml is saved.
+#
+# Replaces the external watchexec process: `docker compose ... up --watch` streams
+# the proxy log AND restarts on config edits in one command (see litellm/watch.sh).
+#
+# `action: restart` (no `sync`) is deliberate — config.dev.yaml is already a
+# read-only bind mount, so the container re-reads it on restart; a sync step would
+# fight the RO mount. Needs Compose with bare-`restart` watch support (v2.32+).
+#
+#   docker compose -f infra/docker-compose.dev.yml \
+#                  -f infra/docker-compose.debug.yml \
+#                  -f infra/docker-compose.watch.yml up --watch
+services:
+  litellm:
+    develop:
+      watch:
+        - path: ./litellm/config.dev.yaml
+          action: restart

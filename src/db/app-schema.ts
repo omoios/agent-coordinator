@@ -61,9 +61,26 @@ export const tenantSecret = sqliteTable(
     keyId: text("key_id").notNull(),
     iv: text("iv").notNull(),
     tag: text("tag").notNull(),
+    // Lifecycle status: 'active' | 'disabled' | 'revoked'. NULL means active
+    // (legacy/pre-migration rows). Nullable with NO db default on purpose — a
+    // default would only stamp new rows, so the read filter must tolerate NULL
+    // regardless. NOT part of any unique index: status is mutated in place on the
+    // single per-(org,scope_type,scope_id,key) row, never used to discriminate a
+    // second row (which would trip the partial unique indexes below).
+    status: text("status", { enum: ["active", "disabled", "revoked"] }),
     repoOwner: text("repo_owner"),
     repoName: text("repo_name"),
     excludedRepos: text("excluded_repos"),
+    // ── Generalized scope model (secrets plan Phase 4) ──────────────────────
+    // scope_type: 'org' | 'team' | 'repo' | 'environment' | 'user' | 'run'.
+    // scope_id: the id of the scoped entity (e.g. 'owner/name' for repo,
+    //   environment_profile.id for environment, team.id for team, user.id for
+    //   user, run id for run). NULL for org-root secrets. The legacy
+    //   repo_owner/repo_name/excluded_repos columns are kept this phase as a
+    //   dual-read window — do NOT drop them.
+    scopeType: text("scope_type"),
+    scopeId: text("scope_id"),
+    exclusions: text("exclusions"), // JSON list of scope refs to withhold
     createdByUserId: text("created_by_user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
@@ -76,9 +93,14 @@ export const tenantSecret = sqliteTable(
       .notNull(),
   },
   (table) => [
+    // Legacy org-level uniqueness. Narrowed to `scope_id is null` so the new
+    // non-repo scopes (team/environment/user/run) — which also carry
+    // repo_owner IS NULL but a non-null scope_id — are not wrongly collapsed
+    // onto a single (org, key) row during the dual-read window. True org-root
+    // rows (legacy and backfilled) keep repo_owner IS NULL AND scope_id IS NULL.
     uniqueIndex("tenant_secret_org_key_idx")
       .on(table.organizationId, table.key)
-      .where(sql`${table.repoOwner} is null`),
+      .where(sql`${table.repoOwner} is null and ${table.scopeId} is null`),
     uniqueIndex("tenant_secret_repo_key_idx")
       .on(table.organizationId, table.repoOwner, table.repoName, table.key)
       .where(sql`${table.repoOwner} is not null`),
@@ -87,6 +109,92 @@ export const tenantSecret = sqliteTable(
       table.organizationId,
       table.repoOwner,
       table.repoName,
+    ),
+    // ── Scope-tuple uniqueness (mirrors the repo_owner partial-index pattern) ─
+    // One row per (org, scope_type, scope_id, key). Two partial indexes split
+    // on scope_id NULL-ness because SQLite treats NULLs as distinct in a plain
+    // UNIQUE index, which would let duplicate org-scoped rows slip through.
+    uniqueIndex("tenant_secret_scope_org_key_idx")
+      .on(table.organizationId, table.scopeType, table.key)
+      .where(sql`${table.scopeId} is null`),
+    uniqueIndex("tenant_secret_scope_id_key_idx")
+      .on(table.organizationId, table.scopeType, table.scopeId, table.key)
+      .where(sql`${table.scopeId} is not null`),
+    index("tenant_secret_scope_idx").on(
+      table.organizationId,
+      table.scopeType,
+      table.scopeId,
+    ),
+    index("tenant_secret_org_key_lookup_idx").on(table.organizationId, table.key),
+  ],
+);
+
+// ── secret_versions ─────────────────────────────────────────────────────────
+// Append-only history of every secret write. `version` is monotonic per
+// secret_id. The live ciphertext stays on tenant_secret; this table backs
+// rotation history and rollback.
+export const secretVersion = sqliteTable(
+  "secret_versions",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    secretId: text("secret_id")
+      .notNull()
+      .references(() => tenantSecret.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    encryptedValue: text("encrypted_value").notNull(),
+    keyVersion: integer("key_version").notNull(),
+    keyId: text("key_id").notNull(),
+    iv: text("iv").notNull(),
+    tag: text("tag").notNull(),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    rotatedReason: text("rotated_reason"),
+  },
+  (table) => [
+    uniqueIndex("secret_versions_secret_version_uidx").on(
+      table.secretId,
+      table.version,
+    ),
+    index("secret_versions_secret_idx").on(table.secretId),
+    index("secret_versions_org_idx").on(table.organizationId),
+  ],
+);
+
+// ── secret_access_policies ──────────────────────────────────────────────────
+// Per-secret allowlist narrowing. If ANY rows exist for a secret, only the
+// listed principals get the listed capability; otherwise role grants apply.
+export const secretAccessPolicy = sqliteTable(
+  "secret_access_policies",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    secretId: text("secret_id")
+      .notNull()
+      .references(() => tenantSecret.id, { onDelete: "cascade" }),
+    principalType: text("principal_type").notNull(), // 'role' | 'team' | 'user'
+    principalId: text("principal_id").notNull(),
+    capability: text("capability").notNull(), // 'read_metadata' | 'use_runtime'
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+  },
+  (table) => [
+    index("secret_access_policies_secret_idx").on(table.secretId),
+    index("secret_access_policies_org_idx").on(table.organizationId),
+    uniqueIndex("secret_access_policies_uidx").on(
+      table.secretId,
+      table.principalType,
+      table.principalId,
+      table.capability,
     ),
   ],
 );

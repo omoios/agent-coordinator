@@ -19,6 +19,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "smoke:gateway": "tsx test/e2e/gateway-smoke.ts",
     "logs": "node scripts/cf-logs.ts"
   },
   "dependencies": {

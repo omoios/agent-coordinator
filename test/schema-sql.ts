@@ -163,19 +163,63 @@ CREATE TABLE IF NOT EXISTS \`tenant_secret\` (
   \`key_id\` text NOT NULL,
   \`iv\` text NOT NULL,
   \`tag\` text NOT NULL,
+  \`status\` text,
   \`repo_owner\` text,
   \`repo_name\` text,
   \`excluded_repos\` text,
+  \`scope_type\` text,
+  \`scope_id\` text,
+  \`exclusions\` text,
   \`created_by_user_id\` text NOT NULL,
   \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
   \`updated_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
   FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
   FOREIGN KEY (\`created_by_user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
 );
-CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_org_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`key\`) WHERE \`repo_owner\` IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_org_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`key\`) WHERE \`repo_owner\` IS NULL AND \`scope_id\` IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_repo_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`repo_owner\`,\`repo_name\`,\`key\`) WHERE \`repo_owner\` IS NOT NULL;
 CREATE INDEX IF NOT EXISTS \`tenant_secret_organization_id_idx\` ON \`tenant_secret\` (\`organization_id\`);
 CREATE INDEX IF NOT EXISTS \`tenant_secret_repo_scope_idx\` ON \`tenant_secret\` (\`organization_id\`,\`repo_owner\`,\`repo_name\`);
+CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_scope_org_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`scope_type\`,\`key\`) WHERE \`scope_id\` IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS \`tenant_secret_scope_id_key_idx\` ON \`tenant_secret\` (\`organization_id\`,\`scope_type\`,\`scope_id\`,\`key\`) WHERE \`scope_id\` IS NOT NULL;
+CREATE INDEX IF NOT EXISTS \`tenant_secret_scope_idx\` ON \`tenant_secret\` (\`organization_id\`,\`scope_type\`,\`scope_id\`);
+CREATE INDEX IF NOT EXISTS \`tenant_secret_org_key_lookup_idx\` ON \`tenant_secret\` (\`organization_id\`,\`key\`);
+
+CREATE TABLE IF NOT EXISTS \`secret_versions\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`secret_id\` text NOT NULL,
+  \`version\` integer NOT NULL,
+  \`encrypted_value\` text NOT NULL,
+  \`key_version\` integer NOT NULL,
+  \`key_id\` text NOT NULL,
+  \`iv\` text NOT NULL,
+  \`tag\` text NOT NULL,
+  \`created_by_user_id\` text NOT NULL,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  \`rotated_reason\` text,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`secret_id\`) REFERENCES \`tenant_secret\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`created_by_user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE UNIQUE INDEX IF NOT EXISTS \`secret_versions_secret_version_uidx\` ON \`secret_versions\` (\`secret_id\`,\`version\`);
+CREATE INDEX IF NOT EXISTS \`secret_versions_secret_idx\` ON \`secret_versions\` (\`secret_id\`);
+CREATE INDEX IF NOT EXISTS \`secret_versions_org_idx\` ON \`secret_versions\` (\`organization_id\`);
+
+CREATE TABLE IF NOT EXISTS \`secret_access_policies\` (
+  \`id\` text PRIMARY KEY NOT NULL,
+  \`organization_id\` text NOT NULL,
+  \`secret_id\` text NOT NULL,
+  \`principal_type\` text NOT NULL,
+  \`principal_id\` text NOT NULL,
+  \`capability\` text NOT NULL,
+  \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+  FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
+  FOREIGN KEY (\`secret_id\`) REFERENCES \`tenant_secret\`(\`id\`) ON UPDATE no action ON DELETE cascade
+);
+CREATE INDEX IF NOT EXISTS \`secret_access_policies_secret_idx\` ON \`secret_access_policies\` (\`secret_id\`);
+CREATE INDEX IF NOT EXISTS \`secret_access_policies_org_idx\` ON \`secret_access_policies\` (\`organization_id\`);
+CREATE UNIQUE INDEX IF NOT EXISTS \`secret_access_policies_uidx\` ON \`secret_access_policies\` (\`secret_id\`,\`principal_type\`,\`principal_id\`,\`capability\`);
 
 CREATE TABLE IF NOT EXISTS \`apikey\` (
   \`id\` text PRIMARY KEY NOT NULL,

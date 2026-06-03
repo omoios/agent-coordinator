@@ -713,7 +713,7 @@ phase_05_secrets() {
 phase_06_audit() {
   start_phase "Audit Log" 4
 
-  # 6.1 GET /api/audit as owner → 200, array with "session.create"
+  # 6.1 GET /api/audit as owner → 200, array with "run.created"
   do_curl_auth p6_audit GET "$BASE_URL/api/audit"
   assert_status "$PHASE_IDX" "6.1 GET /api/audit as owner status 200" "$p6_audit_CODE" "200"
   local audit_len
@@ -723,10 +723,10 @@ phase_06_audit() {
   else
     fail "$PHASE_IDX" "6.1 Audit log has entries" "len >= 1" "len = $audit_len"
   fi
-  if echo "$p6_audit_BODY" | grep -q "session.create"; then
-    pass "$PHASE_IDX" "6.1 Audit log contains session.create action"
+  if echo "$p6_audit_BODY" | grep -q "run.created"; then
+    pass "$PHASE_IDX" "6.1 Audit log contains run.created action"
   else
-    fail "$PHASE_IDX" "6.1 Audit log contains session.create" "found in entries" "not found"
+    fail "$PHASE_IDX" "6.1 Audit log contains run.created" "found in entries" "not found"
   fi
 
   # 6.2 GET /api/audit as User B → 200 (User B is owner of own org, sees own audit)

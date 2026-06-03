@@ -1,0 +1,28 @@
+import type { Env } from "../../env";
+import { LiteLLMGateway } from "./litellm-gateway";
+import { BifrostGateway } from "./bifrost-gateway";
+import type { ModelGateway } from "./types";
+
+export * from "./types";
+export { LiteLLMGateway } from "./litellm-gateway";
+export { BifrostGateway } from "./bifrost-gateway";
+
+/**
+ * Select the model-gateway adapter for this deployment. The gateway is a
+ * swappable layer: `MODEL_GATEWAY` picks the implementation, defaulting to
+ * LiteLLM (the current deployment). "bifrost" selects the BYOK-capable adapter.
+ *
+ * The control plane should depend on the returned ModelGateway, never on a
+ * concrete adapter — that is what keeps the layer replaceable.
+ */
+export function selectModelGateway(env: Env): ModelGateway {
+  const which = (env.MODEL_GATEWAY ?? "litellm").toLowerCase();
+  switch (which) {
+    case "bifrost":
+      return new BifrostGateway(env);
+    case "litellm":
+      return new LiteLLMGateway(env);
+    default:
+      throw new Error(`Unknown MODEL_GATEWAY: ${which} (expected "litellm" | "bifrost")`);
+  }
+}
