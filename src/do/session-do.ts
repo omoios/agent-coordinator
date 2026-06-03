@@ -86,6 +86,13 @@ export class SessionDO implements DurableObject {
 
   private env: Env;
 
+  // In-memory flush telemetry — the observation seam for the run-flush tests,
+  // which can't reach Postgres from the Workers pool (RUN_FLUSH_DISABLED=1). Lets
+  // a test assert which terminal/reclamation transition actually invoked the
+  // durable flush. Resets on DO restart; never authoritative — pure diagnostics.
+  private flushAttempts = 0;
+  private lastFlushStatus: string | null = null;
+
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
     this.env = env;
@@ -773,6 +780,16 @@ export class SessionDO implements DurableObject {
           "UPDATE sandbox_state SET status = 'snapshotting' WHERE id = 'default'",
         );
       } else if (!this.isProcessing()) {
+        // Durable run event-sink: the inactivity watchdog is the ONLY path that
+        // reclaims a run that never reached a clean terminal transition (the
+        // sandbox died/went stale, no execution_complete / stop / delete ever
+        // fired). Without a flush here the run's metadata + event log die in DO
+        // SQLite when this DO is reclaimed and are never queryable — defeating
+        // "survives DO reclamation". Flush BEFORE cleanupOldMessages, which
+        // prunes the in-DO history. waitUntil keeps the DO alive until the flush
+        // settles; the flush is idempotent and best-effort (no-ops without
+        // Hyperdrive / when there is no session row).
+        this.ctx.waitUntil(this.flushRunToPostgres("reclaimed"));
         this.cleanupOldMessages();
       }
     }
@@ -826,6 +843,14 @@ export class SessionDO implements DurableObject {
             return this.handleInit(request);
           }
           if (action === "__trigger_alarm") {
+            // Optional `idle_ms` backdates lastActivity in the SAME request,
+            // right before alarm() — fetch() resets lastActivity on entry, so a
+            // separate request can't drive the inactivity branch. Lets a test
+            // exercise the inactivity-reclamation flush path deterministically.
+            const idleMs = Number(url.searchParams.get("idle_ms"));
+            if (Number.isFinite(idleMs) && idleMs > 0) {
+              this.lastActivity = Date.now() - idleMs;
+            }
             await this.alarm();
             return new Response(JSON.stringify({ success: true }), {
               headers: { "Content-Type": "application/json" },
@@ -849,6 +874,23 @@ export class SessionDO implements DurableObject {
               headers: { "Content-Type": "application/json" },
             });
           }
+          if (action === "__set_sandbox_status") {
+            // Dev/test-only (hard-gated to local). Forces the sandbox lifecycle
+            // status so a test can put the DO in the "sandbox not alive" state
+            // the inactivity-reclamation branch requires.
+            const body = await request
+              .json<{ status?: string }>()
+              .catch(() => ({}) as { status?: string });
+            if (typeof body.status === "string") {
+              this.sql.exec(
+                "UPDATE sandbox_state SET status = ? WHERE id = 'default'",
+                body.status,
+              );
+            }
+            return new Response(JSON.stringify({ success: true }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
           if (action === "__flush_preview") {
             // Dev/test-only (hard-gated to local by the check at the top of this
             // method). Returns the exact run record buildRunRecord would flush,
@@ -865,6 +907,19 @@ export class SessionDO implements DurableObject {
             return new Response(JSON.stringify(record), {
               headers: { "Content-Type": "application/json" },
             });
+          }
+          if (action === "__flush_stats") {
+            // Dev/test-only (hard-gated to local). Exposes the in-memory flush
+            // telemetry so a test can assert that a given transition (e.g. the
+            // inactivity-reclamation path) actually invoked the durable flush,
+            // even though the Postgres write itself no-ops under RUN_FLUSH_DISABLED.
+            return new Response(
+              JSON.stringify({
+                flushAttempts: this.flushAttempts,
+                lastFlushStatus: this.lastFlushStatus,
+              }),
+              { headers: { "Content-Type": "application/json" } },
+            );
           }
           if (action === "__spawn_config_preview") {
             // Dev/test-only (hard-gated to local). Returns the environment fields
@@ -1111,6 +1166,13 @@ export class SessionDO implements DurableObject {
    */
   private async flushRunToPostgres(status: string): Promise<void> {
     try {
+      // Telemetry seam (see field decls): record the transition that drove this
+      // flush only when there is a session to snapshot, so the count reflects
+      // real durability attempts — not no-op flushes on empty DOs.
+      if (this.getSession()) {
+        this.flushAttempts += 1;
+        this.lastFlushStatus = status;
+      }
       // Ops/test kill-switch: when set, skip the Postgres write entirely (the
       // run already happened — durability is best-effort). Set in the vitest
       // pool so the suite never opens real pg connections (per-flush connection
