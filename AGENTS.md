@@ -1,95 +1,146 @@
-# Void-First Development
+# AGENTS.md
 
-## Skill Management
-Use the **skill-freezer** skill to pull skills in and out of cold storage (`~/.agents/skills-cold/`). Say things like "pull in wiki skills", "freeze the ads stuff", or "I'm working on a Rust project — set up my skills". See [Claude skills directory](https://skills.sh/) for installable skills.
+Canonical guide for every AI tool working in this repo (Claude Code, OpenCode, Omoi, …).
+`CLAUDE.md` is a **symlink to this file** — edit `AGENTS.md` only.
 
-## Project Skills (design-pack contracts)
-Five project-scoped skills in `.claude/skills/` encode the `docs/design/background-agent-platform/` contracts, mapped to the `docs/design/agent-architecture-review/` slices. Claude Code auto-loads them by keyword; **other harnesses, use this routing table** — when the work matches, read the skill's `SKILL.md` first. They are thin pointers (checklist + one copy-into-`src/` artifact); the design pack stays the source of truth, and `.opencode/rules/*.md` still owns the always-on invariants.
+> **How this is loaded.** This file is the always-on entry. The small **always-on safety
+> rules** live as separate blocks in `.opencode/rules/*.md` (OpenCode auto-loads them via
+> `opencode.json`; other tools read them when the trigger in the table below matches). The
+> deep "why" is **not inlined** — it lives in `docs/references/01-…05.md` and the design
+> pack; load those on demand. Keep this file dense and lean.
 
-| If you are working on… | Read this skill | Slice |
-|---|---|---|
-| spawn path, run creation, cancel, API-key minting, credential chain (`src/do/session-do.ts` `doSpawn`, `src/index.ts`) | `.claude/skills/governing-agent-runs/SKILL.md` | 1–3 |
-| sandbox config, bridge protocol, LiteLLM gateway / virtual keys | `.claude/skills/agent-run-contract/SKILL.md` (+ `agent-run-contract.schema.ts`) | 6 |
-| adding/swapping a sandbox provider, lifecycle/heartbeat/cleanup | `.claude/skills/provider-adapter-contract/SKILL.md` (+ `sandbox-provider.ts`) | 7 |
-| `src/db/schema.ts`, migrations, where run/event data lives (Postgres vs D1) | `.claude/skills/tenant-data-boundary/SKILL.md` (+ `agent-runs.schema.ts`, `adr-0001-*.md`) | 4 |
-| making a repo agent-runnable: env profiles, setup autodiscovery | `.claude/skills/environment-profiles/SKILL.md` | §06 |
+## What this is
 
-Artifacts are starters, **not wired into the build** — copy into `src/` before they type-check.
+`agent-coordinator` is the **control plane** for a hosted coding-agent SDK — a Cloudflare Worker that:
 
-## Principles
-- New Cloudflare packages use **Void** from day one (not as a later migration).
-- Existing Hono/Workers code migrates incrementally, one architectural layer at a time.
-- Each migration phase runs in an isolated git worktree and is verified before merge.
-- `void/db`, `void/kv`, `void/queues`, `void/ai` are preferred over raw `c.env.*` bindings.
+- Authenticates users (Better Auth: cookies, Bearer, `x-api-key`) and scopes everything to a `(userId, organizationId)` tuple.
+- Persists session metadata in D1 (Drizzle-managed).
+- Routes each session to a per-session **`SessionDO`** Durable Object that owns its own SQLite, the WebSocket hub (clients + one sandbox), the FIFO message queue, and an alarm-driven watchdog.
+- Asks **Modal** (the data plane, `packages/modal-infra/`) to spawn a sandbox running OpenCode + an agent bridge that dials back to the DO over WSS.
 
-## Void Quick Reference
+Consumer pattern: `docs/consumer-saas-example.md`. Subsystem deep-dives (the "why"): `docs/references/01-…05.md`.
 
-### File-based routing (replaces `app.get()`)
-| Directory | Purpose | Handler |
-|-----------|---------|---------|
-| `routes/api/` | API endpoints | `defineHandler((c) => { ... })` |
-| `routes/api/[param].ts` | Dynamic segments | `defineHandler((c) => c.req.param('param'))` |
-| `routes/api/[...catch].ts` | Catch-all | `defineHandler(...)` |
-| `pages/` | SSR pages (React/Vue/Svelte/Solid) | `.tsx` + `.server.ts` (loader/action) |
-| `middleware/` | Global Hono middleware | `defineMiddleware((c, next) => { ... })` |
-| `crons/` | Scheduled tasks | `export const cron = '0 * * * *'` + `defineScheduled(...)` |
-| `queues/` | Queue consumers | `defineQueue<{...}>(...)` |
-| `routes/*.ws.ts` | WebSocket rooms (Durable Objects) | `defineRoom()` / `defineWebSocket()` |
+## Common commands
 
-### Handler shape
-```ts
-import { defineHandler, defineMiddleware } from 'void';
-import { cors } from 'hono/cors';
-import { db } from 'void/db';
-
-export const GET = defineHandler(async (c) => {
-  // c is a Hono Context — all Hono methods work
-  return { data: 'automatic JSON' };
-});
-
-export const POST = defineHandler.withValidator({ body: schema })(async (c, { body }) => {
-  await db.insert(table).values(body);
-  return { ok: true };
-});
-```
-
-### Critical: defineHandler receives a Hono `Context`
-All `hono/*` middleware works. All `@hono/*` packages work. Your existing auth resolvers, streaming patterns, and response helpers transfer directly. The only change is the export pattern (`export const GET` instead of `app.get(...)`).
-
-### Binding inference (code-as-infrastructure)
-| Import | Auto-provisions | Access |
-|--------|----------------|--------|
-| `import { db } from 'void/db'` | D1 database | Typed Drizzle ORM |
-| `import { kv } from 'void/kv'` | KV namespace | Typed JSON client |
-| `import { storage } from 'void/storage'` | R2 bucket | `storage.put/get/delete` |
-| `import { ai } from 'void/ai'` | Workers AI + BYOK | Typed model inputs |
-| `import { queues } from 'void/queues'` | Queue producer | `queues.name.send(payload)` |
-| `import { env } from 'void/env'` | Validation | Schema-defined env vars |
-
-### CLI commands
 ```bash
-void init         # Project scaffold
-void deploy       # Build + deploy to Void platform
-void db generate  # Migration SQL from Drizzle schema
-void db push      # Apply schema directly
-void db migrate   # Apply pending migrations
-void mcp          # Start MCP server (list_pages, get_page, search_docs)
-void secret put   # Set secrets
+npm run dev                  # wrangler dev — local worker on http://localhost:8789 (matches BETTER_AUTH_URL in .dev.vars; OAuth callback origin)
+npm run deploy               # wrangler deploy to Cloudflare
+npm test                     # vitest run (Workers pool, miniflare, real DO + D1)
+npm run test:watch           # interactive
+npx vitest run test/route.test.ts -t "creates a session"   # single test by name
+
+npm run db:generate          # drizzle-kit generate from src/db/schema.ts → drizzle/*.sql
+npm run db:migrate:local     # apply drizzle migrations to local D1
+npm run db:migrate:remote    # apply to remote D1 (needs CLOUDFLARE_API_TOKEN)
+npm run cf-typegen           # regenerate worker-configuration.d.ts from wrangler.jsonc
+npm run auth:generate        # regenerate src/db/auth-schema.ts from the auth.ts plugin set
 ```
 
-## `packages/chat` design source of truth
-The canonical target look for the chat UI is **`.sisyphus/design-reference/`** (user-provided, port verbatim):
-- `Thread.tsx` — assistant-ui shadcn-starter shell (warm layout, turn dividers / no assistant bubble, `.surface` user bubble, action bars, branch picker, `.surface-elevated` composer).
-- `theme.css` — brown-red "Vertical sheen" theme: shadcn tokens (light + `.dark`), `@theme inline`, body glow/grain, `.surface` / `.surface-elevated` / `.recessed-well` / `.code-pill`.
-- `README.md` — adoption notes. Target screenshots: `.sisyphus/evidence/reference/target-look-*.png`.
+`test/e2e/*.sh` are **manual** smoke scripts against a deployed env — not part of `npm test`.
+Modal-side Python: see `packages/modal-infra/README.md` (deploy with `modal deploy deploy.py`).
 
-The package keeps its custom `MessageRenderer` (streamdown + `@pierre/diffs` + 16 cards) wired into the shell; the 16 cards are rethemed to the warm tokens.
+## Always-on rules — read the block before editing the matching area
 
-## Migration Status
-Tracked in `.sisyphus/plans/void-migration-plan.md`. Current phase: **0 — Workflow Integration**.
+These small blocks in `.opencode/rules/` are imperatives (OpenCode loads them automatically;
+everyone else: read on the trigger). Violating them can break tenant isolation or desync the system.
 
-## Agent Instructions
-1. When asked about Cloudflare infrastructure, prefer Void patterns over raw Workers.
-2. When modifying `routes/`, use `defineHandler`/`defineMiddleware`.
-3. When adding new Cloudflare services, prefer Void's code-as-infrastructure over manual wrangler config.
-4. When in doubt about Void APIs, use the Void MCP server: `list_pages`, `get_page`, `search_docs`.
+| Rule block | Covers | Read when touching |
+|---|---|---|
+| `.opencode/rules/multi-tenant-invariants.md` | DO-ID format, `resolveContext` as sole org resolver, `RESERVED_SYSTEM_KEYS` merge order, per-tenant AES-GCM, GitHub-App tokens, log-no-secrets | auth, secrets, spawn/env-var build, DO routing, crypto, logging |
+| `.opencode/rules/provider-neutrality.md` | **no** default provider/model anywhere; `provider = model.split("/")[0]`; bare model → `"unknown"` never `"anthropic"` | model/provider routing, sandbox config, `bridge.py`/`entrypoint.py`/`types.py`, Modal API |
+| `.opencode/rules/cross-file-sync.md` | bridge protocol (both sides), duplicated Modal HMAC generator, generated files, `modal deploy deploy.py` only | bridge events, auth/env/DB schema, Modal auth/deploy |
+
+## Architecture (the parts that span multiple files)
+
+**Request → DO routing** (`src/index.ts`, the only Hono entry). DO ID is resolved per session:
+- Real session: D1 `session_index` row → DO ID `${organizationId}:${sessionId}`. **Load-bearing** — gives tenant isolation by construction (one org can't name another's DO).
+- Sandbox-only / no D1 row: DO ID `sandbox:${sessionId}` (smoke tests + sandbox-bridge handshake; auth happens in the DO via token-hash).
+- `resolveSessionAndDo()` + `requireAuth()` enforce caller `organizationId` == session's. The WS upgrade `GET /api/sessions/:id/ws` runs auth **inline** (the standard middleware path conflicts with the upgrade).
+
+**Auth precedence** (`requireAuth`): (1) `x-api-key` → Better Auth `apiKey` plugin (`referenceId`=userId, optional `metadata.organizationId`; membership re-checked every call) → (2) `Authorization: Bearer` → direct `session.token` lookup (fast path) → (3) cookie via `auth.api.getSession()`. **`resolveContext()` (`src/lib/resolve-context.ts`) is the single place that decides the `organizationId`** — valid `activeOrganizationId` or fail-closed; else earliest membership; no memberships → personal workspace auto-created.
+
+**Generated auth schema.** `src/db/auth-schema.ts` is generated by Better Auth from the plugin set in the root `auth.ts` stub (CLI-only). Change plugins in `src/lib/auth.ts` → **mirror in `auth.ts`** → `npm run auth:generate`. `src/db/app-schema.ts` is yours (`session_index`, `audit_log`, `tenant_secret`, env profiles, …). Both export through `src/db/schema.ts` (what drizzle-kit reads). **Never hand-edit `auth-schema.ts` or `worker-configuration.d.ts`.**
+
+**SessionDO** (`src/do/session-do.ts`) — one DO/session, hibernates when idle. Survives hibernation: a **private SQLite** (`session`, `participants`, `messages`, `events`, `artifacts`, `sandbox_state`, `ws_client_mapping`; `initSchema()` recreates idempotently), hibernation-safe WS (`ctx.acceptWebSocket()` + auto ping/pong), and alarms (exec timeout 5 min, heartbeat stale 1 min, connecting timeout 30 s, inactivity 30 min → snapshot/cleanup). The **FIFO queue** = `messages` rows (`pending|processing|completed|failed`); `processMessageQueue()` is the only dispatcher (short-circuits if any processing or no sandbox), called on message create, `execution_complete`, and sandbox connect. **Bridge handshake**: `auth_token_hash` (SHA-256) stored in `sandbox_state` before spawn; bridge presents bare token once, DO never re-sees it; sandbox WS carries `X-Sandbox-ID`. **Critical events** (`execution_complete`, `error`, `snapshot_ready`, `push_complete`, `push_error`) get an `ackId`, re-sent until ACKed. `POST /init` = idempotent prod session-init (`INSERT OR REPLACE`); `POST /start` = HTTP spawn trigger (fire-and-forget, 200 `spawning`); `?action=__init|__trigger_alarm|__set_processing_time` are **test-only** (`__` prefix).
+
+**Modal data plane glue** (`src/lib/`): `github-token-resolver.ts` (GitHub-App installation tokens, TTL-cached, 5-min margin — **always for clone/push, never user OAuth**); `secret-repo.ts`+`crypto.ts` (`tenant_secret`, per-tenant AES-GCM via HKDF of `ENCRYPTION_KEY`+`organization_id` — cross-tenant decrypt impossible); `mcp-config.ts` (validates user MCP configs — rejects shell metachars, path traversal, absolute paths); Modal HMAC = `Bearer <ts>.<HMAC-SHA256(MODAL_API_SECRET, ts)>` (`session-do.ts:generateModalToken`, **duplicated** in `cron/repo-image-build.ts` — keep in sync). In `spawnSandbox()`/`buildSandboxEnvVars()`, **system vars override user secrets** for `RESERVED_SYSTEM_KEYS` — **do not reorder this merge** (re-opens a privilege-escalation path).
+
+**Cron is currently dead.** `wrangler.jsonc` declares `0 2 * * *` and `src/cron/repo-image-build.ts` exports `handleRepoImageCron`, but `src/index.ts` only `export default app`. To wire it, the default export must become `{ fetch: app.fetch, scheduled: handleRepoImageCron }`. Wire it or drop the trigger — today it's a no-op.
+
+## Testing
+
+`@cloudflare/vitest-pool-workers` runs every test inside a real Workers isolate + miniflare. `vitest.config.ts` reads D1 migrations from `./drizzle`, so a new `db:generate` migration auto-applies in tests. Import from `cloudflare:test`: `SELF` (the worker — `SELF.fetch(...)`) and `env` (bindings — `env.SESSION_DO.idFromName(...)` for direct DO tests). Auth tests use the HTTP signup→cookie + `env.DB` seed pattern (shared factories in `test/helpers/auth.ts`; whole-project nets in `test/integration/`). Some legacy tests inline `SCHEMA_SQL` (older setup couldn't always run migrations) — new tests should rely on auto-applied migrations.
+
+## Packages monorepo (`packages/`)
+
+Two **vendored Python packages** (own `uv` locks; each has a `DEVIATIONS.md` for the namespace rename from upstream `background-agents-reference`):
+- `modal-infra/` — Modal app: `api_create_sandbox`/`api_warm_sandbox`/`api_snapshot_sandbox`/`api_restore_sandbox`/`api_health`, HMAC auth, GitHub-App token issuance, image defs. Deploy with `modal deploy deploy.py` (**never `modal deploy src/app.py`** — only `deploy.py`/`-m src` registers all modules).
+- `sandbox-runtime/` — runs **inside** the sandbox: supervisor entrypoint, bridge, OpenCode integration. Module `agent_coordinator_sandbox_runtime` (renamed from upstream `sandbox_runtime`).
+
+Bridge-protocol changes must land in **both** `packages/sandbox-runtime/` and `src/do/session-do.ts:processSandboxEvent` (see `cross-file-sync.md`).
+
+## Configuration
+
+- `wrangler.jsonc` `vars` — non-secret config (`BETTER_AUTH_URL`, `GITHUB_CLIENT_ID`, `GITHUB_APP_ID`, `ENCRYPTION_KEY`, `CONTROL_PLANE_URL`, `MODAL_API_URL`). The `ENCRYPTION_KEY` here is a **dev placeholder**; prod uses `wrangler secret put ENCRYPTION_KEY`.
+- Secrets — `BETTER_AUTH_SECRET`, `RESEND_API_KEY`, `GITHUB_CLIENT_SECRET`, `GITHUB_APP_PRIVATE_KEY`, `MODAL_API_SECRET`. Dev: `.dev.vars`. Prod: `wrangler secret put …`.
+- `drizzle.config.ts` — Drizzle `d1-http` driver; CLI needs `CLOUDFLARE_API_TOKEN`.
+- `tsconfig.json` — `@/*` → `./src/*` (rare; most code uses relative imports).
+
+## Repo conventions (beyond the always-on rule blocks)
+
+- **One auth resolver**: `resolveContext`. Never read `member` directly to infer the org.
+- **Audit writes are non-blocking**: `audit.log()` failures are caught and swallowed — never make the primary operation depend on audit success.
+- **`session-do.ts` is large (~1500+ lines) on purpose** — single actor; schema/queue/spawn/event-processing share private state. Add helpers inside the class; don't extract modules without a stable boundary.
+
+## Project skills — design-pack routing
+
+Five project-scoped skills in `.claude/skills/` encode the `docs/design/background-agent-platform/` contracts, mapped to the `docs/design/agent-architecture-review/` slices. Claude Code auto-loads by keyword; **other harnesses use this table** — read the skill's `SKILL.md` first when the work matches. They're thin pointers (checklist + one copy-into-`src/` starter artifact, **not wired into the build**); the design pack is the source of truth and `.opencode/rules/*.md` still owns the always-on invariants.
+
+| Working on… | Skill | Slice |
+|---|---|---|
+| spawn path, run creation/cancel, API-key minting, credential chain (`session-do.ts:doSpawn`, `src/index.ts`) | `governing-agent-runs` | 1–3 |
+| sandbox config, bridge protocol, LiteLLM gateway / virtual keys | `agent-run-contract` (+ `agent-run-contract.schema.ts`) | 6 |
+| adding/swapping a sandbox provider, lifecycle/heartbeat/cleanup | `provider-adapter-contract` (+ `sandbox-provider.ts`) | 7 |
+| `src/db/schema.ts`, migrations, run/event data placement (Postgres vs D1) | `tenant-data-boundary` (+ `agent-runs.schema.ts`, `adr-0001-*.md`) | 4 |
+| making a repo agent-runnable: env profiles, setup autodiscovery | `environment-profiles` | §06 |
+
+Skill management: use the **skill-freezer** skill to move skills in/out of cold storage (e.g. "pull in wiki skills", "freeze the ads stuff").
+
+## `packages/chat` — design source of truth
+
+Canonical target look = **`.sisyphus/design-reference/`** (port verbatim): `Thread.tsx` (assistant-ui shadcn shell — warm layout, turn dividers / no assistant bubble, `.surface` user bubble, action bars, branch picker, `.surface-elevated` composer), `theme.css` (brown-red "Vertical sheen": shadcn light+`.dark` tokens, `@theme inline`, body glow/grain, `.surface`/`.surface-elevated`/`.recessed-well`/`.code-pill`), `README.md` (adoption notes; target shots in `.sisyphus/evidence/reference/`). The package keeps its custom `MessageRenderer` (streamdown + `@pierre/diffs` + 16 cards) wired into the shell; the 16 cards are rethemed to the warm tokens.
+
+## Void framework
+
+This project is migrating from raw Hono-on-Workers to **[Void](https://void.cloud)** (a fullstack Vite plugin + CF deploy platform). Plan + phases: `.sisyphus/plans/void-migration-plan.md`. **Current phase: 0 — Workflow Integration** (config only). Phases: 0 workflow → 1 package migrations (chat already on Void) → 2 routes (`src/index.ts` → `routes/`) → 3 D1 (`c.env.DB` → `void/db`) → 4 SessionDO HTTP surface → 5 env/types → 6–7 deploy decision.
+
+**Principles**: new CF packages use Void from day one; existing code migrates one architectural layer at a time in an isolated git worktree, verified before merge; prefer `void/db|kv|queues|ai` over raw `c.env.*`. **Key fact: `defineHandler(c)` receives a standard Hono `Context`** — all `hono/*` and `@hono/*` packages, auth resolvers, streaming, and response helpers transfer unchanged; only the export pattern differs (`export const GET = defineHandler(...)` vs `app.get(...)`).
+
+```ts
+import { defineHandler } from 'void';
+import { db } from 'void/db';
+export const GET  = defineHandler(async (c) => ({ data: 'automatic JSON' }));
+export const POST = defineHandler.withValidator({ body: schema })(async (c, { body }) => {
+  await db.insert(table).values(body); return { ok: true };
+});
+```
+
+| File-routing | Purpose | | Binding import | Auto-provisions |
+|---|---|---|---|---|
+| `routes/api/…`, `[param].ts`, `[...catch].ts` | API + dynamic/catch-all | | `void/db` | D1 (typed Drizzle) |
+| `pages/` (`.tsx` + `.server.ts`) | SSR pages + loader/action | | `void/kv` | KV (typed JSON) |
+| `middleware/` | `defineMiddleware` | | `void/storage` | R2 (`put/get/delete`) |
+| `crons/` | `export const cron='0 * * * *'` + `defineScheduled` | | `void/ai` | Workers AI + BYOK |
+| `queues/` | `defineQueue<{…}>` | | `void/queues` | Queue producer |
+| `routes/*.ws.ts` | `defineRoom`/`defineWebSocket` (DOs) | | `void/env` | schema-validated env |
+
+CLI: `void init | deploy | db generate|push|migrate | secret put | mcp`. Env: declare every key in root `env.ts` via `defineEnv({...})` from `void/env`; read via `import { env } from "void/env"`; `VITE_*` prefix exposes to client. `void prepare` regenerates `.void/*.d.ts` (run in CI before typecheck). Rewrites/redirects: `void.json` `routing.*` or `public/_redirects`; dynamic via `c.rewrite()` in middleware. Logs: route app errors through `import { logger } from "void/log"` (`.error/.warn/.info`) or `console.*` so Cloudflare Tail / `void project logs` see them. **Full API**: `node_modules/void/docs/`, the `void` skill, or the Void MCP (`list_pages`, `get_page`, `search_docs`). When adding CF services, prefer Void code-as-infrastructure over manual wrangler config.
+
+## Deeper references (load on demand)
+
+- `docs/references/01-…05.md` — the "why" behind the DO, spawn flow, bridge protocol, event flow.
+- `docs/consumer-saas-example.md` — downstream consumer pattern.
+- `docs/design/background-agent-platform/` — target design pack; `docs/design/agent-architecture-review/` — as-built gap analysis.
+- `.sisyphus/plans/void-migration-plan.md` — full Void migration plan.
+- `packages/*/README.md` + `packages/*/DEVIATIONS.md` — Modal/sandbox specifics + the upstream rename.
+- `node_modules/void/docs/` — full Void API.

@@ -1,7 +1,7 @@
 # Multi-Tenant Isolation — Invariants
 
 Load-bearing. Violating any of these can leak data across tenants. If a change touches
-one, stop and re-verify isolation before merging. These distill `CLAUDE.md` into
+one, stop and re-verify isolation before merging. These distill `AGENTS.md` into
 imperatives — they don't replace it; read it for the "why."
 
 ## Identity & routing

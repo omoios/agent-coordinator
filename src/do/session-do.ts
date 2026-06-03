@@ -6,7 +6,7 @@ import { eq, and } from "drizzle-orm";
 import { isRepoEntitled } from "../lib/repo-entitlement";
 import { providerUsage } from "../db/app-schema";
 import { createSecretRepo, type AccessPrincipal } from "../lib/secret-repo";
-import { createAuditLogger, AuditActions } from "../lib/audit";
+import { createAuditLogger, buildSandboxStartedAudit } from "../lib/audit";
 import { member } from "../db/auth-schema";
 import {
   owner as ownerRole,
@@ -2017,23 +2017,17 @@ export class SessionDO implements DurableObject {
         provider_object_id: result.providerObjectId ?? null,
       });
 
-      // Audit the sandbox start. Non-blocking (logAsync swallows). Gated on a
-      // real org + actor: auditLog.user_id is NOT NULL with an FK to user.id, so
-      // an api-key-only run (actor_user_id null) or a sandbox:* smoke session
-      // (no org) would otherwise FK-violate and the row would be silently
-      // dropped — skip those rather than attempt a doomed insert.
-      if (session.organization_id && session.actor_user_id) {
-        createAuditLogger(createDb(env.DB)).logAsync({
-          organizationId: session.organization_id,
-          userId: session.actor_user_id,
-          action: AuditActions.SANDBOX_STARTED,
-          targetType: "session",
-          targetId: session.id,
-          metadata: JSON.stringify({
-            sandbox_id: this.sandboxId ?? null,
-            provider_object_id: result.providerObjectId ?? null,
-          }),
-        });
+      // Audit the sandbox start. Non-blocking (logAsync swallows). The gate +
+      // no-leak metadata live in buildSandboxStartedAudit (pure, unit-tested):
+      // it returns null for an api-key-only run (actor null) or a sandbox:*
+      // smoke session (no org), which would FK-violate audit_log.user_id.
+      const sandboxStarted = buildSandboxStartedAudit({
+        session,
+        sandboxId: this.sandboxId,
+        providerObjectId: result.providerObjectId,
+      });
+      if (sandboxStarted) {
+        createAuditLogger(createDb(env.DB)).logAsync(sandboxStarted);
       }
 
       this.scheduleAlarm(now + CONNECTING_TIMEOUT_MS);

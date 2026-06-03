@@ -2,7 +2,7 @@
 
 This backend is provider-neutral by design: there is **no** default model or provider at
 any layer. Re-introducing one — Anthropic especially — is a regression. Guard against it.
-(Distilled from the multi-tenant model work; see `CLAUDE.md` for context.)
+(Distilled from the multi-tenant model work; see `AGENTS.md` for context.)
 
 ## Rules
 - Never hardcode a provider or model default. If no model is specified, surface the error

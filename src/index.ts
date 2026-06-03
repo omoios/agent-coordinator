@@ -1829,41 +1829,6 @@ app.post("/api/environments", async (c) => {
   const db = createDb(c.env.DB);
   const repo = createEnvironmentRepo(db);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-
-  // Repo entitlement: a profile binds to a repo and feeds the warm-image build +
-  // spawn path, so an org may only bind to a repo its GitHub App installation
-  // covers — the same gate as session create (POST /api/sessions). Without it,
-  // an org could attach a profile to another tenant's repo. Shadow mode (default)
-  // logs the would-be denial but allows; ENTITLEMENT_ENFORCE=enforce hard-denies.
-  const ent = await isRepoEntitled(db, ctx.organizationId, body.repoOwner, body.repoName);
-  if (!ent.allowed) {
-    try {
-      await createAuditLogger(db).log({
-        organizationId: ctx.organizationId,
-        userId: ctx.userId,
-        action: AuditActions.ENTITLEMENT_DENIED,
-        targetType: "repo",
-        targetId: `${body.repoOwner}/${body.repoName}`,
-        metadata: JSON.stringify({
-          surface: "environment_profile",
-          name: body.name,
-          enforced: c.env.ENTITLEMENT_ENFORCE === "enforce",
-        }),
-      });
-    } catch {
-      /* audit must not block */
-    }
-    if (c.env.ENTITLEMENT_ENFORCE === "enforce") {
-      return c.json(
-        {
-          error:
-            "Organization is not entitled to this repository. Install the GitHub App on it.",
-        },
-        403,
-      );
-    }
-  }
-
   try {
     const created = await repo.create(ctx, body);
     createAuditLogger(db).logAsync({

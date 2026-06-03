@@ -71,3 +71,35 @@ export function createAuditLogger(db: DrizzleD1Database<Schema>) {
     },
   };
 }
+
+/** Inputs the sandbox.started audit needs from the DO session + spawn result. */
+export type SandboxStartedInput = {
+  session: { id: string; organization_id?: string | null; actor_user_id?: string | null };
+  sandboxId?: string | null;
+  providerObjectId?: string | null;
+};
+
+/**
+ * Build the `sandbox.started` audit event, or `null` when the row MUST be
+ * skipped. Gated on a real org + actor because `audit_log.user_id` is NOT NULL
+ * with an FK to `user.id`: an api-key-only run (actor_user_id null) or a
+ * `sandbox:*` smoke session (no org) would FK-violate, so we drop the row
+ * rather than attempt a doomed insert. The metadata carries only ids — never a
+ * token or credential. Pure + exported so the gate and the no-leak shape are
+ * unit-testable without driving a live sandbox spawn.
+ */
+export function buildSandboxStartedAudit(input: SandboxStartedInput): AuditEvent | null {
+  const { session } = input;
+  if (!session.organization_id || !session.actor_user_id) return null;
+  return {
+    organizationId: session.organization_id,
+    userId: session.actor_user_id,
+    action: AuditActions.SANDBOX_STARTED,
+    targetType: "session",
+    targetId: session.id,
+    metadata: JSON.stringify({
+      sandbox_id: input.sandboxId ?? null,
+      provider_object_id: input.providerObjectId ?? null,
+    }),
+  };
+}

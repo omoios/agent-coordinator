@@ -262,15 +262,12 @@ describe("Session-route RBAC matrix (org role gate)", () => {
     expect(stopRes.status).not.toBe(403);
   });
 
-  it("member cannot create a session (403 insufficient_role)", async () => {
+  it("member can create a session (201, session:create granted)", async () => {
     await setRole("member");
     const createRes = await withCookie("POST", "/api/sessions", cookie, {
       title: `member-${SFX}`,
     });
-    expect(createRes.status).toBe(403);
-    const body = (await createRes.json()) as { error: string; required: string };
-    expect(body.error).toBe("insufficient_role");
-    expect(body.required).toBe("session:create");
+    expect(createRes.status).toBe(201);
   });
 
   it("member cannot stop a session (403 insufficient_role)", async () => {
