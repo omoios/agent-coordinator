@@ -1,12 +1,12 @@
-import type { RunRow } from "@agent-coordinator/sdk";
-import { Check, FileText } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
+import { useState } from "react";
 import { useParams } from "@void/react";
+import { toast } from "sonner";
+import { Check, FileText } from "lucide-react";
 import { AppShell, PageBody } from "@/components/app-shell";
-import { useRunsStore } from "@/store/runs-store";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
 import {
   Card,
   CardContent,
@@ -31,9 +31,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { findRun, type DemoRun, type RunStatus } from "@/lib/demo-data";
+import { findRun } from "@/lib/demo-data";
 
 const CHANGED_FILES = ["checkout/session.ts", "checkout.test.ts", "package.json"];
 
@@ -61,72 +59,12 @@ function CheckRow({ label }: { label: string }) {
   );
 }
 
-function mapStatus(status: string): RunStatus {
-  switch (status) {
-    case "running":
-      return "running";
-    case "awaiting_approval":
-      return "awaiting approval";
-    case "pr_opened":
-    case "pr_created":
-      return "PR opened";
-    case "passed":
-      return "passed";
-    case "completed":
-      return "completed";
-    case "failed":
-      return "failed";
-    default:
-      return "completed";
-  }
-}
-
-function adaptRunToDisplay(run: RunRow): DemoRun {
-  const repoOwner = run.repoOwner ?? "unknown";
-  const repoName = run.repoName ?? "unknown";
-  const runtime = run.runtimeMs
-    ? `${Math.floor(run.runtimeMs / 60000)}m ${Math.floor((run.runtimeMs % 60000) / 1000)}s`
-    : "-";
-
-  return {
-    id: run.runId,
-    time: new Date(run.createdAt).toLocaleTimeString(),
-    task: run.repoName || "Unknown",
-    repo: `${repoOwner}/${repoName}`,
-    actor: run.actorUserId || "system",
-    status: mapStatus(run.status),
-    cost: run.modelSpendUsd ? `$${run.modelSpendUsd.toFixed(2)}` : "-",
-    environment: run.sandboxProvider || "default",
-    sandbox: run.sandboxProvider || "modal",
-    modelMode: "default",
-    runtime,
-    results: [{ label: "Status", ok: run.status === "completed" || run.status === "passed" }],
-    artifacts: run.traceId ? [run.traceId] : [],
-  };
-}
-
 export default function RunReviewPage() {
   const { id } = useParams<{ id: string }>();
-  const { items, fetchRun, loading } = useRunsStore();
+  const run = findRun(id);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const isRealMode = import.meta.env.VITE_CHAT_MODE === "real";
 
-  useEffect(() => {
-    if (!isRealMode || !id) return;
-    void fetchRun(id);
-  }, [fetchRun, id]);
-
-  const run = useMemo(() => {
-    if (!id) return undefined;
-    if (!isRealMode) return findRun(id);
-
-    const storeRun = items[id];
-    return storeRun ? adaptRunToDisplay(storeRun) : undefined;
-  }, [id, items]);
-
-  const shouldShowNotFound = !run && (!isRealMode || !loading);
-
-  if (shouldShowNotFound) {
+  if (!run) {
     return (
       <AppShell active="runs" title="Draft PR review">
         <PageBody>
@@ -164,7 +102,7 @@ export default function RunReviewPage() {
           <CardHeader>
             <CardTitle>Draft PR: Fix checkout session expiry</CardTitle>
             <CardDescription>
-              Run #{run?.id} · {run?.repo ?? '-'}
+              Run #{run.id} · {run.repo}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -197,11 +135,11 @@ export default function RunReviewPage() {
             </CardHeader>
             <CardContent className="flex flex-col gap-1">
               {CHANGED_FILES.map((f) => (
-                 <a
-                   key={f}
-                   href={`/runs/${run?.id ?? id}/review#${encodeURIComponent(f)}`}
-                   className="rounded-md px-2 py-1.5 font-mono text-xs hover:bg-accent"
-                 >
+                <a
+                  key={f}
+                  href="#"
+                  className="rounded-md px-2 py-1.5 font-mono text-xs hover:bg-accent"
+                >
                   {f}
                 </a>
               ))}

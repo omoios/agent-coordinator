@@ -29,8 +29,6 @@ import { cn } from "@/lib/utils";
 import { useEnvironmentsStore } from "@/store/environments-store";
 import { useReposStore } from "@/store/repos-store";
 
-// ---- Permissions placeholder data -----------------------------------------
-
 type ModeKey = "readonly" | "suggest" | "draftPr" | "readyPr" | "autoMerge";
 
 const AGENT_MODES: { key: ModeKey; label: string; hint: string }[] = [
@@ -305,8 +303,6 @@ function PermissionsTab() {
 	);
 }
 
-// ---- Environment tab -------------------------------------------------------
-
 function CommandList({
 	title,
 	commands,
@@ -459,8 +455,6 @@ function EnvironmentTab({ env }: { env: DemoEnvironmentShape }) {
 	);
 }
 
-// ---- Lightweight placeholder tabs ------------------------------------------
-
 function ManagedElsewhereTab({ what, href }: { what: string; href: string }) {
 	return (
 		<Card>
@@ -493,8 +487,6 @@ function ComingSoonTab({ what }: { what: string }) {
 		</Empty>
 	);
 }
-
-// ---- Page ------------------------------------------------------------------
 
 export default function RepoSettingsPage() {
 	const { id } = useParams<{ id: string }>();

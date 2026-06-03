@@ -14,8 +14,6 @@ import { initCrossTabSync } from "../src/lib/cross-tab-sync.js";
 import "../src/styles.css";
 
 export default function RootLayout({ children }: { children: ReactNode }) {
-	// ── Cross-tab sync: BroadcastChannel + storage events ──
-	// Initialised once per tab; cleans up on unmount / HMR.
 	useEffect(() => {
 		const cleanup = initCrossTabSync();
 		return () => cleanup();

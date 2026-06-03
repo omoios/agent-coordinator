@@ -14,8 +14,6 @@ export type {
   RunDetail,
 } from "./generated/contracts.js";
 
-// ── SDK-only convenience types ────────────────────────────────────────
-
 export type RepoSpec =
   | string
   | { owner: string; name: string; branch?: string };

@@ -33,12 +33,6 @@ export class EventsClient {
   private connected = false;
   private mockMode = false;
 
-  /**
-   * Connect to the platform events websocket.
-   *
-   * URL is the control plane base URL (for example http://localhost:8789).
-   * The method upgrades to WS on /api/events/ws with ?key= authentication.
-   */
   connect(url: string, apiKey: string): void {
     const normalizedUrl = this.normalizeBaseUrl(url);
     const shouldReconnect =

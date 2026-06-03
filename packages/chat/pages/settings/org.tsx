@@ -21,8 +21,6 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 
-// TODO: Fetch org info from Better Auth org API — currently static
-
 const ORG = {
 	name: "Automation Workz",
 	plan: "demo",
