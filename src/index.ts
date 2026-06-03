@@ -7,12 +7,12 @@ import { resolveContext } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
 import { createAuditLogger, AuditActions, buildApprovalGrantedAudit } from "./lib/audit";
 import { isLocalDevEnvironment } from "./lib/debug-action-gate";
-import { createDb } from "./db/schema";
 import { withPgDb } from "./db/pg/client";
+import { getPgDb } from "./db/pg/pool";
 import { agentRuns, agentRunEvents, agentRunApprovals, environmentProfile } from "./db/pg/schema";
-import { user, organization, member, team, session as sessionTable, invitation, account, apikey } from "./db/auth-schema";
+import { user, organization, member, team, session as sessionTable, invitation, account, apikey } from "./db/pg/auth-schema";
 import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
-import { auditLog, githubInstallation, installationRepository } from "./db/app-schema";
+import { auditLog, githubInstallation, installationRepository } from "./db/pg/app-schema";
 import { SessionDO } from "./do/session-do";
 import { createSecretRepo, parseRepoSlug, parseExcludedRepos, type ScopeType } from "./lib/secret-repo";
 import { owner as ownerRole, admin as adminRole, member as memberRole } from "./lib/permissions";
@@ -211,7 +211,7 @@ app.get("/health/db", async (c) => {
 
 app.all("/api/auth/*", async (c) => {
   const auth = createAuth({
-    DB: c.env.DB,
+    HYPERDRIVE: c.env.HYPERDRIVE,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
     RESEND_API_KEY: c.env.RESEND_API_KEY,
@@ -233,7 +233,7 @@ async function requireAuth(
   if (apiKeyHeader) {
     try {
       const auth = createAuth({
-        DB: c.env.DB,
+        HYPERDRIVE: c.env.HYPERDRIVE,
         BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
         BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
         RESEND_API_KEY: c.env.RESEND_API_KEY,
@@ -267,7 +267,7 @@ async function requireAuth(
           ? metadata.organizationId
           : undefined;
 
-        const db = createDb(c.env.DB);
+        const db = getPgDb(c.env.HYPERDRIVE.connectionString);
         let resolvedOrgId: string | undefined = orgIdFromKey;
         if (resolvedOrgId) {
           const m = await db.query.member.findFirst({
@@ -314,7 +314,7 @@ async function requireAuth(
   if (authorization?.startsWith("Bearer ")) {
     try {
       const tokenValue = authorization.slice(7);
-      const db = createDb(c.env.DB);
+      const db = getPgDb(c.env.HYPERDRIVE.connectionString);
       const sessionRow = await db.query.session.findFirst({
         where: eq(sessionTable.token, tokenValue),
       });
@@ -338,7 +338,7 @@ async function requireAuth(
   }
 
   const auth = createAuth({
-    DB: c.env.DB,
+    HYPERDRIVE: c.env.HYPERDRIVE,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
     RESEND_API_KEY: c.env.RESEND_API_KEY,
@@ -358,7 +358,7 @@ async function requireAuth(
     const authorization = c.req.header("Authorization");
     if (authorization?.startsWith("Bearer ")) {
       const tokenValue = authorization.slice(7);
-      const db = createDb(c.env.DB);
+      const db = getPgDb(c.env.HYPERDRIVE.connectionString);
       const sessionRow = await db.query.session.findFirst({
         where: eq(sessionTable.token, tokenValue),
       });
@@ -409,7 +409,7 @@ async function requireCapability(
 ): Promise<Response | undefined> {
   const organizationId = c.get("organizationId");
   const userId = c.get("userId");
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const membership = await db.query.member.findFirst({
     where: and(eq(member.organizationId, organizationId), eq(member.userId, userId)),
   });
@@ -425,7 +425,7 @@ async function requireCapability(
 async function callerRoleGrants(
   c: Context<{ Bindings: Bindings; Variables: Variables }>,
 ): Promise<Record<string, readonly string[]> | undefined> {
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const membership = await db.query.member.findFirst({
     where: and(eq(member.organizationId, c.get("organizationId")), eq(member.userId, c.get("userId"))),
   });
@@ -555,7 +555,7 @@ app.post("/api/me/api-key", async (c) => {
   }
 
   const auth = createAuth({
-    DB: c.env.DB,
+    HYPERDRIVE: c.env.HYPERDRIVE,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
     RESEND_API_KEY: c.env.RESEND_API_KEY,
@@ -597,7 +597,7 @@ app.post("/api/me/api-key", async (c) => {
         });
         // Roll back the orphaned (policy-less) key so it can never be used unrestricted.
         try {
-          await createDb(c.env.DB).delete(apikey).where(eq(apikey.id, result.id));
+          await getPgDb(c.env.HYPERDRIVE.connectionString).delete(apikey).where(eq(apikey.id, result.id));
         } catch {
           // best-effort; the error response below tells the caller the key is unusable
         }
@@ -616,7 +616,7 @@ app.post("/api/me/api-key", async (c) => {
     // Audit the mint (key id + granted scopes only — NEVER the key value).
     // Awaited-but-swallowed so a logging failure cannot fail a successful mint.
     try {
-      await createAuditLogger(createDb(c.env.DB), c.get("correlation")?.trace_id).log({
+      await createAuditLogger(getPgDb(c.env.HYPERDRIVE.connectionString), c.get("correlation")?.trace_id).log({
         organizationId,
         userId,
         action: AuditActions.KEY_CREATED,
@@ -657,7 +657,7 @@ app.post("/api/me/api-key", async (c) => {
 
 function buildAuth(c: Context<{ Bindings: Bindings; Variables: Variables }>) {
   return createAuth({
-    DB: c.env.DB,
+    HYPERDRIVE: c.env.HYPERDRIVE,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
     RESEND_API_KEY: c.env.RESEND_API_KEY,
@@ -699,7 +699,7 @@ app.get("/api/me/github", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
   const userId = c.get("userId");
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const rows = await db
     .select({
       accountId: account.accountId,
@@ -801,7 +801,7 @@ async function resolveSessionAndDo(
 ): Promise<
   { doStub: DurableObjectStub; response: undefined } | { doStub: undefined; response: Response }
 > {
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const repo = createSessionRepo(db);
   const sessionRow = await repo.getOrgBySessionId(sessionId);
 
@@ -924,7 +924,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
   if (isSandbox) {
     // Look up the session in D1 to find the org ID so we route to the
     // same DO as the client (ensuring messages can flow client → sandbox).
-    const db = createDb(c.env.DB);
+    const db = getPgDb(c.env.HYPERDRIVE.connectionString);
     const repo = createSessionRepo(db);
     const sessionRow = await repo.getOrgBySessionId(sessionId);
     if (sessionRow) {
@@ -941,7 +941,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
   // 1. Resolve auth inline (NOT via requireAuth — it conflicts with WS upgrade).
   //    Precedence matches requireAuth: x-api-key → Bearer → cookie session.
   const auth = createAuth({
-    DB: c.env.DB,
+    HYPERDRIVE: c.env.HYPERDRIVE,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
     RESEND_API_KEY: c.env.RESEND_API_KEY,
@@ -984,7 +984,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
           ? metadata.organizationId
           : undefined;
 
-        const db = createDb(c.env.DB);
+        const db = getPgDb(c.env.HYPERDRIVE.connectionString);
         let candidateOrgId: string | undefined = orgIdFromKey;
         if (candidateOrgId) {
           const m = await db.query.member.findFirst({
@@ -1035,7 +1035,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
       const authorization = c.req.header("Authorization");
       if (authorization?.startsWith("Bearer ")) {
         const tokenValue = authorization.slice(7);
-        const db = createDb(c.env.DB);
+        const db = getPgDb(c.env.HYPERDRIVE.connectionString);
         const sessionRow = await db.query.session.findFirst({
           where: eq(sessionTable.token, tokenValue),
         });
@@ -1074,7 +1074,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
   if (roleError) return roleError;
 
   // 2. Verify session exists and belongs to org (defense in depth / cross-org protection).
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const repo = createSessionRepo(db);
   const sessionRow = await repo.getById(sessionId, resolvedOrgId);
   if (!sessionRow) return c.json({ error: "Session not found" }, 404);
@@ -1091,7 +1091,7 @@ app.get("/api/sessions", async (c) => {
   const scopeError = requireScope("sessions:read")(c);
   if (scopeError) return scopeError;
 
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const repo = createSessionRepo(db);
   const rows = await repo.listByOrg(c.get("organizationId"));
   return c.json(rows);
@@ -1241,7 +1241,7 @@ app.post("/api/runs/:id/approval", async (c) => {
     });
     if (approvalAudit) {
       try {
-        await createAuditLogger(createDb(c.env.DB), c.get("correlation")?.trace_id).log(approvalAudit);
+        await createAuditLogger(getPgDb(c.env.HYPERDRIVE.connectionString), c.get("correlation")?.trace_id).log(approvalAudit);
       } catch {
         // audit must not block the approval
       }
@@ -1294,7 +1294,7 @@ app.post("/api/sessions", async (c) => {
 
   let entitledInstallationId: number | undefined;
   try {
-    const db = createDb(c.env.DB);
+    const db = getPgDb(c.env.HYPERDRIVE.connectionString);
 
     // Repo entitlement: the org must have a GitHub App installation covering this
     // repo (source of truth that "this is the dev's own code"). Shadow mode
@@ -1451,7 +1451,7 @@ app.get("/api/sessions/:id", async (c) => {
   const scopeError = requireScope("sessions:read")(c);
   if (scopeError) return scopeError;
   const id = c.req.param("id");
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const repo = createSessionRepo(db);
   const row = await repo.getById(id, c.get("organizationId"));
   if (!row) return c.json({ error: "Session not found" }, 404);
@@ -1478,7 +1478,7 @@ app.patch("/api/sessions/:id", async (c) => {
     return c.json({ error: "No fields to update" }, 400);
   }
 
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const repo = createSessionRepo(db);
   const row = await repo.updateById(
     { userId: c.get("userId"), organizationId: c.get("organizationId") },
@@ -1497,7 +1497,7 @@ app.delete("/api/sessions/:id", async (c) => {
   const roleError = await requireCapability(c, "session", "delete");
   if (roleError) return roleError;
   const id = c.req.param("id");
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const repo = createSessionRepo(db);
   const deleted = await repo.deleteById(
     { userId: c.get("userId"), organizationId: c.get("organizationId") },
@@ -1544,7 +1544,7 @@ app.get("/api/audit", async (c) => {
 
   const organizationId = c.get("organizationId");
   const userId = c.get("userId");
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
 
   const membership = await db.query.member.findFirst({
     where: and(
@@ -1574,7 +1574,7 @@ app.get("/api/secrets", async (c) => {
   if (roleError) return roleError;
 
   try {
-    const db = createDb(c.env.DB);
+    const db = getPgDb(c.env.HYPERDRIVE.connectionString);
     const secretRepo = createSecretRepo(db);
     const repoParam = c.req.query("repo");
     const scopeParam = c.req.query("scope") as string | undefined;
@@ -1646,7 +1646,7 @@ app.put("/api/secrets/:key", async (c) => {
     organizationId: c.get("organizationId"),
   };
 
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const secretRepo = createSecretRepo(db);
 
   const repoParam = c.req.query("repo");
@@ -1777,7 +1777,7 @@ app.delete("/api/secrets/:key", async (c) => {
   const roleError = await requireCapability(c, "secret", "delete");
   if (roleError) return roleError;
 
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const secretRepo = createSecretRepo(db);
 
   const repoParam = c.req.query("repo");
@@ -1912,7 +1912,7 @@ app.post("/api/environments", async (c) => {
 
   const conn = c.env.HYPERDRIVE?.connectionString;
   if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   // Team binding lives in D1 (auth DB); validate it belongs to this org.
   if (body.teamId) {
@@ -1977,7 +1977,7 @@ app.put("/api/environments/:id", async (c) => {
 
   const conn = c.env.HYPERDRIVE?.connectionString;
   if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   // Team binding lives in D1 (auth DB); validate it belongs to this org.
   if (body.teamId) {
@@ -2019,7 +2019,7 @@ app.delete("/api/environments/:id", async (c) => {
 
   const conn = c.env.HYPERDRIVE?.connectionString;
   if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   const ok = await withPgDb(conn, (pg) => createEnvironmentRepo(pg).remove(ctx, c.req.param("id")));
   if (!ok) return c.json({ error: "Environment not found" }, 404);
@@ -2047,7 +2047,7 @@ app.get("/api/environments/:id/secret-status", async (c) => {
 
   const conn = c.env.HYPERDRIVE?.connectionString;
   if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   const env = await withPgDb(conn, (pg) => createEnvironmentRepo(pg).get(ctx, c.req.param("id")));
   if (!env) return c.json({ error: "Environment not found" }, 404);
@@ -2130,7 +2130,7 @@ app.post("/api/environments/:id/validate", async (c) => {
 
   // Worker is the secret authority — compute which required secrets resolve for
   // this repo (org-level + repo-scoped), and pass that to Modal to echo back.
-  const allSecrets = await createSecretRepo(createDb(c.env.DB)).list(ctx);
+  const allSecrets = await createSecretRepo(getPgDb(c.env.HYPERDRIVE.connectionString)).list(ctx);
   const slug = `${env.repoOwner}/${env.repoName}`;
   const available = new Set<string>();
   for (const s of allSecrets) {
@@ -2280,7 +2280,7 @@ app.post("/internal/environment-validation-callback", async (c) => {
 
 app.get("/accept-invitation/:id", async (c) => {
   const auth = createAuth({
-    DB: c.env.DB,
+    HYPERDRIVE: c.env.HYPERDRIVE,
     BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
     RESEND_API_KEY: c.env.RESEND_API_KEY,
@@ -2291,7 +2291,7 @@ app.get("/accept-invitation/:id", async (c) => {
   });
 
   const id = c.req.param("id");
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
 
   const htmlPage = (title: string, message: string, isSuccess: boolean) => `
 <!DOCTYPE html>
@@ -2500,7 +2500,7 @@ app.get("/api/github/setup", async (c) => {
 
   const organizationId = c.get("organizationId");
   const userId = c.get("userId");
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const creds = { appId: c.env.GITHUB_APP_ID, privateKey: c.env.GITHUB_APP_PRIVATE_KEY };
 
   // A successful read proves our App owns this installation.
@@ -2633,7 +2633,7 @@ app.post("/api/webhooks/github", async (c) => {
   }
 
   const eventType = c.req.header("x-github-event");
-  const db = createDb(c.env.DB);
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   try {
     const outcome = await handleGithubWebhookEvent(
       db,

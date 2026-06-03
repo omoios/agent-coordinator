@@ -1,6 +1,5 @@
-import type { DrizzleD1Database } from "drizzle-orm/d1";
-import type { Schema } from "../db/schema";
-import { auditLog } from "../db/app-schema";
+import type { PgDatabase } from "../db/pg/pool";
+import { auditLog } from "../db/pg/app-schema";
 
 export type AuditEvent = {
   organizationId: string;
@@ -54,7 +53,7 @@ export type AuditAction = (typeof AuditActions)[keyof typeof AuditActions];
  *   logger writes (pass `c.get("correlation")?.trace_id` at a request handler).
  *   A per-event `traceId` overrides it; both default to null.
  */
-export function createAuditLogger(db: DrizzleD1Database<Schema>, traceId?: string | null) {
+export function createAuditLogger(db: PgDatabase, traceId?: string | null) {
   return {
     async log(event: AuditEvent): Promise<void> {
       await db.insert(auditLog).values({

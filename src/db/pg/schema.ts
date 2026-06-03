@@ -243,6 +243,8 @@ export const environmentProfileVersion = pgTable(
       .references(() => environmentProfile.id, { onDelete: "cascade" }),
     version: integer("version").notNull(),
     snapshotJson: text("snapshot_json").notNull(),
+    /** Modal Image ID of the pre-built composite image (user base + agent runtime layer). Set after a successful validation composite build; null if none was requested or the build failed. */
+    providerImageId: text("provider_image_id"),
     createdByUserId: text("created_by_user_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },

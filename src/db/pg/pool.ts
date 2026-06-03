@@ -1,6 +1,6 @@
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool, type PoolConfig } from "pg";
-import * as pgSchema from "./schema";
+import * as pgSchema from "./index";
 
 // ---------------------------------------------------------------------------
 // Pooled Postgres client for Cloudflare Workers

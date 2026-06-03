@@ -1,6 +1,6 @@
 import { eq, and, asc } from "drizzle-orm";
-import { createDb } from "../db/schema";
-import { member, organization, team, teamMember } from "../db/auth-schema";
+import { getPgDb } from "../db/pg/pool";
+import { member, organization, team, teamMember } from "../db/pg/auth-schema";
 import { createLogger } from "./logger";
 
 const log = createLogger("resolve-context");
@@ -12,12 +12,12 @@ export type AppContext = {
 };
 
 export async function resolveContext(
-  env: { DB: D1Database },
+  env: { HYPERDRIVE: { connectionString: string } },
   userId: string,
   activeOrganizationId?: string | null,
   activeTeamId?: string | null,
 ): Promise<AppContext> {
-  const db = createDb(env.DB);
+  const db = getPgDb(env.HYPERDRIVE.connectionString);
 
   async function withTeam(organizationId: string): Promise<AppContext> {
     if (activeTeamId == null) return { userId, organizationId };

@@ -2,7 +2,8 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin, organization } from "better-auth/plugins";
 import { apiKey } from "@better-auth/api-key";
-import { createDb, authSchema } from "../db/schema";
+import { getPgDb } from "../db/pg/pool";
+import * as authSchema from "../db/pg/auth-schema";
 import { Resend } from "resend";
 import { createLogger } from "./logger";
 import { ac, owner, admin as adminRole, member as memberRole } from "./permissions";
@@ -10,7 +11,7 @@ import { ac, owner, admin as adminRole, member as memberRole } from "./permissio
 const log = createLogger("auth");
 
 export function createAuth(env: {
-  DB: D1Database;
+  HYPERDRIVE: Hyperdrive;
   BETTER_AUTH_SECRET: string;
   BETTER_AUTH_URL: string;
   RESEND_API_KEY: string;
@@ -21,7 +22,7 @@ export function createAuth(env: {
    *  OAuth `callbackURL` redirect so social sign-in can return to the SPA. */
   ALLOWED_ORIGINS?: string;
 }) {
-  const db = createDb(env.DB);
+  const db = getPgDb(env.HYPERDRIVE.connectionString);
 
   let auth: { api: Record<string, unknown> };
 
@@ -41,7 +42,7 @@ export function createAuth(env: {
     baseURL: env.BETTER_AUTH_URL,
     trustedOrigins,
     database: drizzleAdapter(db, {
-      provider: "sqlite",
+      provider: "pg",
       schema: authSchema,
     }),
     plugins: [

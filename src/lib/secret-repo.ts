@@ -1,14 +1,13 @@
 import { eq, and, sql, isNull, isNotNull, desc, inArray } from "drizzle-orm";
-import type { DrizzleD1Database } from "drizzle-orm/d1";
+import type { PgDatabase } from "../db/pg/pool";
 import {
   tenantSecret,
   secretVersion,
   secretAccessPolicy,
-} from "../db/app-schema";
+} from "../db/pg/app-schema";
 import { encrypt, decrypt, decryptWithFallback, SecretError, PROVIDER_API_KEYS } from "./crypto";
 import type { Logger } from "./logger";
 import type { AppContext } from "./resolve-context";
-import type { Schema } from "../db/schema";
 
 /**
  * Read filter: a secret is live unless explicitly `disabled`/`revoked`. A NULL
@@ -204,7 +203,7 @@ export type SecretRepoOptions = {
 };
 
 export function createSecretRepo(
-  db: DrizzleD1Database<Schema>,
+  db: PgDatabase,
   options?: SecretRepoOptions,
 ) {
   /**
@@ -515,7 +514,7 @@ export function createSecretRepo(
           status: true,
         },
       });
-      return rows;
+      return rows as SecretListItem[];
     },
 
     /**

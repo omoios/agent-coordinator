@@ -11,9 +11,8 @@
  * so an "unclaimed" installation is a no-op until its admin completes Setup.
  */
 import { and, eq } from "drizzle-orm";
-import type { DrizzleD1Database } from "drizzle-orm/d1";
-import type { Schema } from "../db/schema";
-import { githubInstallation, installationRepository } from "../db/app-schema";
+import type { PgDatabase } from "../db/pg/pool";
+import { githubInstallation, installationRepository } from "../db/pg/app-schema";
 
 function hexToBytes(hex: string): Uint8Array | null {
   if (hex.length === 0 || hex.length % 2 !== 0) return null;
@@ -68,7 +67,7 @@ function splitFullName(repo: { name?: string; full_name?: string }): { owner: st
 }
 
 async function materializeRepos(
-  db: DrizzleD1Database<Schema>,
+  db: PgDatabase,
   installationId: number,
   repos: Array<{ id?: number; name?: string; full_name?: string }>,
 ): Promise<void> {
@@ -99,7 +98,7 @@ async function materializeRepos(
 }
 
 async function removeRepos(
-  db: DrizzleD1Database<Schema>,
+  db: PgDatabase,
   installationId: number,
   repos: Array<{ name?: string; full_name?: string }>,
 ): Promise<void> {
@@ -133,7 +132,7 @@ export type WebhookOutcome =
  * unknown events (returns "ignored"). Idempotent.
  */
 export async function handleGithubWebhookEvent(
-  db: DrizzleD1Database<Schema>,
+  db: PgDatabase,
   eventType: string | null | undefined,
   payload: InstallationPayload,
 ): Promise<WebhookOutcome> {

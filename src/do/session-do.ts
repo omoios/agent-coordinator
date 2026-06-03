@@ -1,13 +1,13 @@
 import { type Env } from "../env";
-import { createDb } from "../db/schema";
+import { getPgDb } from "../db/pg/pool";
 import { withPgDb } from "../db/pg/client";
 import { agentRuns, agentRunEvents, environmentProfile } from "../db/pg/schema";
 import { eq, and } from "drizzle-orm";
 import { isRepoEntitled } from "../lib/repo-entitlement";
-import { providerUsage } from "../db/app-schema";
+import { providerUsage } from "../db/pg/app-schema";
 import { createSecretRepo, type AccessPrincipal } from "../lib/secret-repo";
 import { createAuditLogger, buildSandboxStartedAudit } from "../lib/audit";
-import { member } from "../db/auth-schema";
+import { member } from "../db/pg/auth-schema";
 import {
   owner as ownerRole,
   admin as adminRole,
@@ -991,7 +991,7 @@ export class SessionDO implements DurableObject {
     });
 
     try {
-      const db = createDb(this.env.DB);
+      const db = getPgDb(this.env.HYPERDRIVE?.connectionString ?? "");
       void db.insert(providerUsage).values({
         id: crypto.randomUUID(),
         organizationId: session.organization_id,
@@ -1640,7 +1640,7 @@ export class SessionDO implements DurableObject {
     }
 
     try {
-      const db = createDb(env.DB);
+      const db = getPgDb(env.HYPERDRIVE?.connectionString ?? "");
       const secretRepo = createSecretRepo(db, {
         previousKey: env.ENCRYPTION_KEY_PREVIOUS,
         logger: this.log,
@@ -1718,7 +1718,7 @@ export class SessionDO implements DurableObject {
   ): Promise<{ canUseRuntime: boolean; principals: AccessPrincipal[] }> {
     if (!actorUserId || !organizationId) return { canUseRuntime: false, principals: [] };
     try {
-      const db = createDb(env.DB);
+      const db = getPgDb(env.HYPERDRIVE?.connectionString ?? "");
       const membership = await db.query.member.findFirst({
         where: and(
           eq(member.organizationId, organizationId),
@@ -1926,7 +1926,7 @@ export class SessionDO implements DurableObject {
         // via the repo-based lookup with no entitlement check (review ENT-1).
         if (hasRealRepo && (session.installation_id != null || enforced)) {
           const ent = await isRepoEntitled(
-            createDb(env.DB),
+            getPgDb(env.HYPERDRIVE?.connectionString ?? ""),
             session.organization_id,
             session.repo_owner,
             session.repo_name,
@@ -2190,7 +2190,7 @@ export class SessionDO implements DurableObject {
         providerObjectId: result.providerObjectId,
       });
       if (sandboxStarted) {
-        createAuditLogger(createDb(env.DB)).logAsync(sandboxStarted);
+        createAuditLogger(getPgDb(env.HYPERDRIVE?.connectionString ?? "")).logAsync(sandboxStarted);
       }
 
       this.scheduleAlarm(now + CONNECTING_TIMEOUT_MS);

@@ -840,3 +840,175 @@ Phase 5: Deferred
 | 3b | Cross-tab sync | 0.5 days | Storage event listener | Yes, independent |
 | 4 | Wire platform pages (4-6 pages) | 3-5 days | Runs, Secreets, Audit go live | Yes, per-page |
 | **Total** | | **~13-20 days** | Full modernization | — |
+
+---
+
+## 10. GAP ANALYSIS — ISSUES FOUND DURING REVIEW
+
+This section documents critical issues, blocking problems, and recommended corrections found during deep-dive review of the plan.
+
+### 🔴 CRITICAL ISSUES (Must fix before starting)
+
+#### 10.1 Void Migration Conflict — TWO parallel migrations compete
+
+**Finding**: The Void migration (`/.sisyphus/plans/void-migration-plan.md`) has **NOT started** for the control plane. There is no `routes/` directory, no `void.json`, no `defineEnv()`, no `voidPlugin()` in the root vite config. Only `packages/chat` is on Void.
+
+**Problem**: The plan proposes adding `@hono/zod-openapi` (a new architectural layer) while the eventual target is Void file-routing with `defineHandler()` — which uses plain Hono `Context`, not OpenAPIHono. This creates a **competing migration vector**: Hono → OpenAPIHono → Void, when the direct path is Hono → Void.
+
+**Correction**: Choose ONE path:
+- **Option A**: Run `void init --agents` at root first (Phase 0), then use Void's typed handler pattern to generate OpenAPI from `defineHandler` return types. This avoids the intermediate OpenAPIHono migration.
+- **Option B**: If `@hono/zod-openapi` is preferred for immediate value, accept that the Void migration will involve another rewrite of route definitions. Document the expected churn.
+
+**Recommendation**: Option A is cleaner but requires Void to support OpenAPI generation. Option B gives faster results. The current plan doesn't acknowledge the tension.
+
+#### 10.2 DO-Forwarded Routes — Opaque to OpenAPI Schema Introspection
+
+**Finding**: 9+ routes (`/api/sessions/:id/messages`, `/files`, `/start`, `/stop`, etc.) use `resolveSessionAndDo()` + `doStub.fetch()` which returns a raw `Response` from the Durable Object. OpenAPIHono cannot inspect the DO's response shape.
+
+**Problem**: The auto-generated OpenAPI spec will be **missing request bodies, response schemas, and error shapes** for all DO-forwarded routes. The DO's `handleHttpRequest()` does `new Response(JSON.stringify(...))` with no Zod validation — schemas would need to be duplicated in the Worker route handler solely for OpenAPI generation.
+
+**Correction**: The plan needs a "DO route schema stub" pattern:
+```typescript
+// /api/sessions/:id/messages — schema defines shape, handler forwards to DO
+export const listMessagesRoute = defineOpenAPIRoute({
+  route: createRoute({
+    method: 'get',
+    path: '/api/sessions/{id}/messages',
+    request: { params: z.object({ id: z.string() }) },
+    responses: {
+      200: { content: { 'application/json': { schema: z.array(MessageRowSchema) } }, description: 'Messages' },
+      // DO returns 404 from inside — schema won't match unless we proxy it
+    },
+  }),
+  handler: async (c) => {
+    const { id } = c.req.valid('param')
+    const resolved = await resolveSessionAndDo(c, id, 'sessions:read')
+    if (resolved.response) return resolved.response
+    const url = new URL('http://do/messages')
+    const resp = await resolved.doStub.fetch(withCorrelationHeaders(new Request(url, c.req.raw), /* ... */))
+    // DO response types are not validated by Zod — schema is a best-effort reference
+    return resp  // raw Response bypasses OpenAPI type safety
+  },
+})
+```
+
+**Add to plan**: Each DO-forwarded route needs a note: "OpenAPI response schema is a best-effort reference — actual DO response may differ."
+
+#### 10.3 WS Upgrade Route — Cannot Use OpenAPIHono Middleware
+
+**Finding**: `GET /api/sessions/:id/ws` has ~100 lines of inline authentication (lines 918-1086 of `src/index.ts`) because the standard Hono middleware path conflicts with WebSocket upgrades. It handles 3 auth methods: `x-api-key`, `Authorization: Bearer`, and cookie — plus `?key=` query param for browser WebSocket connections that can't set custom headers.
+
+**Problem**: OpenAPIHono has no WebSocket support. This route must stay on raw Hono. The existing OpenAPI spec (`src/openapi.ts`) doesn't document it. The plan doesn't mention this special case.
+
+**Correction**: The plan must explicitly:
+1. Keep `GET /api/sessions/:id/ws` on raw Hono (not migrated to OpenAPIHono)
+2. Keep `GET /api/events/ws` (new platform events route) on raw Hono following the same inline auth pattern
+3. Accept that WS endpoints will NOT appear in the auto-generated OpenAPI spec
+4. Consider documenting WS message schemas in a separate `ws-types.ts` file (referenced in plan Phase 2's "WS Event Types" section)
+
+---
+
+### 🟡 HIGH-PRIORITY ISSUES (Should fix before or during Phase 0)
+
+#### 10.4 Existing OpenAPI Spec Must Be Removed
+
+**Finding**: `src/openapi.ts` (699 lines) is a hand-authored OpenAPI 3.1 document that describes ~50% of routes. It currently compiles but is **never served** (no `GET /openapi.json` route exists). The security scheme is named `apiKeyHeader`, NOT `apiKey`.
+
+**Problem**: If `@hono/zod-openapi` is added, there will be TWO OpenAPI specs — one auto-generated (from route decorators) and one hand-authored. They will diverge immediately. The naming mismatch (`apiKeyHeader` vs `apiKey`) will cause `openapi-typescript` to generate different types.
+
+**Correction**: The plan must state: "Delete `src/openapi.ts` when the first route is migrated to OpenAPIHono." Also: use `apiKeyHeader` as the security scheme name in `@hono/zod-openapi` routes to match existing documentation, or explicitly rename across the board.
+
+#### 10.5 Three Env Representations — Must Sync
+
+**Finding**: The environment type for the Worker exists in 3 places, all out of sync:
+- `src/env.ts` — canonical `Env` type (missing `ALLOWED_ORIGINS`, has `CONTROL_PLANE_URL`)
+- Inline `Bindings` in `src/index.ts` — different field optionality
+- Generated `worker-configuration.d.ts` — only generated from wrangler.jsonc
+
+**Problem**: Adding `ORG_EVENTS: DurableObjectNamespace` requires updating ALL THREE, plus `wrangler.jsonc` bindings + migrations. Missing any one causes type errors, runtime crashes, or deployment failures.
+
+**Correction**: The plan should list exactly what changes to each file:
+- `wrangler.jsonc`: Add to `durable_objects.bindings` + migrations array
+- `src/env.ts`: Add `ORG_EVENTS: DurableObjectNamespace`
+- `src/index.ts` inline `Bindings`: Add `ORG_EVENTS: DurableObjectNamespace`
+- Run `npm run cf-typegen` to regenerate `worker-configuration.d.ts`
+
+#### 10.6 Scope Taxonomy Missing `events:*`
+
+**Finding**: `src/lib/require-scope.ts` defines `KNOWN_SCOPES` with `sessions:*`, `runs:*`, `secrets:*`, `audit:*`, `environments:*`, `keys:*`. There is NO `events:*` scope.
+
+**Problem**: If the platform events WS (`GET /api/events/ws`) needs scoped access for api-key principals, there's no scope to check against. Either the route must accept all api-keys (unscoped), or a new `events:connect` scope must be added.
+
+**Correction**: Add `"events:connect"` to `KNOWN_SCOPES` if scoped access is needed. Otherwise, note that the events WS is unscoped for api-key principals.
+
+#### 10.7 `zod` Not a Root Dependency
+
+**Finding**: Zod v4 is available in the project (root hoisted version 4.3.6, chat declared at ^4.4.3) but it's **not declared** as a root dependency. `@hono/zod-openapi` pulls Zod in as a transitive dependency.
+
+**Problem**: If the root `package.json` doesn't declare `zod`, it's ambiguous which zod version is authoritative. The hand-written `src/schemas/*.ts` files would import from `zod` without it being a direct root dependency — OK at runtime but confusing for maintenance.
+
+**Correction**: Add `zod: "^4.0.0"` to root `package.json` explicitly, and ensure the version satisfies `@hono/zod-openapi`'s peer dep (`zod: ^4.0.0`).
+
+---
+
+### 🟡 ARCHITECTURAL TENSION (Design decision needed)
+
+#### 10.8 Hono Version Lock Requirement
+
+**Finding**: Root package.json declares `hono: ^4.8.5`. @hono/zod-openapi needs `hono: >=4.10.0`. The lock file has hono @ 4.12.15 — current version satisfies. But `npm update` might not bump to 4.10+ if `^4.8.5` was resolved to 4.8.x initially.
+
+**Risk**: Low — the lockfile already has 4.12.15. But if someone does `npm install` in a fresh environment with an empty lockfile, npm might resolve to 4.8.5 and break `@hono/zod-openapi` peer check.
+
+**Fix**: Either bump `hono` to `^4.10.0` or add an `overrides` entry to ensure minimum version.
+
+#### 10.9 `resolveSessionAndDo` Double-Auth for DO Routes
+
+**Finding**: `resolveSessionAndDo` (line 797) calls `requireAuth` INTERNALLY. If OpenAPIHono middleware also runs `requireAuth`, the auth check executes **twice** — once in middleware, once in `resolveSessionAndDo`. The function returns a discriminated union `{ doStub, response } | { doStub: undefined, response }`.
+
+**Problem**: The plan's middleware wrapper pattern (proposed in Phase 1.3) runs `requireAuth` in middleware. Then the handler calls `resolveSessionAndDo` which runs it again. This is wasteful but not broken (second run is a no-op since `c.get("userId")` is already set). However, the union return type means the handler must still handle the error case — the middleware doesn't prevent it.
+
+**Fix**: Either:
+- Remove `requireAuth` from `resolveSessionAndDo` and let the middleware handle auth for DO-forwarded routes (requires restructuring)
+- Or skip the middleware wrapper for DO-forwarded routes and leave auth to `resolveSessionAndDo`
+- Recommended: Do NOT add middleware wrapper for DO-forwarded routes — `resolveSessionAndDo` handles it
+
+---
+
+### 🟢 MINOR / TRACKING ISSUES
+
+#### 10.10 Drizzle ↔ SDK Type Alignment is Good (One Gap)
+
+The `agent_runs` schema and SDK `RunRow` type are well-aligned across all 15 fields. The only gap: Drizzle `timestamp` returns JS `Date` at runtime but SDK types it as `string`. JSON serialization bridges this, but the types are technically wrong.
+
+**Fix**: Either change SDK `RunRow.createdAt`/`updatedAt` to `Date | string`, or add a serialization step in the handler.
+
+#### 10.11 Phase 4 Page Wiring — Repos Already Wired
+
+The plan Phase 4 section says the repos page uses `DEMO_REPOS`. But `packages/chat/pages/repos.tsx` **already** fetches from the live API via `listRepos()` and `createRepo()` from `control-plane.ts`. The plan should not double-list this page.
+
+**Correction**: Remove "Start page repos list" from Phase 4 wiring — it's already live. Add a note that "Start page" still uses DEMO data for recent runs and suggested tasks sections.
+
+#### 10.12 Phase 4 Page Wiring — SignIn and Account Also Already Live
+
+The plan lists signin and account pages as needing wiring in Phase 4, but `control-plane.ts` already handles these with live API calls. These pages are functional already.
+
+**Correction**: Move signin/account pages out of Phase 4. They're done.
+
+---
+
+### GAP SUMMARY
+
+| # | Severity | Issue | Fix Required |
+|---|----------|-------|-------------|
+| 10.1 | 🔴 CRITICAL | Void migration conflict — two competing migration vectors | Choose OpenAPIHono OR Void, not both simultaneously |
+| 10.2 | 🔴 CRITICAL | DO-forwarded routes are opaque to OpenAPI schema introspection | Add "best-effort schema stub" pattern |
+| 10.3 | 🔴 CRITICAL | WS upgrade route cannot use OpenAPIHono middleware | Keep on raw Hono; document exception |
+| 10.4 | 🟡 HIGH | Existing 699-line OpenAPI spec will conflict | Delete `src/openapi.ts` at migration start |
+| 10.5 | 🟡 HIGH | Three Env type representations must all sync | List exact changes per file |
+| 10.6 | 🟡 HIGH | Scope taxonomy missing `events:*` | Add or document exemption |
+| 10.7 | 🟡 HIGH | Zod not declared as root dependency | Add `zod` to root `package.json` |
+| 10.8 | 🟡 MEDIUM | Hono version lock may need bump | Verify lockfile or bump to ^4.10.0 |
+| 10.9 | 🟡 MEDIUM | `resolveSessionAndDo` double-auth for DO routes | Don't use auth middleware on DO-forwarded routes |
+| 10.10 | 🟢 LOW | Drizzle timestamp vs SDK string type gap | Type change or serialization step |
+| 10.11 | 🟢 LOW | Repos page already live (not demo) | Remove from Phase 4 wiring list |
+| 10.12 | 🟢 LOW | Signin/account pages already live | Remove from Phase 4 wiring list |

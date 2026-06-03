@@ -13,9 +13,8 @@
  * the token is minted via the org's own installation, never an arbitrary repo.
  */
 import { and, eq, isNull } from "drizzle-orm";
-import type { DrizzleD1Database } from "drizzle-orm/d1";
-import type { Schema } from "../db/schema";
-import { githubInstallation, installationRepository } from "../db/app-schema";
+import { githubInstallation, installationRepository } from "../db/pg/app-schema";
+import type { PgDatabase } from "../db/pg/pool";
 
 export type EntitlementResult = {
   allowed: boolean;
@@ -24,7 +23,7 @@ export type EntitlementResult = {
 };
 
 export async function isRepoEntitled(
-  db: DrizzleD1Database<Schema>,
+  db: PgDatabase,
   organizationId: string,
   repoOwner: string,
   repoName: string,

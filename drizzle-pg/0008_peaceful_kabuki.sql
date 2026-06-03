@@ -1,0 +1,1 @@
+ALTER TABLE "environment_profile_version" ADD COLUMN "provider_image_id" text;

@@ -26,6 +26,7 @@ from sandbox_runtime.log_config import get_logger
 from sandbox_runtime.types import SandboxStatus, SessionConfig
 
 from ..app import app
+from ..images.base import SANDBOX_RUNTIME_DIR
 from ..images.base import base_image
 from ..images.base import base_image as base_image_def
 
@@ -477,6 +478,7 @@ class SandboxManager:
         default_branch: str = "main",
         clone_token: str = "",
         user_env_vars: dict[str, str] | None = None,
+        base_image: str | None = None,  # Custom registry image ref for composite builds
     ) -> SandboxHandle:
         """
         Create a sandbox specifically for image building.
@@ -514,11 +516,32 @@ class SandboxManager:
 
         self._inject_vcs_env_vars(env_vars, clone_token or None)
 
+        # Select image: composite (user base + sandbox_runtime layer) or default.
+        if base_image and self._is_safe_registry_image(base_image):
+            # Composite: user registry image + agent runtime layer (sandbox_runtime only).
+            # Does NOT install OpenCode CLI, Node, Chrome — those are the user's responsibility.
+            selected_image = (
+                modal.Image.from_registry(base_image)
+                .add_local_dir(
+                    str(SANDBOX_RUNTIME_DIR),
+                    remote_path="/app/agent_coordinator_sandbox_runtime",
+                    copy=True,
+                )
+                .run_commands(
+                    "ln -sf /app/agent_coordinator_sandbox_runtime /app/sandbox_runtime",
+                )
+            )
+            log.info("build_sandbox.composite_image", base_image=base_image)
+        else:
+            selected_image = base_image_def
+            if base_image:
+                log.warn("build_sandbox.base_image_rejected", base_image=base_image)
+
         sandbox = await modal.Sandbox.create.aio(
             "python",
             "-m",
             "sandbox_runtime.entrypoint",
-            image=base_image,
+            image=selected_image,
             app=app,
             secrets=[],
             timeout=BUILD_TIMEOUT_SECONDS,

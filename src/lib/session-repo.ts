@@ -1,8 +1,7 @@
 import { eq, and } from "drizzle-orm";
-import type { DrizzleD1Database } from "drizzle-orm/d1";
-import { sessionIndex } from "../db/app-schema";
+import type { PgDatabase } from "../db/pg/pool";
+import { sessionIndex } from "../db/pg/app-schema";
 import type { AppContext } from "./resolve-context";
-import type { Schema } from "../db/schema";
 
 /**
  * Session Repository
@@ -15,7 +14,7 @@ import type { Schema } from "../db/schema";
  *
  * All queries are scoped to organizationId for defense in depth.
  */
-export function createSessionRepo(db: DrizzleD1Database<Schema>) {
+export function createSessionRepo(db: PgDatabase) {
   return {
     async create(ctx: AppContext, input: { title: string }) {
       const id = crypto.randomUUID();
