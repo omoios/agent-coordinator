@@ -268,7 +268,7 @@ export const githubInstallation = pgTable(
 	{
 		id: text("id").primaryKey(),
 		organizationId: text("organization_id").notNull(),
-		installationId: integer("installation_id").notNull(), // GitHub numeric App installation id
+		installationId: integer("installation_id").notNull().unique(), // GitHub numeric App installation id — unique needed for FK reference
 		accountLogin: text("account_login").notNull(), // org/user the App is installed on
 		accountType: text("account_type").notNull(), // 'Organization' | 'User'
 		repositorySelection: text("repository_selection").notNull(), // 'all' | 'selected'
@@ -282,9 +282,8 @@ export const githubInstallation = pgTable(
 			.notNull(),
 	},
 	(t) => [
-		uniqueIndex("github_installation_installation_id_uidx").on(
-			t.installationId,
-		),
+		// No uniqueIndex on installationId — .unique() on the column field
+		// above creates the UNIQUE constraint that FK references need.
 		index("github_installation_org_idx").on(t.organizationId),
 		index("github_installation_account_idx").on(t.accountLogin),
 	],

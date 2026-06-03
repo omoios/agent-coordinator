@@ -7,7 +7,7 @@ import type { Config } from "drizzle-kit";
 //   local:  postgresql://postgres:postgres@127.0.0.1:5440/agent_coordinator
 //   prod:   <neon direct connection string>
 export default {
-  schema: "./src/db/pg/schema.ts",
+  schema: "./src/db/pg/index.ts",
   out: "./drizzle-pg",
   dialect: "postgresql",
   dbCredentials: {
