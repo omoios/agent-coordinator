@@ -23,7 +23,8 @@ Consumer pattern: `docs/consumer-saas-example.md`. Subsystem deep-dives (the "wh
 ## Common commands
 
 ```bash
-npm run dev                  # wrangler dev — local worker on http://localhost:8789 (matches BETTER_AUTH_URL in .dev.vars; OAuth callback origin)
+npm run dev                  # wrangler dev — control plane only, http://localhost:8789 (matches BETTER_AUTH_URL in .dev.vars; OAuth callback origin)
+npm run dev:local            # full local stack: control plane (:8789) + chat (:5174) together, with a wedged-port guard. Flags: -- --real | --cp-only | --migrate. Prereq: ./dev.sh up (pg0) + .dev.vars
 npm run deploy               # wrangler deploy to Cloudflare
 npm test                     # vitest run (Workers pool, miniflare, real DO + D1)
 npm run test:watch           # interactive

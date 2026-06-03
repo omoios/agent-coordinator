@@ -24,4 +24,6 @@ dist
 dogfood-output/
 .a5c/runs/
 skills-lock.json
-scripts/
+# scripts/ holds local-only dev tooling, but tracked dev-env scripts opt in below.
+scripts/*
+!scripts/dev-local.ts
