@@ -13,6 +13,7 @@ Updated: 2026-01-15 to fix Sandbox.create API
 import asyncio
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from sandbox_runtime.types import SandboxStatus, SessionConfig
 
 from ..app import app
 from ..images.base import base_image
+from ..images.base import base_image as base_image_def
 
 log = get_logger("manager")
 
@@ -68,6 +70,10 @@ class SandboxConfig:
     trace_id: str | None = None  # Whole-stack trace ID, surfaced as TRACE_ID in the sandbox
     repo_image_id: str | None = None  # Pre-built repo image ID from provider
     repo_image_sha: str | None = None  # Git SHA the repo image was built from
+    # Verified environment-profile spawn fields (Phase 5). Only ever populated by
+    # the control plane for a session bound to a VERIFIED profile.
+    environment_base_image: str | None = None  # Custom base image from the profile
+    environment_setup_commands: list[str] | None = None  # Extra setup commands to run
     code_server_enabled: bool = False  # Whether to start code-server in the sandbox
     settings: dict[str, Any] | None = (
         None  # Sandbox settings (tunnelPorts, etc.) from control plane
@@ -120,6 +126,31 @@ class SandboxManager:
     def _generate_code_server_password() -> str:
         """Generate a random code-server password."""
         return secrets.token_urlsafe(16)
+
+    # A verified-profile base image reference is a plain registry image path
+    # (host[:port]/repo[:tag][@sha256:digest]). The safety contract is: no shell
+    # metacharacters, no whitespace, no URL scheme — it is fed to
+    # modal.Image.from_registry, so it must be an image reference and nothing
+    # that could be abused. We assert the allowed character set positively (which
+    # excludes every shell metacharacter and whitespace) and reject any scheme.
+    _SAFE_REGISTRY_IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/@\-]*$")
+
+    @classmethod
+    def _is_safe_registry_image(cls, image_ref: str | None) -> bool:
+        """True only for a syntactically-safe, non-empty registry image reference.
+
+        Phase 5: a verified environment profile may supply a custom base image.
+        We honor it only when it is a plain registry reference; anything with
+        shell metacharacters, whitespace, or a scheme is rejected (the caller
+        falls back to the default base image rather than failing the spawn).
+        """
+        if not image_ref or not isinstance(image_ref, str):
+            return False
+        if len(image_ref) > 256:
+            return False
+        if "://" in image_ref:  # reject any URL scheme (http://, etc.)
+            return False
+        return bool(cls._SAFE_REGISTRY_IMAGE_RE.match(image_ref))
 
     @staticmethod
     def _inject_fallback_secrets(env_vars: dict[str, str]) -> None:
@@ -327,6 +358,24 @@ class SandboxManager:
         if config.session_config:
             env_vars["SESSION_CONFIG"] = config.session_config.model_dump_json()
 
+        # Verified environment-profile setup commands (Phase 5). Thread them to
+        # the entrypoint as a JSON-encoded list so the supervisor runs them
+        # additively, AFTER the repo .openinspect/setup.sh hook. Only present for
+        # a session bound to a verified profile; absent otherwise.
+        #
+        # Defense-in-depth: the verified-profile config field is the SOLE
+        # authority for this key. Drop any user-supplied ENVIRONMENT_SETUP_COMMANDS
+        # (it is not a worker-side RESERVED_SYSTEM_KEY, so a same-tenant secret of
+        # that name would otherwise survive the user_env_vars merge above and
+        # execute via bash -lc) and set it only from config.
+        env_vars.pop("ENVIRONMENT_SETUP_COMMANDS", None)
+        if config.environment_setup_commands:
+            safe_commands = [
+                c for c in config.environment_setup_commands if isinstance(c, str) and c.strip()
+            ]
+            if safe_commands:
+                env_vars["ENVIRONMENT_SETUP_COMMANDS"] = json.dumps(safe_commands)
+
         # Inject shared provider keys as fallback only when tenant hasn't set them.
         # This runs AFTER user_env_vars (tenant keys) and system vars are merged,
         # so tenant-owned keys always win. The fallback reads from Modal secrets
@@ -339,14 +388,34 @@ class SandboxManager:
         except Exception:
             log.warn("secrets.fallback_failed", detail="Fallback injection failed; continuing without shared secrets")
 
-        # Determine image to use (priority: session snapshot > repo image > base image)
+        # Determine image to use (priority: session snapshot > repo image >
+        # verified-profile base image > base image)
         if config.snapshot_id:
             image = modal.Image.from_registry(f"open-inspect-snapshot:{config.snapshot_id}")
         elif config.repo_image_id:
             image = modal.Image.from_id(config.repo_image_id)
             env_vars["FROM_REPO_IMAGE"] = "true"
             env_vars["REPO_IMAGE_SHA"] = config.repo_image_sha or ""
+        elif self._is_safe_registry_image(config.environment_base_image):
+            # Verified environment profile supplied a custom base image. V1 only
+            # honors a syntactically-safe registry reference; the setup commands
+            # ride alongside via ENVIRONMENT_SETUP_COMMANDS so a profile that only
+            # customizes setup still works on the default base.
+            image = modal.Image.from_registry(config.environment_base_image)
+            log.info(
+                "environment.base_image_applied",
+                sandbox_id=sandbox_id,
+                base_image=config.environment_base_image,
+            )
         else:
+            if config.environment_base_image:
+                # A base image was requested but rejected by the safety check —
+                # fall back to the default base rather than fail the spawn.
+                log.warn(
+                    "environment.base_image_rejected",
+                    sandbox_id=sandbox_id,
+                    base_image=config.environment_base_image,
+                )
             image = base_image
 
         # Create the sandbox
@@ -461,6 +530,113 @@ class SandboxManager:
         duration_ms = int((time.time() - start_time) * 1000)
         log.info(
             "sandbox.create_build",
+            sandbox_id=sandbox_id,
+            modal_object_id=modal_object_id,
+            repo_owner=repo_owner,
+            repo_name=repo_name,
+            duration_ms=duration_ms,
+            outcome="success",
+        )
+
+        return SandboxHandle(
+            sandbox_id=sandbox_id,
+            modal_sandbox=sandbox,
+            status=SandboxStatus.WARMING,
+            created_at=time.time(),
+            modal_object_id=modal_object_id,
+        )
+
+    async def create_validation_sandbox(
+        self,
+        repo_owner: str,
+        repo_name: str,
+        branch: str | None = None,
+        clone_token: str = "",
+        install_commands: list[str] | None = None,
+        setup_commands: list[str] | None = None,
+        test_commands: list[str] | None = None,
+        lint_commands: list[str] | None = None,
+        build_commands: list[str] | None = None,
+        present_secrets: list[str] | None = None,
+        missing_secrets: list[str] | None = None,
+        base_image: str | None = None,
+        sandbox_id: str | None = None,
+    ) -> SandboxHandle:
+        """
+        Create a clean sandbox for environment validation.
+
+        Like create_build_sandbox() but:
+        - Sets VALIDATION_MODE=true (runs every command phase, then waits)
+        - Carries the per-phase command lists as JSON env vars the entrypoint reads
+        - No SANDBOX_AUTH_TOKEN, CONTROL_PLANE_URL, or agent/bridge
+        - Always uses base_image for V1 — custom base_image is a follow-up
+          (see note below); the value is recorded in the env for visibility only
+
+        V1 scope: secret VALUES are NOT injected. The worker is the secret
+        authority; present_secrets/missing_secrets are passed only so the
+        sandbox can echo them back in its report (the worker re-echoes them too).
+        Unlike create_sandbox/create_build_sandbox, this path deliberately takes
+        no user_env_vars so the no-secret-values invariant is enforced here, not
+        merely by the calling control plane omitting the field.
+        """
+        VALIDATION_TIMEOUT_SECONDS = 1800
+
+        start_time = time.time()
+        if not sandbox_id:
+            sandbox_id = f"validate-{repo_owner}-{repo_name}-{int(time.time() * 1000)}"
+
+        # Prepare environment variables. No user_env_vars merge: only the
+        # validation system vars below are injected (V1 no-secret-values scope).
+        env_vars: dict[str, str] = {}
+
+        env_vars.update(
+            {
+                "PYTHONUNBUFFERED": "1",
+                "SANDBOX_ID": sandbox_id,
+                "REPO_OWNER": repo_owner,
+                "REPO_NAME": repo_name,
+                "VALIDATION_MODE": "true",
+                "SESSION_CONFIG": json.dumps({"branch": branch} if branch else {}),
+                "VALIDATION_INSTALL_COMMANDS": json.dumps(install_commands or []),
+                "VALIDATION_SETUP_COMMANDS": json.dumps(setup_commands or []),
+                "VALIDATION_TEST_COMMANDS": json.dumps(test_commands or []),
+                "VALIDATION_LINT_COMMANDS": json.dumps(lint_commands or []),
+                "VALIDATION_BUILD_COMMANDS": json.dumps(build_commands or []),
+                "VALIDATION_PRESENT_SECRETS": json.dumps(present_secrets or []),
+                "VALIDATION_MISSING_SECRETS": json.dumps(missing_secrets or []),
+            }
+        )
+
+        # V1 restricts validation to the universal base image. A custom
+        # base_image (a pre-built repo image) is a follow-up; record the
+        # requested value so operators can see it was ignored.
+        if base_image:
+            env_vars["VALIDATION_REQUESTED_BASE_IMAGE"] = base_image
+            log.info(
+                "sandbox.validate_custom_base_ignored",
+                sandbox_id=sandbox_id,
+                requested_base_image=base_image,
+                detail="custom base_image not supported in V1; using base_image",
+            )
+
+        self._inject_vcs_env_vars(env_vars, clone_token or None)
+
+        sandbox = await modal.Sandbox.create.aio(
+            "python",
+            "-m",
+            "sandbox_runtime.entrypoint",
+            image=base_image_def,
+            app=app,
+            secrets=[],
+            timeout=VALIDATION_TIMEOUT_SECONDS,
+            workdir="/workspace",
+            env=env_vars,
+        )
+
+        modal_object_id = sandbox.object_id
+        duration_ms = int((time.time() - start_time) * 1000)
+        log.info(
+            "sandbox.create_validation",
             sandbox_id=sandbox_id,
             modal_object_id=modal_object_id,
             repo_owner=repo_owner,

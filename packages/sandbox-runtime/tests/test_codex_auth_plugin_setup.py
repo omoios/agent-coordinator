@@ -74,6 +74,9 @@ class TestCodexAuthPluginSetup:
     async def test_start_opencode_copies_js_plugin(self, tmp_path):
         """start_opencode() should deploy the precompiled JS plugin into .opencode/plugins."""
         sup = _make_supervisor()
+        # The plugin copy is gated behind an explicit OpenAI/Codex model
+        # (canonical_model must start with "openai/") plus an OAuth token.
+        sup.session_config = {**sup.session_config, "model": "openai/gpt-5-codex"}
         sup.workspace_path = tmp_path / "workspace"
         sup.workspace_path.mkdir()
         sup.repo_path = sup.workspace_path / "app"

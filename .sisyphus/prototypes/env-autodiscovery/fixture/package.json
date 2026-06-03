@@ -1,0 +1,9 @@
+{
+  "name": "tiny-adder",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Trivial fixture repo for the env-autodiscovery prototype.",
+  "scripts": {
+    "test": "node --test"
+  }
+}

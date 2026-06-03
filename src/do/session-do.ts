@@ -1,7 +1,7 @@
 import { type Env } from "../env";
 import { createDb } from "../db/schema";
 import { withPgDb } from "../db/pg/client";
-import { agentRuns, agentRunEvents } from "../db/pg/schema";
+import { agentRuns, agentRunEvents, environmentProfile } from "../db/pg/schema";
 import { eq, and } from "drizzle-orm";
 import { isRepoEntitled } from "../lib/repo-entitlement";
 import { providerUsage } from "../db/app-schema";
@@ -52,6 +52,12 @@ const RESERVED_SYSTEM_KEYS = new Set([
   "REPO_OWNER",
   "REPO_NAME",
   "PYTHONUNBUFFERED",
+  // Phase 5: environment-profile fields are set only via the verified-profile
+  // gate (buildEnvironmentSpawnFields), never user secrets. Reserve them so a
+  // same-named tenant secret is dropped here and logged via secrets.repo_override
+  // rather than smuggling code-executing setup commands into the sandbox.
+  "ENVIRONMENT_SETUP_COMMANDS",
+  "ENVIRONMENT_BASE_IMAGE",
 ]);
 
 
@@ -857,6 +863,24 @@ export class SessionDO implements DurableObject {
               });
             }
             return new Response(JSON.stringify(record), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (action === "__spawn_config_preview") {
+            // Dev/test-only (hard-gated to local). Returns the environment fields
+            // buildEnvironmentSpawnFields derives for a given profile row WITHOUT
+            // touching Postgres — the observation seam for the Phase 5 unit test,
+            // which can't reach Hyperdrive from the Workers pool. The verified-only
+            // gate is the pure mapping itself, so this faithfully exercises it.
+            const profile = await request
+              .json<{
+                validationStatus?: string | null;
+                baseImage?: string | null;
+                setupCommands?: string | null;
+              } | null>()
+              .catch(() => null);
+            const fields = this.buildEnvironmentSpawnFields(profile);
+            return new Response(JSON.stringify(fields), {
               headers: { "Content-Type": "application/json" },
             });
           }
@@ -1737,6 +1761,106 @@ export class SessionDO implements DurableObject {
     await this.doSpawn(env);
   }
 
+  /**
+   * Phase 5 — environment-profile → spawn config (the verified-only gate).
+   *
+   * Pure mapping: given an environment_profile row (or null), return the two
+   * fields the Modal create-sandbox config carries — but ONLY when the profile
+   * is `verified`. An unverified/missing profile yields an empty object so the
+   * sandbox spawns on the default base image with no injected setup commands.
+   *
+   * `setup_commands` is JSON text in Postgres (mirrors the prior D1 shape); it
+   * is parsed defensively to a string[] — a malformed value degrades to no
+   * setup commands rather than throwing. Kept pure (no PG, no `this` state) so
+   * the verified-only contract is observable via the __spawn_config_preview
+   * test action without a Hyperdrive connection.
+   */
+  private buildEnvironmentSpawnFields(
+    profile: {
+      validationStatus?: string | null;
+      baseImage?: string | null;
+      setupCommands?: string | null;
+    } | null,
+  ): { environment_base_image?: string | null; environment_setup_commands?: string[] } {
+    if (!profile || profile.validationStatus !== "verified") {
+      return {};
+    }
+    let setupCommands: string[] = [];
+    if (profile.setupCommands) {
+      try {
+        const parsed = JSON.parse(profile.setupCommands);
+        if (Array.isArray(parsed)) {
+          setupCommands = parsed.filter((c): c is string => typeof c === "string");
+        }
+      } catch {
+        // Malformed JSON → no setup commands (never abort the spawn over this).
+        setupCommands = [];
+      }
+    }
+    const fields: {
+      environment_base_image?: string | null;
+      environment_setup_commands?: string[];
+    } = {
+      environment_base_image: profile.baseImage ?? null,
+    };
+    if (setupCommands.length > 0) {
+      fields.environment_setup_commands = setupCommands;
+    }
+    return fields;
+  }
+
+  /**
+   * Load the session's bound environment profile from Postgres, tenant-scoped
+   * (tenantId == session.organization_id — a row from another tenant can never
+   * be returned). Best-effort: any failure (no Hyperdrive, connection error,
+   * absent row) logs and returns null so a profile-load error NEVER aborts the
+   * spawn. Returns null when the session has no environment_profile_id.
+   */
+  private async loadVerifiedEnvironmentProfile(
+    env: Env,
+    session: SessionInfo,
+  ): Promise<{
+    validationStatus: string | null;
+    baseImage: string | null;
+    setupCommands: string | null;
+  } | null> {
+    const profileId = session.environment_profile_id;
+    if (!profileId) return null;
+    const connectionString = env.HYPERDRIVE?.connectionString;
+    if (!connectionString) return null;
+    try {
+      let row:
+        | { validationStatus: string | null; baseImage: string | null; setupCommands: string | null }
+        | null = null;
+      await withPgDb(connectionString, async (db) => {
+        const rows = await db
+          .select({
+            validationStatus: environmentProfile.validationStatus,
+            baseImage: environmentProfile.baseImage,
+            setupCommands: environmentProfile.setupCommands,
+          })
+          .from(environmentProfile)
+          .where(
+            and(
+              eq(environmentProfile.id, profileId),
+              // Tenant isolation by construction — never load another org's profile.
+              eq(environmentProfile.tenantId, session.organization_id),
+            ),
+          )
+          .limit(1);
+        row = rows[0] ?? null;
+      });
+      return row;
+    } catch (err) {
+      this.log.warn("environment.profile_load_failed", {
+        organization_id: session.organization_id,
+        environment_profile_id: profileId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  }
+
   private async doSpawn(env: Env): Promise<void> {
     this.isSpawningSandbox = true;
 
@@ -1985,6 +2109,23 @@ export class SessionDO implements DurableObject {
         sandbox_id: sbxId,
         organization_id: session.organization_id,
       });
+      // ── Environment profile → base image + setup commands (Phase 5) ───────
+      // If the session is bound to a VERIFIED environment profile, thread its
+      // base image + setup commands into the create-sandbox config. Best-effort:
+      // a load failure logs and yields no fields (default base image, no setup
+      // commands) — it must never abort the spawn.
+      const environmentProfileRow = await this.loadVerifiedEnvironmentProfile(env, session);
+      const environmentFields = this.buildEnvironmentSpawnFields(environmentProfileRow);
+      if (environmentFields.environment_base_image !== undefined) {
+        this.log.info("environment.profile_applied", {
+          sandbox_id: sbxId,
+          organization_id: session.organization_id,
+          environment_profile_id: session.environment_profile_id,
+          base_image: environmentFields.environment_base_image,
+          setup_command_count: environmentFields.environment_setup_commands?.length ?? 0,
+        });
+      }
+
       // Modal's pydantic schema for /api_create_sandbox expects snake_case keys.
       const createConfig = {
         session_id: session.session_name || session.id,
@@ -1999,6 +2140,8 @@ export class SessionDO implements DurableObject {
         user_env_vars:
           Object.keys(mergedUserEnvVars).length > 0 ? mergedUserEnvVars : undefined,
         clone_token: cloneToken, // GitHub App installation token (server-side, cached with TTL)
+        // Only present for a VERIFIED profile; omitted (undefined) otherwise.
+        ...environmentFields,
       };
 
       const result = await this.callModalCreateSandbox(createConfig, env);

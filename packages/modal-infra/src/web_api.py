@@ -189,6 +189,11 @@ async def api_create_sandbox(
             user_env_vars=request.get("user_env_vars") or None,
             repo_image_id=request.get("repo_image_id") or None,
             repo_image_sha=request.get("repo_image_sha") or None,
+            # Verified environment-profile spawn fields (Phase 5). Optional; the
+            # control plane only sends them for a session bound to a verified
+            # profile. Absent/unknown → None (no 422 — request is a plain dict).
+            environment_base_image=request.get("environment_base_image") or None,
+            environment_setup_commands=request.get("environment_setup_commands") or None,
             code_server_enabled=bool(request.get("code_server_enabled", False)),
             settings=request.get("sandbox_settings") or None,
             trace_id=x_trace_id,
@@ -620,6 +625,122 @@ async def api_build_repo_image(
             duration_ms=duration_ms,
             outcome=outcome,
             endpoint_name="api_build_repo_image",
+            trace_id=x_trace_id,
+            request_id=x_request_id,
+        )
+
+
+@app.function(
+    image=function_image,
+    secrets=[internal_api_secret, github_app_secrets],
+)
+@fastapi_endpoint(method="POST")
+async def api_validate_environment(
+    request: dict,
+    authorization: str | None = Header(None),
+    x_trace_id: str | None = Header(None),
+    x_request_id: str | None = Header(None),
+) -> dict:
+    """
+    Kick off an async environment validation. Returns the sandbox id immediately.
+
+    Spawns a validate_environment async worker that will:
+    1. Create a clean validation sandbox (no agent/bridge)
+    2. Run each declared command phase (install/setup/test/lint/build)
+    3. Assemble a ValidationReport
+    4. POST the result to callback_url with HMAC auth
+
+    POST body (snake_case):
+    {
+        "run_id": "...",
+        "tenant_id": "...",
+        "repo_owner": "...",
+        "repo_name": "...",
+        "branch": null,
+        "base_image": null,
+        "package_manager": null,
+        "install_commands": [...],
+        "setup_commands": [...],
+        "test_commands": [...],
+        "lint_commands": [...],
+        "build_commands": [...],
+        "required_secrets": [...],
+        "present_secrets": [...],
+        "missing_secrets": [...],
+        "callback_url": "..."
+    }
+
+    Returns: { "sandbox_id": "<id>" }
+    """
+    start_time = time.time()
+    http_status = 200
+    outcome = "success"
+
+    require_auth(authorization)
+
+    callback_url = request.get("callback_url", "")
+    require_valid_control_plane_url(callback_url)
+
+    try:
+        from .scheduler.environment_validator import validate_environment
+
+        run_id = request.get("run_id")
+        tenant_id = request.get("tenant_id")
+        repo_owner = request.get("repo_owner")
+        repo_name = request.get("repo_name")
+
+        if not run_id or not tenant_id:
+            raise HTTPException(status_code=400, detail="run_id and tenant_id are required")
+        if not repo_owner or not repo_name:
+            raise HTTPException(status_code=400, detail="repo_owner and repo_name are required")
+
+        # Pre-generate the sandbox id so we can return it synchronously and have
+        # the async worker reuse the exact same id.
+        sandbox_id = f"validate-{repo_owner}-{repo_name}-{int(time.time() * 1000)}"
+
+        await validate_environment.spawn.aio(
+            run_id=run_id,
+            tenant_id=tenant_id,
+            repo_owner=repo_owner,
+            repo_name=repo_name,
+            callback_url=callback_url,
+            branch=request.get("branch"),
+            base_image=request.get("base_image"),
+            package_manager=request.get("package_manager"),
+            install_commands=request.get("install_commands") or [],
+            setup_commands=request.get("setup_commands") or [],
+            test_commands=request.get("test_commands") or [],
+            lint_commands=request.get("lint_commands") or [],
+            build_commands=request.get("build_commands") or [],
+            present_secrets=request.get("present_secrets") or [],
+            missing_secrets=request.get("missing_secrets") or [],
+            # V1 invariant: secret VALUES are NOT injected into a validation
+            # sandbox (the worker is the secret authority; only present/missing
+            # KEY NAMES are echoed). Do NOT forward user_env_vars here — enforce
+            # the no-secret-values guarantee server-side, not by caller convention.
+            sandbox_id=sandbox_id,
+        )
+
+        return {"sandbox_id": sandbox_id}
+    except HTTPException as e:
+        outcome = "error"
+        http_status = e.status_code
+        raise
+    except Exception as e:
+        outcome = "error"
+        http_status = 500
+        log.error("api.error", exc=e, endpoint_name="api_validate_environment")
+        return {"success": False, "error": str(e)}
+    finally:
+        duration_ms = int((time.time() - start_time) * 1000)
+        log.info(
+            "modal.http_request",
+            http_method="POST",
+            http_path="/api_validate_environment",
+            http_status=http_status,
+            duration_ms=duration_ms,
+            outcome=outcome,
+            endpoint_name="api_validate_environment",
             trace_id=x_trace_id,
             request_id=x_request_id,
         )

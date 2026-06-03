@@ -25,7 +25,7 @@ import { RESERVED_SYSTEM_KEYS } from "../fixtures/expected-surface";
  */
 
 describe("system-var merge — reserved-key taxonomy (the keys the merge protects)", () => {
-  it("RESERVED_SYSTEM_KEYS is exactly the 6 expected system-controlled keys", () => {
+  it("RESERVED_SYSTEM_KEYS is exactly the expected system-controlled keys", () => {
     // Mirror of src/do/session-do.ts RESERVED_SYSTEM_KEYS. If session-do.ts adds a
     // reserved key without updating the fixture, this flips RED — the signal that a
     // new key must also be protected from user-secret shadowing.
@@ -37,6 +37,10 @@ describe("system-var merge — reserved-key taxonomy (the keys the merge protect
         "REPO_OWNER",
         "SANDBOX_AUTH_TOKEN",
         "SANDBOX_ID",
+        // Phase 5: environment-profile fields, set only via the verified-profile
+        // gate — never user secrets.
+        "ENVIRONMENT_SETUP_COMMANDS",
+        "ENVIRONMENT_BASE_IMAGE",
       ].sort(),
     );
   });
