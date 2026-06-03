@@ -12,6 +12,7 @@ Runs as PID 1 inside the sandbox. Responsibilities:
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -1327,10 +1328,8 @@ class SandboxSupervisor:
                     stdout = await asyncio.wait_for(process.stdout.read(), timeout=5)
                 except TimeoutError:
                     stdout = b""
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(process.wait(), timeout=5)
-            except TimeoutError:
-                pass
             exit_code = 124  # conventional timeout exit code
             self.log.error(
                 "validation.command_timeout",
