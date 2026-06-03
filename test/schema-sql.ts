@@ -148,11 +148,13 @@ CREATE TABLE IF NOT EXISTS \`audit_log\` (
   \`target_type\` text NOT NULL,
   \`target_id\` text NOT NULL,
   \`metadata\` text,
+  \`trace_id\` text,
   \`created_at\` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
   FOREIGN KEY (\`organization_id\`) REFERENCES \`organization\`(\`id\`) ON UPDATE no action ON DELETE cascade,
   FOREIGN KEY (\`user_id\`) REFERENCES \`user\`(\`id\`) ON UPDATE no action ON DELETE cascade
 );
 CREATE INDEX IF NOT EXISTS \`audit_log_org_created_idx\` ON \`audit_log\` (\`organization_id\`,\`created_at\`);
+CREATE INDEX IF NOT EXISTS \`audit_log_trace_idx\` ON \`audit_log\` (\`trace_id\`);
 
 CREATE TABLE IF NOT EXISTS \`tenant_secret\` (
   \`id\` text PRIMARY KEY NOT NULL,

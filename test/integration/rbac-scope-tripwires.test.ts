@@ -90,7 +90,7 @@ describe("ws stream scope enforcement (api-key path) — GAP #6 was not a gap", 
   });
 });
 
-describe("DoD GAP #8 — session create/delete + run read are NOT role-gated (open tripwire)", () => {
+describe("DoD GAP #8 — session create/delete/update + run read are role-gated (GAP #8 closed)", () => {
   let owner: TestUser;
   let memberOrg: string;
 
@@ -101,27 +101,38 @@ describe("DoD GAP #8 — session create/delete + run read are NOT role-gated (op
     await owner.switchActiveOrg(memberOrg);
   });
 
-  it("a member can CREATE a session → 201 (member role HAS session:create)", async () => {
+  it("a member CAN create a session → 201 (member role HAS session:create)", async () => {
     const res = await owner.call<{ id: string }>("POST", "/api/sessions", { title: "member-created" });
     expect(res.status).toBe(201);
     expect(typeof res.body?.id).toBe("string");
   });
 
-  it("the same member can DELETE that session → 204 despite role lacking session:delete", async () => {
-    // GAP: DELETE /api/sessions/:id runs ONLY requireScope("sessions:stop") (bypassed for
-    // humans) — there is NO requireCapability("session","delete"). The member role does not
-    // grant session:delete, yet the delete succeeds. Flips RED when that gate is wired.
+  it("a member is DENIED deleting a session → 403 insufficient_role (role lacks session:delete)", async () => {
+    // requireCapability("session","delete") now runs after the sessions:stop scope gate.
+    // The member role does not grant session:delete, so DELETE is refused. Flips RED if
+    // the capability gate is removed from src/index.ts.
     const created = await owner.call<{ id: string }>("POST", "/api/sessions", { title: "to-delete" });
     expect(created.status).toBe(201);
     const id = created.body!.id;
 
-    const res = await owner.call("DELETE", `/api/sessions/${id}`);
-    expect(res.status).toBe(204);
+    const res = await owner.call<{ error: string }>("DELETE", `/api/sessions/${id}`);
+    expect(res.status).toBe(403);
+    expect(res.body?.error).toBe("insufficient_role");
   });
 
-  it("the same member can READ runs → 200 or 503 (no Hyperdrive in CI)", async () => {
-    // member role HAS run:read, so the role gate passes; 503 = HYPERDRIVE unbound (CI),
-    // 200 = bound. A member has unconditional read of every run in the org today.
+  it("a member is DENIED updating a session → 403 insufficient_role (role lacks session:update)", async () => {
+    const created = await owner.call<{ id: string }>("POST", "/api/sessions", { title: "to-update" });
+    expect(created.status).toBe(201);
+    const id = created.body!.id;
+
+    const res = await owner.call<{ error: string }>("PATCH", `/api/sessions/${id}`, { title: "renamed" });
+    expect(res.status).toBe(403);
+    expect(res.body?.error).toBe("insufficient_role");
+  });
+
+  it("a member CAN read runs → 200 or 503 (member role HAS run:read; 503 = no Hyperdrive in CI)", async () => {
+    // run:read IS granted to member and the route is run:read-gated, so the role check
+    // passes by design; 503 = HYPERDRIVE unbound (CI), 200 = bound.
     const res = await owner.call<{ error?: string }>("GET", "/api/runs");
     expect([200, 503]).toContain(res.status);
   });

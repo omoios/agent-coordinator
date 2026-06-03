@@ -39,12 +39,17 @@ export const auditLog = sqliteTable(
     targetType: text("target_type").notNull(),
     targetId: text("target_id").notNull(),
     metadata: text("metadata"),
+    // Whole-stack correlation id (x-trace-id), stamped at write time so an audit
+    // row can be joined to the edge→DO→Modal log stream directly instead of by
+    // timestamp. Nullable: DO-originated writes have no request correlation.
+    traceId: text("trace_id"),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
       .notNull(),
   },
   (table) => [
     index("audit_log_org_created_idx").on(table.organizationId, table.createdAt),
+    index("audit_log_trace_idx").on(table.traceId),
   ],
 );
 

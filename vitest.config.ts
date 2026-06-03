@@ -6,7 +6,7 @@ export default defineWorkersConfig(async () => {
 
   return {
     test: {
-      exclude: [...configDefaults.exclude, 'packages/**'],
+      exclude: [...configDefaults.exclude, 'packages/**', '.sisyphus/**'],
       pool: '@cloudflare/vitest-pool-workers',
       poolOptions: {
         workers: {

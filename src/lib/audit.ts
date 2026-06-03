@@ -9,6 +9,8 @@ export type AuditEvent = {
   targetType: string;
   targetId: string;
   metadata?: string;
+  /** Per-event trace id; overrides the logger-bound one when set. */
+  traceId?: string | null;
 };
 
 /** Well-known audit action names for secret/multi-tenant operations. */
@@ -47,7 +49,12 @@ export const AuditActions = {
 
 export type AuditAction = (typeof AuditActions)[keyof typeof AuditActions];
 
-export function createAuditLogger(db: DrizzleD1Database<Schema>) {
+/**
+ * @param traceId optional whole-stack correlation id bound to every row this
+ *   logger writes (pass `c.get("correlation")?.trace_id` at a request handler).
+ *   A per-event `traceId` overrides it; both default to null.
+ */
+export function createAuditLogger(db: DrizzleD1Database<Schema>, traceId?: string | null) {
   return {
     async log(event: AuditEvent): Promise<void> {
       await db.insert(auditLog).values({
@@ -58,6 +65,7 @@ export function createAuditLogger(db: DrizzleD1Database<Schema>) {
         targetType: event.targetType,
         targetId: event.targetId,
         metadata: event.metadata ?? null,
+        traceId: event.traceId ?? traceId ?? null,
       });
     },
 

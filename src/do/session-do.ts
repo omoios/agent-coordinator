@@ -129,6 +129,19 @@ export class SessionDO implements DurableObject {
     } catch {
       /* column already present */
     }
+    // Persistence-layer ack dedup: a bridge that re-sends a critical event after a
+    // missed ack must NOT write a second `events` row. ackId ("<type>:<messageId>")
+    // is deterministic per critical event, so a partial-unique index + INSERT OR
+    // IGNORE in persistEvent makes the persisted history idempotent. Additive +
+    // idempotent for DOs created before ack dedup landed.
+    try {
+      this.sql.exec("ALTER TABLE events ADD COLUMN ack_id TEXT");
+    } catch {
+      /* column already present */
+    }
+    this.sql.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS events_ack_id_uidx ON events (ack_id) WHERE ack_id IS NOT NULL",
+    );
     this.initKeepalive();
   }
 
@@ -208,6 +221,7 @@ export class SessionDO implements DurableObject {
         type TEXT NOT NULL,
         data TEXT,
         message_id TEXT,
+        ack_id TEXT,
         created_at INTEGER DEFAULT (unixepoch('subsecond'))
       )
     `);
@@ -651,13 +665,19 @@ export class SessionDO implements DurableObject {
     const id = crypto.randomUUID();
     const eventType = String(event.type || "unknown");
     const messageId = event.messageId as string | null;
+    // ackId is set on critical events in processSandboxEvent; null otherwise.
+    // OR IGNORE + the partial-unique events_ack_id_uidx index dedups a re-sent
+    // critical event (same ackId) to a single persisted row. Non-critical events
+    // (ack_id NULL) are never constrained, so they always persist.
+    const ackId = (event.ackId as string | undefined) ?? null;
 
     this.sql.exec(
-      "INSERT INTO events (id, type, data, message_id) VALUES (?, ?, ?, ?)",
+      "INSERT OR IGNORE INTO events (id, type, data, message_id, ack_id) VALUES (?, ?, ?, ?, ?)",
       id,
       eventType,
       JSON.stringify(event),
       messageId,
+      ackId,
     );
   }
 

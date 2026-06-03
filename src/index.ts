@@ -582,7 +582,7 @@ app.post("/api/me/api-key", async (c) => {
     // Audit the mint (key id + granted scopes only — NEVER the key value).
     // Awaited-but-swallowed so a logging failure cannot fail a successful mint.
     try {
-      await createAuditLogger(createDb(c.env.DB)).log({
+      await createAuditLogger(createDb(c.env.DB), c.get("correlation")?.trace_id).log({
         organizationId,
         userId,
         action: AuditActions.KEY_CREATED,
@@ -1207,7 +1207,7 @@ app.post("/api/runs/:id/approval", async (c) => {
     });
     if (approvalAudit) {
       try {
-        await createAuditLogger(createDb(c.env.DB)).log(approvalAudit);
+        await createAuditLogger(createDb(c.env.DB), c.get("correlation")?.trace_id).log(approvalAudit);
       } catch {
         // audit must not block the approval
       }
@@ -1278,7 +1278,7 @@ app.post("/api/sessions", async (c) => {
       entitledInstallationId = ent.installationId;
       if (!ent.allowed) {
         try {
-          await createAuditLogger(db).log({
+          await createAuditLogger(db, c.get("correlation")?.trace_id).log({
             organizationId: c.get("organizationId"),
             userId: c.get("userId"),
             action: AuditActions.ENTITLEMENT_DENIED,
@@ -1317,7 +1317,7 @@ app.post("/api/sessions", async (c) => {
       );
       if (restrictionError) {
         try {
-          await createAuditLogger(db).log({
+          await createAuditLogger(db, c.get("correlation")?.trace_id).log({
             organizationId: c.get("organizationId"),
             userId: c.get("userId"),
             action: AuditActions.KEY_RESTRICTION_DENIED,
@@ -1377,7 +1377,7 @@ app.post("/api/sessions", async (c) => {
     }
 
     try {
-      const audit = createAuditLogger(db);
+      const audit = createAuditLogger(db, c.get("correlation")?.trace_id);
       await audit.log({
         organizationId: c.get("organizationId"),
         userId: c.get("userId"),
@@ -1415,6 +1415,8 @@ app.patch("/api/sessions/:id", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("sessions:write")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "session", "update");
+  if (roleError) return roleError;
   const id = c.req.param("id");
 
   let body: { title?: string; status?: string };
@@ -1444,6 +1446,8 @@ app.delete("/api/sessions/:id", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("sessions:stop")(c);
   if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "session", "delete");
+  if (roleError) return roleError;
   const id = c.req.param("id");
   const db = createDb(c.env.DB);
   const repo = createSessionRepo(db);
@@ -1468,7 +1472,7 @@ app.delete("/api/sessions/:id", async (c) => {
   }
 
   try {
-    const audit = createAuditLogger(db);
+    const audit = createAuditLogger(db, c.get("correlation")?.trace_id);
     await audit.log({
       organizationId: c.get("organizationId"),
       userId: c.get("userId"),
@@ -1694,7 +1698,7 @@ app.put("/api/secrets/:key", async (c) => {
   // persists within the Worker lifecycle, but swallowed so a logging failure
   // cannot fail the secret write that already succeeded.
   try {
-    await createAuditLogger(db).log({
+    await createAuditLogger(db, c.get("correlation")?.trace_id).log({
       organizationId: ctx.organizationId,
       userId: ctx.userId,
       action: AuditActions.SECRET_UPDATED,
@@ -1787,7 +1791,7 @@ app.delete("/api/secrets/:key", async (c) => {
   // Audit the deletion (key name + scope only). Awaited-but-swallowed: must not
   // fail the delete that already succeeded.
   try {
-    await createAuditLogger(db).log({
+    await createAuditLogger(db, c.get("correlation")?.trace_id).log({
       organizationId,
       userId,
       action: AuditActions.SECRET_DELETED,
@@ -1855,7 +1859,7 @@ app.post("/api/environments", async (c) => {
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   try {
     const created = await repo.create(ctx, body);
-    createAuditLogger(db).logAsync({
+    createAuditLogger(db, c.get("correlation")?.trace_id).logAsync({
       organizationId: ctx.organizationId,
       userId: ctx.userId,
       action: AuditActions.ENVIRONMENT_CREATED,
@@ -1916,7 +1920,7 @@ app.put("/api/environments/:id", async (c) => {
   try {
     const updated = await repo.update(ctx, c.req.param("id"), body);
     if (!updated) return c.json({ error: "Environment not found" }, 404);
-    createAuditLogger(db).logAsync({
+    createAuditLogger(db, c.get("correlation")?.trace_id).logAsync({
       organizationId: ctx.organizationId,
       userId: ctx.userId,
       action: AuditActions.ENVIRONMENT_UPDATED,
@@ -1950,7 +1954,7 @@ app.delete("/api/environments/:id", async (c) => {
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   const ok = await repo.remove(ctx, c.req.param("id"));
   if (!ok) return c.json({ error: "Environment not found" }, 404);
-  createAuditLogger(db).logAsync({
+  createAuditLogger(db, c.get("correlation")?.trace_id).logAsync({
     organizationId: ctx.organizationId,
     userId: ctx.userId,
     action: AuditActions.ENVIRONMENT_DELETED,
@@ -2249,7 +2253,7 @@ app.get("/api/github/setup", async (c) => {
     .limit(1);
   if (existing.length > 0 && existing[0].organizationId !== organizationId) {
     try {
-      await createAuditLogger(db).log({
+      await createAuditLogger(db, c.get("correlation")?.trace_id).log({
         organizationId,
         userId,
         action: AuditActions.INSTALLATION_RELINK_BLOCKED,
@@ -2319,7 +2323,7 @@ app.get("/api/github/setup", async (c) => {
   }
 
   try {
-    await createAuditLogger(db).log({
+    await createAuditLogger(db, c.get("correlation")?.trace_id).log({
       organizationId,
       userId,
       action: AuditActions.INSTALLATION_LINKED,

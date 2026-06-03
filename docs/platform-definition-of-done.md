@@ -70,7 +70,8 @@ skips re-clone. **NB:** the `artifacts` table is written only by `artifact`-type
 - **Structured logs**: reserved keys `level,service,component,msg,ts` + context
   `trace_id,session_id,sandbox_id`; **no secret values**.
 - **`audit_log`**: 13 wired actions (see `WIRED_AUDIT_ACTIONS`); metadata redacted to
-  names + scope. (No `trace_id` column — cross-reference by timestamp.)
+  names + scope. Carries a `trace_id` column (stamped from the request correlation) for
+  direct join to the log stream.
 
 ---
 
@@ -148,19 +149,19 @@ tripwire test that flips RED when the gap closes (update the fixture then).
 - **Warm repo-image cron is dead.** `repo_images` table doesn't exist; no `scheduled` handler
   is exported (default export is the app only).
 - **SandboxProvider abstraction is deferred.** Modal is hardwired (`callModalCreateSandbox`).
-- **Audit is partially wired.** 17 of ~30 `AuditActions` emit structured logs only, not rows.
-  `audit_log` has no `trace_id` column.
-- **RBAC gaps on session create/delete + run read.** `requireCapability` is wired on
-  secret/environment routes, `session:stop`, and **now key minting** (`key:create`). Still
-  ungated: a member can create/delete sessions and read all runs (no role gate beyond scope).
+- **Audit is partially wired.** 17 of ~30 `AuditActions` emit structured logs only, not durable
+  rows (`WIRED_AUDIT_ACTIONS` is the row-writing subset). `audit_log` now has a `trace_id` column.
+- **RBAC: session mutations + run read are role-gated.** `requireCapability` is wired on
+  secret/environment routes and `session:create/update/delete/stop`, `run:read`, key minting
+  (`key:create`). A `member` (role lacking `session:delete`/`update`) is now 403'd on
+  DELETE/PATCH `/api/sessions/:id`; `member` keeps `session:create` + `run:read` by design.
+  (`POST /api/sessions/:id/start` has no action in the 12-scope role taxonomy, so it stays
+  scope-gated only — the one residual.)
 - **API-key restrictions enforced only at session-create** (`checkRepoRestriction`); no
   per-request enforcement, `limits_json` not enforced.
 - **Billing/evals/quality-gates are design-only.** Cost is accumulated (`total_cost` →
   `modelSpendUsd`) but billing attribution, the eval system, and pre-PR quality gates from
   the design pack are not in the as-built control plane.
-- **ACK re-sends are not deduped at persistence.** `ackId` drives the in-memory `pendingAcks`
-  ack-back protocol, but `persistEvent` always inserts a fresh row — a bridge re-send after a
-  missed ack writes a *duplicate* event row. (`fixture: ack-no-persistence-dedup`)
 - **`push_complete` writes no `artifacts` row.** Only `artifact`-typed events insert into
   `artifacts`; the PR URL rides the event stream. There is no DO read route for `artifacts`.
   (`fixture: push-complete-no-artifacts-row`)
