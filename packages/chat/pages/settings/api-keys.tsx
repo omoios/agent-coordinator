@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { toast } from "sonner";
 import { Check, X, Plus, Copy } from "lucide-react";
 import { AppShell, PageBody } from "@/components/app-shell";
@@ -25,17 +25,19 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { DEMO_API_KEYS, DEMO_REPOS, type DemoApiKey } from "@/lib/demo-data";
-
-const FAKE_KEY = "aw_live_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+import { DEMO_REPOS } from "@/lib/demo-data";
+import {
+  useApiKeysStore,
+  type ApiKeyEntry,
+} from "@/store/api-keys-store";
 
 const PURPOSES = [
-  { value: "analysis", label: "Read-only analysis" },
-  { value: "draft-pr", label: "Draft PR agent" },
-  { value: "ci-repair", label: "CI repair" },
-  { value: "eval", label: "Eval runner" },
-  { value: "env-setup", label: "Environment setup" },
-  { value: "custom", label: "Custom" },
+  { value: "analysis", label: "Read-only analysis", mode: "read_only" as const },
+  { value: "draft-pr", label: "Draft PR agent", mode: "draft_pr" as const },
+  { value: "ci-repair", label: "CI repair", mode: "draft_pr" as const },
+  { value: "eval", label: "Eval runner", mode: "full_access" as const },
+  { value: "env-setup", label: "Environment setup", mode: "full_access" as const },
+  { value: "custom", label: "Custom", mode: "full_access" as const },
 ];
 
 const ENVIRONMENTS = [
@@ -44,6 +46,9 @@ const ENVIRONMENTS = [
   { id: "production", label: "production", checked: false },
 ];
 
+// Visual-only for now: the mint route takes environments + agentMode + limits.
+// Per-mode capability flags and repo allowlists are a follow-up (repos need
+// owner/name slugs from the live repo list).
 const MODES = [
   { id: "read-only", label: "read-only", checked: true },
   { id: "suggest-patch", label: "suggest patch", checked: true },
@@ -66,7 +71,7 @@ const CANNOT = [
   "Rotate or read raw secret values",
 ];
 
-function StatusBadge({ status }: { status: DemoApiKey["status"] }) {
+function StatusBadge({ status }: { status: ApiKeyEntry["status"] }) {
   if (status === "active") {
     return (
       <Badge variant="secondary" className="text-emerald-500">
@@ -78,20 +83,74 @@ function StatusBadge({ status }: { status: DemoApiKey["status"] }) {
 }
 
 export default function ApiKeysPage() {
+  const { keys, loading, error, fetchKeys, createKey, clearError } =
+    useApiKeysStore();
+
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<"form" | "created">("form");
+  const [submitting, setSubmitting] = useState(false);
+  const [createdKey, setCreatedKey] = useState("");
+
+  // Form state.
+  const [purpose, setPurpose] = useState("draft-pr");
+  const [envChecked, setEnvChecked] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(ENVIRONMENTS.map((e) => [e.id, e.checked])),
+  );
+  const [concurrency, setConcurrency] = useState("2");
+  const [spend, setSpend] = useState("5");
+  const [expires, setExpires] = useState("90");
+
+  useEffect(() => {
+    void fetchKeys();
+  }, [fetchKeys]);
+
+  useEffect(() => {
+    if (error) {
+      toast.error(error);
+      clearError();
+    }
+  }, [error, clearError]);
 
   function close() {
     setOpen(false);
-    // Reset for next open once the dialog has dismissed.
     setStep("form");
+    setCreatedKey("");
   }
 
   function copyKey() {
+    if (!createdKey) return;
     navigator.clipboard
-      .writeText(FAKE_KEY)
+      .writeText(createdKey)
       .then(() => toast.success("API key copied to clipboard"))
       .catch(() => toast.error("Could not copy the key"));
+  }
+
+  async function submit() {
+    const selected = PURPOSES.find((p) => p.value === purpose) ?? PURPOSES[1];
+    const environments = Object.entries(envChecked)
+      .filter(([, v]) => v)
+      .map(([id]) => id);
+    const restrictions = { environments, agentMode: selected.mode };
+    const limits = {
+      concurrency: Number(concurrency) > 0 ? Number(concurrency) : null,
+      perRunBudget: Number(spend) > 0 ? Math.round(Number(spend) * 100) : null,
+    };
+
+    setSubmitting(true);
+    try {
+      const { key } = await createKey({
+        name: selected.label,
+        expiresInDays: Number(expires) > 0 ? Number(expires) : 90,
+        restrictions,
+        limits,
+      });
+      setCreatedKey(key);
+      setStep("created");
+    } catch {
+      // store sets error -> toast via effect; keep dialog on the form.
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const actions = (
@@ -109,30 +168,40 @@ export default function ApiKeysPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>Name</TableHead>
-                <TableHead>Template</TableHead>
                 <TableHead>Scope</TableHead>
                 <TableHead>Last Used</TableHead>
                 <TableHead>Status</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {DEMO_API_KEYS.map((key) => (
-                <TableRow key={key.name}>
-                  <TableCell className="font-medium">{key.name}</TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {key.template}
-                  </TableCell>
-                  <TableCell className="font-mono text-muted-foreground">
-                    {key.scope}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {key.lastUsed}
-                  </TableCell>
-                  <TableCell>
-                    <StatusBadge status={key.status} />
+              {loading && keys.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={4} className="text-muted-foreground">
+                    Loading API keys…
                   </TableCell>
                 </TableRow>
-              ))}
+              ) : keys.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={4} className="text-muted-foreground">
+                    No API keys yet. Create one to call the platform API.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                keys.map((key) => (
+                  <TableRow key={key.id}>
+                    <TableCell className="font-medium">{key.name}</TableCell>
+                    <TableCell className="font-mono text-muted-foreground">
+                      {key.scope ?? key.prefix ?? "—"}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {key.lastUsedAt ?? "never"}
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge status={key.status} />
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
             </TableBody>
           </Table>
         </div>
@@ -152,7 +221,11 @@ export default function ApiKeysPage() {
               <div className="space-y-6 py-2">
                 <section className="space-y-3">
                   <h3 className="text-sm font-medium">What is this key for?</h3>
-                  <RadioGroup defaultValue="draft-pr" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <RadioGroup
+                    value={purpose}
+                    onValueChange={setPurpose}
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                  >
                     {PURPOSES.map((p) => (
                       <Label
                         key={p.value}
@@ -170,14 +243,17 @@ export default function ApiKeysPage() {
 
                 <section className="grid grid-cols-1 gap-6 sm:grid-cols-3">
                   <div className="space-y-3">
-                    <h3 className="text-sm font-medium">Repositories</h3>
+                    <h3 className="text-sm font-medium">
+                      Repositories{" "}
+                      <span className="text-xs text-muted-foreground">(soon)</span>
+                    </h3>
                     {DEMO_REPOS.map((repo, i) => (
                       <Label
                         key={repo.id}
                         htmlFor={`repo-${repo.id}`}
-                        className="flex items-center gap-2 text-sm font-normal"
+                        className="flex items-center gap-2 text-sm font-normal text-muted-foreground"
                       >
-                        <Checkbox id={`repo-${repo.id}`} defaultChecked={i === 0} />
+                        <Checkbox id={`repo-${repo.id}`} defaultChecked={i === 0} disabled />
                         {repo.id}
                       </Label>
                     ))}
@@ -191,21 +267,30 @@ export default function ApiKeysPage() {
                         htmlFor={`env-${env.id}`}
                         className="flex items-center gap-2 text-sm font-normal"
                       >
-                        <Checkbox id={`env-${env.id}`} defaultChecked={env.checked} />
+                        <Checkbox
+                          id={`env-${env.id}`}
+                          checked={envChecked[env.id]}
+                          onCheckedChange={(v) =>
+                            setEnvChecked((prev) => ({ ...prev, [env.id]: v === true }))
+                          }
+                        />
                         {env.label}
                       </Label>
                     ))}
                   </div>
 
                   <div className="space-y-3">
-                    <h3 className="text-sm font-medium">Allowed modes</h3>
+                    <h3 className="text-sm font-medium">
+                      Allowed modes{" "}
+                      <span className="text-xs text-muted-foreground">(soon)</span>
+                    </h3>
                     {MODES.map((mode) => (
                       <Label
                         key={mode.id}
                         htmlFor={`mode-${mode.id}`}
-                        className="flex items-center gap-2 text-sm font-normal"
+                        className="flex items-center gap-2 text-sm font-normal text-muted-foreground"
                       >
-                        <Checkbox id={`mode-${mode.id}`} defaultChecked={mode.checked} />
+                        <Checkbox id={`mode-${mode.id}`} defaultChecked={mode.checked} disabled />
                         {mode.label}
                       </Label>
                     ))}
@@ -219,19 +304,30 @@ export default function ApiKeysPage() {
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="limit-concurrent">Max concurrent runs</Label>
-                      <Input id="limit-concurrent" type="number" defaultValue={2} />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="limit-runtime">Max runtime per run (minutes)</Label>
-                      <Input id="limit-runtime" type="number" defaultValue={30} />
+                      <Input
+                        id="limit-concurrent"
+                        type="number"
+                        value={concurrency}
+                        onChange={(e) => setConcurrency(e.target.value)}
+                      />
                     </div>
                     <div className="space-y-1.5">
                       <Label htmlFor="limit-spend">Max spend per run ($)</Label>
-                      <Input id="limit-spend" type="number" defaultValue={5} />
+                      <Input
+                        id="limit-spend"
+                        type="number"
+                        value={spend}
+                        onChange={(e) => setSpend(e.target.value)}
+                      />
                     </div>
                     <div className="space-y-1.5">
                       <Label htmlFor="limit-expires">Expires (days)</Label>
-                      <Input id="limit-expires" type="number" defaultValue={90} />
+                      <Input
+                        id="limit-expires"
+                        type="number"
+                        value={expires}
+                        onChange={(e) => setExpires(e.target.value)}
+                      />
                     </div>
                   </div>
                 </section>
@@ -265,10 +361,12 @@ export default function ApiKeysPage() {
               </div>
 
               <DialogFooter>
-                <Button variant="outline" onClick={close}>
+                <Button variant="outline" onClick={close} disabled={submitting}>
                   Cancel
                 </Button>
-                <Button onClick={() => setStep("created")}>Create key</Button>
+                <Button onClick={submit} disabled={submitting}>
+                  {submitting ? "Creating…" : "Create key"}
+                </Button>
               </DialogFooter>
             </>
           ) : (
@@ -284,7 +382,7 @@ export default function ApiKeysPage() {
                 <div className="flex items-center gap-2">
                   <Input
                     readOnly
-                    value={FAKE_KEY}
+                    value={createdKey}
                     className="font-mono text-xs"
                     onFocus={(e) => e.currentTarget.select()}
                   />

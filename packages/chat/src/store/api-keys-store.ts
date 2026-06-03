@@ -36,14 +36,24 @@ interface ApiKeysListResponse {
   data?: ApiKeyListItem[];
 }
 
+export interface CreateApiKeyInput {
+  name?: string;
+  expiresInDays?: number | null;
+  restrictions?: Record<string, unknown>;
+  limits?: Record<string, unknown>;
+}
+
 export interface ApiKeysStoreState {
   keys: ApiKeyEntry[];
   loading: boolean;
   error: string | null;
   fetchKeys: () => Promise<void>;
+  createKey: (input: CreateApiKeyInput) => Promise<{ id: string; key: string }>;
   revokeKey: (id: string) => Promise<void>;
   clearError: () => void;
 }
+
+const DEMO_CREATED_KEY = "aw_live_demo_0000000000000000000000000000";
 
 function demoKeyId(name: string, index: number): string {
   return `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${index}`;
@@ -128,7 +138,7 @@ async function revokeRemoteKey(id: string): Promise<void> {
 
 export const useApiKeysStore = create<ApiKeysStoreState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       keys: DEMO_MODE ? mapDemoKeys() : [],
       loading: false,
       error: null,
@@ -153,6 +163,47 @@ export const useApiKeysStore = create<ApiKeysStoreState>()(
             loading: false,
             error: error instanceof Error ? error.message : "Could not load API keys",
           });
+        }
+      },
+
+      async createKey(input) {
+        set({ loading: true, error: null });
+        try {
+          if (DEMO_MODE) {
+            set({ loading: false });
+            return { id: "demo-key", key: DEMO_CREATED_KEY };
+          }
+
+          const expiresIn =
+            input.expiresInDays === null
+              ? null
+              : typeof input.expiresInDays === "number" && input.expiresInDays > 0
+                ? input.expiresInDays * 24 * 3600
+                : undefined;
+
+          const result = await fetchJson<{ id: string; key: string }>(
+            `${controlPlaneUrl()}/api/me/api-key`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                name: input.name,
+                ...(expiresIn !== undefined ? { expiresIn } : {}),
+                ...(input.restrictions ? { restrictions: input.restrictions } : {}),
+                ...(input.limits ? { limits: input.limits } : {}),
+              }),
+            },
+          );
+
+          // Refresh the list so the new key shows up immediately.
+          await get().fetchKeys();
+          set({ loading: false });
+          return result;
+        } catch (error) {
+          set({
+            loading: false,
+            error: error instanceof Error ? error.message : "Could not create API key",
+          });
+          throw error;
         }
       },
 

@@ -32,6 +32,9 @@ const CHAT_DIR = join(ROOT, "packages", "chat");
 
 const CP_PORT = 8789;
 const CHAT_PORT = 5174;
+// The chat's Void worker defaults its workerd inspector to 9229; keep the
+// control plane's inspector off that port so both can run under --real.
+const CP_INSPECTOR_PORT = 9230;
 const PG_PORT = 5440;
 
 const argv = process.argv.slice(2);
@@ -271,11 +274,15 @@ async function main(): Promise<number> {
 
   // ── Control plane ──────────────────────────────────────────────────────
   log(`starting control plane \u2192 http://localhost:${CP_PORT}`);
+  // Pin a dedicated inspector port: the chat's Void worker also runs a
+  // workerd and defaults to 9229, so the control plane must not collide.
   const cp = spawnServer("[cp]  ", "npx", [
     "wrangler",
     "dev",
     "--port",
     String(CP_PORT),
+    "--inspector-port",
+    String(CP_INSPECTOR_PORT),
   ], ROOT);
   cp.on("exit", (code) => {
     log(`control plane exited (${code ?? "signal"})`);
