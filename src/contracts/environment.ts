@@ -58,3 +58,6 @@ export const EnvironmentSecretStatusSchema = z.object({
 });
 
 export type EnvironmentSecretStatus = z.infer<typeof EnvironmentSecretStatusSchema>;
+
+export const EnvironmentListSchema = z.array(EnvironmentProfileSchema);
+export type EnvironmentList = z.infer<typeof EnvironmentListSchema>;

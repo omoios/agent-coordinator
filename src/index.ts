@@ -53,6 +53,7 @@ import {
   withCorrelationHeaders,
   type CorrelationContext,
 } from "./lib/correlation";
+import { buildOpenApiDocument, docsHtml } from "./openapi-document";
 
 export { SessionDO };
 
@@ -177,6 +178,18 @@ app.get("/", (c) => {
 app.get("/health", (c) => {
   return c.json({ status: "ok" });
 });
+
+// Schema-first OpenAPI document, generated from the Zod contracts in
+// src/contracts/ (the same source the generated SDK types come from). The
+// server URL is derived from the request so the spec is correct in any env.
+app.get("/openapi.json", (c) => {
+  const url = new URL(c.req.url);
+  const serverUrl = `${url.protocol}//${url.host}`;
+  return c.json(buildOpenApiDocument(serverUrl));
+});
+
+// Scalar-rendered reference UI for the spec above (CDN, no build step).
+app.get("/docs", (c) => c.html(docsHtml("/openapi.json")));
 
 // Public, unauthenticated capability probe. The frontend reads this on load to
 // decide which sign-in options to surface, so the sign-in page stays usable

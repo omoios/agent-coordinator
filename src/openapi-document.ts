@@ -1,27 +1,105 @@
-// Hand-authored OpenAPI 3.1 document for the agent-coordinator control plane.
+// Schema-first OpenAPI 3.1 document for the agent-coordinator control plane.
 //
-// This is intentionally NOT auto-generated. The app uses plain Hono (not
-// @hono/zod-openapi), so there is no route introspection. When you add or
-// change a route in src/index.ts, mirror it here. Keep the two in sync by
-// hand — drift here is a documentation bug, not a runtime one.
+// This is NOT hand-authored: the component schemas are generated from the Zod
+// contracts in src/contracts/ via Zod v4's native z.toJSONSchema(). The path
+// table describes the existing raw-Hono routes and references those generated
+// schemas by $ref, so the request/response shapes stay in lockstep with the
+// SDK (whose types are generated from the same contracts).
 //
 // Served as JSON at GET /openapi.json and rendered at GET /docs.
 
+import { z } from "zod";
+import {
+  ApiKeySchema,
+  CreateApiKeyBodySchema,
+  CreateApprovalBodySchema,
+  CreateEnvironmentBodySchema,
+  CreateSessionBodySchema,
+  EnvironmentListSchema,
+  EnvironmentProfileSchema,
+  EnvironmentSecretStatusSchema,
+  ErrorResponseSchema,
+  IdentitySchema,
+  MessageListSchema,
+  MessageRowSchema,
+  PostMessageBodySchema,
+  RunApprovalSchema,
+  RunDetailSchema,
+  RunEventRowSchema,
+  RunListSchema,
+  RunRowSchema,
+  SecretListSchema,
+  SecretSummarySchema,
+  SessionListSchema,
+  SessionRowSchema,
+  SetSecretBodySchema,
+  UpdateSessionBodySchema,
+  UserProfileSchema,
+} from "./contracts";
+
+// Named component schemas, generated from the Zod contracts. The map key is the
+// OpenAPI component name; references below use "#/components/schemas/<key>".
+const COMPONENT_SCHEMAS = {
+  Error: ErrorResponseSchema,
+  Identity: IdentitySchema,
+  UserProfile: UserProfileSchema,
+  ApiKey: ApiKeySchema,
+  CreateApiKeyBody: CreateApiKeyBodySchema,
+  Session: SessionRowSchema,
+  SessionList: SessionListSchema,
+  CreateSessionBody: CreateSessionBodySchema,
+  UpdateSessionBody: UpdateSessionBodySchema,
+  Message: MessageRowSchema,
+  MessageList: MessageListSchema,
+  PostMessageBody: PostMessageBodySchema,
+  Secret: SecretSummarySchema,
+  SecretList: SecretListSchema,
+  SetSecretBody: SetSecretBodySchema,
+  Run: RunRowSchema,
+  RunList: RunListSchema,
+  RunDetail: RunDetailSchema,
+  RunEvent: RunEventRowSchema,
+  RunApproval: RunApprovalSchema,
+  CreateApprovalBody: CreateApprovalBodySchema,
+  EnvironmentProfile: EnvironmentProfileSchema,
+  EnvironmentList: EnvironmentListSchema,
+  CreateEnvironmentBody: CreateEnvironmentBodySchema,
+  EnvironmentSecretStatus: EnvironmentSecretStatusSchema,
+} as const satisfies Record<string, z.ZodType>;
+
+function buildComponentSchemas(): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, schema] of Object.entries(COMPONENT_SCHEMAS)) {
+    // openapi-3.0 target emits `nullable: true` (vs JSON-Schema `anyOf null`)
+    // and omits the $schema dialect marker — both correct for an OAS document.
+    out[name] = z.toJSONSchema(schema, {
+      target: "openapi-3.0",
+      io: "input",
+      unrepresentable: "any",
+    });
+  }
+  return out;
+}
+
+const ref = (name: keyof typeof COMPONENT_SCHEMAS) =>
+  ({ $ref: `#/components/schemas/${name}` }) as const;
+
 export function buildOpenApiDocument(serverUrl: string) {
-  const ok = (description: string, schemaRef?: string) => ({
+  const ok = (description: string, schemaName?: keyof typeof COMPONENT_SCHEMAS) => ({
     description,
-    ...(schemaRef
-      ? { content: { "application/json": { schema: { $ref: schemaRef } } } }
+    ...(schemaName
+      ? { content: { "application/json": { schema: ref(schemaName) } } }
       : {}),
   });
 
   const errorResponse = (description: string) => ({
     description,
-    content: {
-      "application/json": {
-        schema: { $ref: "#/components/schemas/Error" },
-      },
-    },
+    content: { "application/json": { schema: ref("Error") } },
+  });
+
+  const jsonBody = (schemaName: keyof typeof COMPONENT_SCHEMAS, required = true) => ({
+    required,
+    content: { "application/json": { schema: ref(schemaName) } },
   });
 
   // Every protected route accepts any one of the three schemes.
@@ -39,12 +117,16 @@ export function buildOpenApiDocument(serverUrl: string) {
         "**Authentication** — every `/api/*` route except `/api/auth/*` accepts " +
         "any one of: an `x-api-key` header, an `Authorization: Bearer <token>` " +
         "header, or a Better Auth session cookie. Precedence is " +
-        "x-api-key → Bearer → cookie.",
+        "x-api-key → Bearer → cookie.\n\n" +
+        "**Schema-first** — component schemas are generated from the Zod " +
+        "contracts in `src/contracts/`; the same contracts back the generated " +
+        "TypeScript SDK in `packages/sdk`.",
     },
     servers: [{ url: serverUrl }],
     tags: [
       { name: "meta", description: "Health and identity" },
       { name: "sessions", description: "Session lifecycle and messaging" },
+      { name: "runs", description: "Durable agent-run records and review approvals" },
       { name: "secrets", description: "Per-tenant encrypted secrets" },
       { name: "environments", description: "Repo-bound execution environment profiles" },
       { name: "audit", description: "Organization audit log (owners only)" },
@@ -79,7 +161,7 @@ export function buildOpenApiDocument(serverUrl: string) {
             "Returns the userId and organizationId the request resolves as.",
           security: anyAuth,
           responses: {
-            "200": ok("Resolved identity", "#/components/schemas/Identity"),
+            "200": ok("Resolved identity", "Identity"),
             "401": errorResponse("Unauthorized"),
             "403": errorResponse("Organization context invalid"),
           },
@@ -94,25 +176,9 @@ export function buildOpenApiDocument(serverUrl: string) {
             "long-lived api-key scoped to the resolved user + org without the " +
             "cookie dance.",
           security: anyAuth,
-          requestBody: {
-            required: false,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    name: { type: "string", example: "web-client" },
-                    expiresIn: {
-                      type: ["integer", "null"],
-                      description: "Seconds until expiry; null = never.",
-                    },
-                  },
-                },
-              },
-            },
-          },
+          requestBody: jsonBody("CreateApiKeyBody", false),
           responses: {
-            "200": ok("Minted key", "#/components/schemas/ApiKey"),
+            "200": ok("Minted key", "ApiKey"),
             "401": errorResponse("Unauthorized"),
             "500": errorResponse("Mint failed"),
           },
@@ -124,17 +190,7 @@ export function buildOpenApiDocument(serverUrl: string) {
           summary: "List sessions for the caller's organization",
           security: anyAuth,
           responses: {
-            "200": {
-              description: "Sessions",
-              content: {
-                "application/json": {
-                  schema: {
-                    type: "array",
-                    items: { $ref: "#/components/schemas/Session" },
-                  },
-                },
-              },
-            },
+            "200": ok("Sessions", "SessionList"),
             "401": errorResponse("Unauthorized"),
           },
         },
@@ -145,16 +201,9 @@ export function buildOpenApiDocument(serverUrl: string) {
             "repo_owner and repo_name are optional but must appear together. " +
             "When present, the per-session DO is seeded so a later /start can spawn.",
           security: anyAuth,
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: { $ref: "#/components/schemas/SessionCreate" },
-              },
-            },
-          },
+          requestBody: jsonBody("CreateSessionBody"),
           responses: {
-            "201": ok("Created", "#/components/schemas/Session"),
+            "201": ok("Created", "Session"),
             "400": errorResponse("Validation error"),
             "401": errorResponse("Unauthorized"),
           },
@@ -167,7 +216,7 @@ export function buildOpenApiDocument(serverUrl: string) {
           summary: "Get a session",
           security: anyAuth,
           responses: {
-            "200": ok("Session", "#/components/schemas/Session"),
+            "200": ok("Session", "Session"),
             "404": errorResponse("Not found"),
           },
         },
@@ -175,22 +224,9 @@ export function buildOpenApiDocument(serverUrl: string) {
           tags: ["sessions"],
           summary: "Update a session's title or status",
           security: anyAuth,
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    title: { type: "string" },
-                    status: { type: "string" },
-                  },
-                },
-              },
-            },
-          },
+          requestBody: jsonBody("UpdateSessionBody"),
           responses: {
-            "200": ok("Updated", "#/components/schemas/Session"),
+            "200": ok("Updated", "Session"),
             "400": errorResponse("No fields to update"),
             "404": errorResponse("Not found"),
           },
@@ -236,7 +272,7 @@ export function buildOpenApiDocument(serverUrl: string) {
           summary: "List messages in the session FIFO queue",
           security: anyAuth,
           responses: {
-            "200": { description: "Messages" },
+            "200": ok("Messages", "MessageList"),
             "404": errorResponse("Not found"),
           },
         },
@@ -244,23 +280,9 @@ export function buildOpenApiDocument(serverUrl: string) {
           tags: ["sessions"],
           summary: "Enqueue a message (prompt) for the agent",
           security: anyAuth,
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    content: { type: "string" },
-                    author_id: { type: "string" },
-                  },
-                  required: ["content"],
-                },
-              },
-            },
-          },
+          requestBody: jsonBody("PostMessageBody"),
           responses: {
-            "200": { description: "Enqueued" },
+            "200": ok("Enqueued", "Message"),
             "404": errorResponse("Not found"),
           },
         },
@@ -275,7 +297,7 @@ export function buildOpenApiDocument(serverUrl: string) {
           summary: "Get a single message",
           security: anyAuth,
           responses: {
-            "200": { description: "Message" },
+            "200": ok("Message", "Message"),
             "404": errorResponse("Not found"),
           },
         },
@@ -327,6 +349,43 @@ export function buildOpenApiDocument(serverUrl: string) {
           },
         },
       },
+      "/api/runs": {
+        get: {
+          tags: ["runs"],
+          summary: "List agent-run records for the caller's organization",
+          security: anyAuth,
+          responses: {
+            "200": ok("Runs", "RunList"),
+            "401": errorResponse("Unauthorized"),
+          },
+        },
+      },
+      "/api/runs/{id}": {
+        parameters: [{ $ref: "#/components/parameters/RunId" }],
+        get: {
+          tags: ["runs"],
+          summary: "Get a run with its events and approvals",
+          security: anyAuth,
+          responses: {
+            "200": ok("Run detail", "RunDetail"),
+            "404": errorResponse("Not found"),
+          },
+        },
+      },
+      "/api/runs/{id}/approval": {
+        parameters: [{ $ref: "#/components/parameters/RunId" }],
+        post: {
+          tags: ["runs"],
+          summary: "Record a review decision (approval) on a run",
+          security: anyAuth,
+          requestBody: jsonBody("CreateApprovalBody"),
+          responses: {
+            "200": ok("Approval recorded", "RunApproval"),
+            "400": errorResponse("Validation error"),
+            "404": errorResponse("Not found"),
+          },
+        },
+      },
       "/api/secrets": {
         get: {
           tags: ["secrets"],
@@ -347,12 +406,15 @@ export function buildOpenApiDocument(serverUrl: string) {
               name: "scope",
               in: "query",
               required: false,
-              schema: { type: "string", enum: ["org", "repo"] },
-              description: "Filter to 'org'-level or 'repo'-scoped secrets.",
+              schema: {
+                type: "string",
+                enum: ["org", "repo", "team", "environment", "user"],
+              },
+              description: "Filter by scope kind.",
             },
           ],
           responses: {
-            "200": { description: "Secret keys" },
+            "200": ok("Secret keys", "SecretList"),
             "400": errorResponse("Malformed repo parameter"),
             "401": errorResponse("Unauthorized"),
           },
@@ -377,26 +439,7 @@ export function buildOpenApiDocument(serverUrl: string) {
               description: "Scope this secret to 'owner/name'.",
             },
           ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    value: { type: "string" },
-                    excluded_repos: {
-                      type: "array",
-                      items: { type: "string" },
-                      description:
-                        "Org-level only: repos excluded from inheriting this secret.",
-                    },
-                  },
-                  required: ["value"],
-                },
-              },
-            },
-          },
+          requestBody: jsonBody("SetSecretBody"),
           responses: {
             "200": { description: "Stored" },
             "400": errorResponse("value required / malformed params"),
@@ -440,7 +483,7 @@ export function buildOpenApiDocument(serverUrl: string) {
             },
           ],
           responses: {
-            "200": { description: "Environment profiles" },
+            "200": ok("Environment profiles", "EnvironmentList"),
             "400": errorResponse("Malformed repo parameter"),
             "401": errorResponse("Unauthorized"),
             "403": errorResponse("Insufficient scope or role"),
@@ -453,16 +496,9 @@ export function buildOpenApiDocument(serverUrl: string) {
             "Requires environments:write scope and the environment:create capability " +
             "(owner/admin). An optional teamId must belong to the caller's organization.",
           security: anyAuth,
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: { $ref: "#/components/schemas/EnvironmentCreate" },
-              },
-            },
-          },
+          requestBody: jsonBody("CreateEnvironmentBody"),
           responses: {
-            "201": ok("Created", "#/components/schemas/EnvironmentProfile"),
+            "201": ok("Created", "EnvironmentProfile"),
             "400": errorResponse("Missing required fields or cross-org teamId"),
             "403": errorResponse("Insufficient scope or role"),
             "409": errorResponse("An environment with this name already exists for the repo"),
@@ -476,7 +512,7 @@ export function buildOpenApiDocument(serverUrl: string) {
           summary: "Get an environment profile",
           security: anyAuth,
           responses: {
-            "200": ok("Environment profile", "#/components/schemas/EnvironmentProfile"),
+            "200": ok("Environment profile", "EnvironmentProfile"),
             "403": errorResponse("Insufficient scope or role"),
             "404": errorResponse("Not found"),
           },
@@ -489,16 +525,9 @@ export function buildOpenApiDocument(serverUrl: string) {
             "Requires environments:write scope and the environment:update capability. " +
             "Appends a version snapshot.",
           security: anyAuth,
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: { type: "object", description: "Partial EnvironmentCreate fields." },
-              },
-            },
-          },
+          requestBody: jsonBody("CreateEnvironmentBody"),
           responses: {
-            "200": ok("Updated", "#/components/schemas/EnvironmentProfile"),
+            "200": ok("Updated", "EnvironmentProfile"),
             "400": errorResponse("Cross-org teamId"),
             "403": errorResponse("Insufficient scope or role"),
             "404": errorResponse("Not found"),
@@ -526,7 +555,7 @@ export function buildOpenApiDocument(serverUrl: string) {
             "Requires both environments:read and secrets:read.",
           security: anyAuth,
           responses: {
-            "200": ok("Required/present/missing key lists"),
+            "200": ok("Required/present/missing key lists", "EnvironmentSecretStatus"),
             "403": errorResponse("Insufficient scope or role"),
             "404": errorResponse("Not found"),
           },
@@ -582,104 +611,17 @@ export function buildOpenApiDocument(serverUrl: string) {
           schema: { type: "string" },
           description: "Environment profile id",
         },
-      },
-      schemas: {
-        Error: {
-          type: "object",
-          properties: { error: { type: "string" } },
-          required: ["error"],
-        },
-        Identity: {
-          type: "object",
-          properties: {
-            userId: { type: "string" },
-            organizationId: { type: "string" },
-          },
-          required: ["userId", "organizationId"],
-        },
-        ApiKey: {
-          type: "object",
-          properties: {
-            id: { type: "string" },
-            key: { type: "string" },
-            name: { type: ["string", "null"] },
-            organizationId: { type: "string" },
-          },
-          required: ["id", "key", "organizationId"],
-        },
-        SessionCreate: {
-          type: "object",
-          properties: {
-            title: { type: "string" },
-            repo_owner: { type: "string" },
-            repo_name: { type: "string" },
-            base_branch: { type: "string", default: "main" },
-            model: { type: "string" },
-            reasoning_effort: { type: "string" },
-          },
-          required: ["title"],
-        },
-        Session: {
-          type: "object",
-          properties: {
-            id: { type: "string" },
-            title: { type: "string" },
-            status: { type: "string" },
-            organizationId: { type: "string" },
-            createdByUserId: { type: "string" },
-            createdAt: { type: "string", format: "date-time" },
-            updatedAt: { type: "string", format: "date-time" },
-          },
-        },
-        EnvironmentCreate: {
-          type: "object",
-          properties: {
-            repoOwner: { type: "string" },
-            repoName: { type: "string" },
-            name: { type: "string", description: "e.g. 'staging', 'production', 'default'" },
-            teamId: {
-              type: ["string", "null"],
-              description: "Optional; must belong to the caller's organization.",
-            },
-            baseImage: { type: ["string", "null"] },
-            packageManager: { type: ["string", "null"] },
-            installCommands: { type: "array", items: { type: "string" } },
-            setupCommands: { type: "array", items: { type: "string" } },
-            testCommands: { type: "array", items: { type: "string" } },
-            lintCommands: { type: "array", items: { type: "string" } },
-            buildCommands: { type: "array", items: { type: "string" } },
-            startCommands: { type: "array", items: { type: "string" } },
-            requiredSecrets: {
-              type: "array",
-              items: { type: "string" },
-              description: "Declared secret keys this environment needs.",
-            },
-            servicesJson: { type: ["string", "null"] },
-            generatedFilesJson: { type: ["string", "null"] },
-            networkPolicyJson: { type: ["string", "null"] },
-          },
-          required: ["repoOwner", "repoName", "name"],
-        },
-        EnvironmentProfile: {
-          type: "object",
-          properties: {
-            id: { type: "string" },
-            organizationId: { type: "string" },
-            teamId: { type: ["string", "null"] },
-            repoOwner: { type: "string" },
-            repoName: { type: "string" },
-            name: { type: "string" },
-            validationStatus: { type: "string" },
-            installCommands: { type: ["array", "null"], items: { type: "string" } },
-            requiredSecrets: { type: ["array", "null"], items: { type: "string" } },
-            createdByUserId: { type: "string" },
-            createdAt: { type: "string", format: "date-time" },
-            updatedAt: { type: "string", format: "date-time" },
-          },
+        RunId: {
+          name: "id",
+          in: "path",
+          required: true,
+          schema: { type: "string" },
+          description: "Run id",
         },
       },
+      schemas: buildComponentSchemas(),
     },
-  } as const;
+  };
 }
 
 // Minimal HTML shell that renders the spec with Scalar (CDN, no build step).
