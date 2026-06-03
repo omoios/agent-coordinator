@@ -6,7 +6,13 @@ import {
   doublePrecision,
   timestamp,
   index,
+  uniqueIndex,
+  jsonb,
 } from "drizzle-orm/pg-core";
+import type {
+  ApiKeyRestrictions,
+  ApiKeyLimits,
+} from "../../lib/api-key-restrictions";
 
 /**
  * Postgres (Neon + Hyperdrive) schema — authoritative, durable metadata store.
@@ -127,5 +133,209 @@ export const agentRunApprovals = pgTable(
   (t) => ({
     runIdx: index("agent_run_approvals_run_idx").on(t.runId),
     tenantIdx: index("agent_run_approvals_tenant_idx").on(t.tenantId),
+  }),
+);
+
+/**
+ * Per-API-key governance sidecar. The apikey IDENTITY lives in D1 (Better Auth
+ * `apikey`); this table is its POLICY, kept in Postgres so the spawn safety gate
+ * can enforce limits against the same store that holds `agent_runs` (spend,
+ * concurrency, attribution) in one place rather than straddling D1 + PG.
+ *
+ * Keyed by the Better Auth apikey id (no FK — that row lives in a different
+ * database). A missing row means "no restrictions, no limits" (preserves the
+ * pre-policy behaviour of existing keys); the spawn gate treats "no row" and
+ * "empty policy" the same. `jsonb` over a column-per-field so the policy shape
+ * can evolve without a migration each time; add a GIN index later if "which keys
+ * allow repo X" becomes a hot query.
+ *
+ * The `restrictions`/`limits` JSON shapes are the canonical `ApiKeyRestrictions`
+ * / `ApiKeyLimits` from src/lib/api-key-restrictions.ts — the single definition
+ * shared by the validator, normalizer, and spawn-gate enforcement.
+ *
+ * See docs/design/background-agent-platform/03-api-keys/key-scopes-and-restrictions.md.
+ */
+export const apiKeyPolicy = pgTable(
+  "api_key_policy",
+  {
+    /** = Better Auth `apikey.id` (lives in D1). No cross-db FK. */
+    apiKeyId: text("api_key_id").primaryKey(),
+    /** organization_id — the tenant the key belongs to. Always set. */
+    tenantId: text("tenant_id").notNull(),
+    /** Declarative restrictions; null == unrestricted. */
+    restrictions: jsonb("restrictions").$type<ApiKeyRestrictions>(),
+    /** Quantitative caps; null == uncapped. */
+    limits: jsonb("limits").$type<ApiKeyLimits>(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => ({
+    tenantIdx: index("api_key_policy_tenant_idx").on(t.tenantId),
+  }),
+);
+
+/**
+ * Environment profiles — reusable, repo-bound execution environments (base
+ * image, package manager, command sets, declared secret keys). Postgres is the
+ * authoritative store (moved here from D1). Tenant-scoped by `tenant_id` (=
+ * organization_id); `team_id` is a logical reference to a D1 team (no cross-db
+ * FK). Command/services/policy columns hold JSON text — the repo (de)serializes
+ * them, mirroring the prior D1 shape; a jsonb migration is a later cleanup.
+ *
+ * `environment_profile.id` is the `scope_id` an environment-scoped secret binds
+ * to (secrets live in D1; the binding is by id, validated against this table).
+ */
+export const environmentProfile = pgTable(
+  "environment_profile",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    teamId: text("team_id"),
+    repoOwner: text("repo_owner").notNull(),
+    repoName: text("repo_name").notNull(),
+    name: text("name").notNull(), // e.g. 'staging', 'production', 'default'
+    baseImage: text("base_image"),
+    packageManager: text("package_manager"),
+    installCommands: text("install_commands"), // JSON array
+    setupCommands: text("setup_commands"), // JSON array
+    testCommands: text("test_commands"), // JSON array
+    lintCommands: text("lint_commands"), // JSON array
+    buildCommands: text("build_commands"), // JSON array
+    startCommands: text("start_commands"), // JSON array
+    servicesJson: text("services_json"),
+    requiredSecretsJson: text("required_secrets_json"), // declares expected secret keys
+    generatedFilesJson: text("generated_files_json"),
+    networkPolicyJson: text("network_policy_json"),
+    validationStatus: text("validation_status").default("unverified").notNull(),
+    lastVerifiedCommit: text("last_verified_commit"),
+    lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
+    createdByUserId: text("created_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    tenantRepoNameUidx: uniqueIndex("environment_profile_tenant_repo_name_uidx").on(
+      t.tenantId,
+      t.repoOwner,
+      t.repoName,
+      t.name,
+    ),
+    tenantRepoIdx: index("environment_profile_tenant_repo_idx").on(
+      t.tenantId,
+      t.repoOwner,
+      t.repoName,
+    ),
+  }),
+);
+
+/** Append-only snapshot history for a profile (one row per create/update). */
+export const environmentProfileVersion = pgTable(
+  "environment_profile_version",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => environmentProfile.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    snapshotJson: text("snapshot_json").notNull(),
+    createdByUserId: text("created_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    profileIdx: index("environment_profile_version_profile_idx").on(t.profileId),
+    versionUidx: uniqueIndex("environment_profile_version_uidx").on(t.profileId, t.version),
+  }),
+);
+
+/**
+ * One clean-sandbox validation run for a profile: clone the repo, run
+ * install/setup/test/lint/build, score the result. The durable record the UI
+ * polls and the source of a profile's verification history. Execution happens in
+ * a throwaway Modal sandbox; results arrive via an HMAC callback that finalizes
+ * the row (status + confidence).
+ */
+export const environmentSetupRun = pgTable(
+  "environment_setup_run",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => environmentProfile.id, { onDelete: "cascade" }),
+    repoOwner: text("repo_owner").notNull(),
+    repoName: text("repo_name").notNull(),
+    commitSha: text("commit_sha"),
+    // queued | running | passed | failed | timed_out | error | cancelled
+    status: text("status").default("queued").notNull(),
+    confidenceScore: integer("confidence_score"),
+    sandboxId: text("sandbox_id"),
+    trigger: text("trigger").default("manual").notNull(), // manual | auto
+    error: text("error"),
+    createdByUserId: text("created_by_user_id").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    profileIdx: index("environment_setup_run_profile_idx").on(t.profileId),
+    tenantIdx: index("environment_setup_run_tenant_idx").on(t.tenantId),
+  }),
+);
+
+/**
+ * Normalized, append-only event log for a setup run (the `environment.*`
+ * taxonomy). The UI renders these in order; `sequence` is dense per run and
+ * unique so a duplicate callback can't double-write.
+ */
+export const environmentSetupEvent = pgTable(
+  "environment_setup_event",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    setupRunId: text("setup_run_id")
+      .notNull()
+      .references(() => environmentSetupRun.id, { onDelete: "cascade" }),
+    sequence: integer("sequence").notNull(),
+    eventType: text("event_type").notNull(),
+    payloadJson: text("payload_json"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    runIdx: index("environment_setup_event_run_idx").on(t.setupRunId),
+    seqUidx: uniqueIndex("environment_setup_event_seq_uidx").on(t.setupRunId, t.sequence),
+  }),
+);
+
+/**
+ * A discrete problem surfaced by a setup run (missing secret, failed command,
+ * mocked service, …). Tied to the profile and, when known, the run that found
+ * it. `severity` drives the UI; `status` tracks resolution.
+ */
+export const environmentIssue = pgTable(
+  "environment_issue",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => environmentProfile.id, { onDelete: "cascade" }),
+    setupRunId: text("setup_run_id").references(() => environmentSetupRun.id, {
+      onDelete: "cascade",
+    }),
+    kind: text("kind").notNull(),
+    detail: text("detail"),
+    severity: text("severity").default("warning").notNull(), // info | warning | blocking
+    status: text("status").default("open").notNull(), // open | resolved
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    profileIdx: index("environment_issue_profile_idx").on(t.profileId),
+    runIdx: index("environment_issue_run_idx").on(t.setupRunId),
   }),
 );

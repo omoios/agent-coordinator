@@ -150,12 +150,28 @@ describe("DO bridge events — ackId + push_complete persistence", () => {
     ws.close();
   });
 
-  // Idempotent dedup is NOT implemented: persistEvent always INSERTs a fresh
-  // UUID row, with no de-dup keyed on ackId. Re-sending the same critical event
-  // would persist a SECOND row. Asserting "exactly 1 row" would fail today.
-  it.skip("re-sending the same event/ackId persists exactly 1 row (idempotent dedup) — needs dedup hook in persistEvent", async () => {
-    // Would: send execution_complete twice with the same messageId, then assert
-    // readEvents(stub, messageId).filter(type === "execution_complete").length === 1.
+  // Idempotent dedup: persistEvent now INSERT OR IGNOREs against the partial-unique
+  // events_ack_id_uidx index, so a re-sent critical event (same ackId) collapses to
+  // a single persisted row.
+  it("re-sending the same critical event/ackId persists exactly 1 row (idempotent dedup)", async () => {
+    const stub = createStub();
+    const ws = await openSandboxWebSocket(stub, TEST_TOKEN, TEST_SANDBOX_ID);
+
+    const messageId = "ack-dedup-msg-1";
+    const payload = JSON.stringify({ type: "execution_complete", messageId, success: true });
+
+    // A bridge re-send after a missed ack: the same critical event twice. Both
+    // resolve to ackId "execution_complete:<messageId>".
+    ws.send(payload);
+    await new Promise((r) => setTimeout(r, 150));
+    ws.send(payload);
+    await new Promise((r) => setTimeout(r, 200));
+
+    const events = await readEvents(stub, messageId);
+    const completes = events.filter((e) => e.type === "execution_complete");
+    expect(completes.length).toBe(1);
+
+    ws.close();
   });
 
   // ── GAP #18 — push_complete persistence + artifacts row ─────────────────────

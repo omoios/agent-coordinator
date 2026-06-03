@@ -9,6 +9,8 @@ export type AuditEvent = {
   targetType: string;
   targetId: string;
   metadata?: string;
+  /** Per-event trace id; overrides the logger-bound one when set. */
+  traceId?: string | null;
 };
 
 /** Well-known audit action names for secret/multi-tenant operations. */
@@ -47,7 +49,12 @@ export const AuditActions = {
 
 export type AuditAction = (typeof AuditActions)[keyof typeof AuditActions];
 
-export function createAuditLogger(db: DrizzleD1Database<Schema>) {
+/**
+ * @param traceId optional whole-stack correlation id bound to every row this
+ *   logger writes (pass `c.get("correlation")?.trace_id` at a request handler).
+ *   A per-event `traceId` overrides it; both default to null.
+ */
+export function createAuditLogger(db: DrizzleD1Database<Schema>, traceId?: string | null) {
   return {
     async log(event: AuditEvent): Promise<void> {
       await db.insert(auditLog).values({
@@ -58,6 +65,7 @@ export function createAuditLogger(db: DrizzleD1Database<Schema>) {
         targetType: event.targetType,
         targetId: event.targetId,
         metadata: event.metadata ?? null,
+        traceId: event.traceId ?? traceId ?? null,
       });
     },
 
@@ -100,6 +108,39 @@ export function buildSandboxStartedAudit(input: SandboxStartedInput): AuditEvent
     metadata: JSON.stringify({
       sandbox_id: input.sandboxId ?? null,
       provider_object_id: input.providerObjectId ?? null,
+    }),
+  };
+}
+
+/** Inputs the run.approval_granted audit needs from the approval route. */
+export type ApprovalGrantedInput = {
+  /** The recorded decision; one of RUN_DECISIONS. */
+  decision: string;
+  organizationId: string;
+  userId: string;
+  /** The run id being decided on. */
+  runId: string;
+  reviewerApiKeyId?: string | null;
+};
+
+/**
+ * Build the `run.approval_granted` audit event, or `null` when the decision is
+ * NOT an actual grant. `changes_requested` / `discarded` are recorded review
+ * decisions but they are not approvals, so they emit no grant row. Pure +
+ * exported so the approved-only gate is unit-testable without the Postgres-backed
+ * approval route (which otherwise gates the only test of this invariant).
+ */
+export function buildApprovalGrantedAudit(input: ApprovalGrantedInput): AuditEvent | null {
+  if (input.decision !== "approved") return null;
+  return {
+    organizationId: input.organizationId,
+    userId: input.userId,
+    action: AuditActions.APPROVAL_GRANTED,
+    targetType: "run",
+    targetId: input.runId,
+    metadata: JSON.stringify({
+      decision: input.decision,
+      reviewerApiKeyId: input.reviewerApiKeyId ?? null,
     }),
   };
 }

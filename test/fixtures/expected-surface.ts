@@ -83,8 +83,8 @@ export const ROUTES: readonly RouteSpec[] = [
   { method: "POST", path: "/api/sessions", auth: "authed", scope: ["sessions:write"], capability: { resource: "session", action: "create" }, success: 201 },
   { method: "GET", path: "/api/sessions", auth: "authed", scope: ["sessions:read"], success: 200 },
   { method: "GET", path: "/api/sessions/:id", auth: "authed", scope: ["sessions:read"], success: 200, notes: "cross-org → 404" },
-  { method: "PATCH", path: "/api/sessions/:id", auth: "authed", scope: ["sessions:write"], success: 200 },
-  { method: "DELETE", path: "/api/sessions/:id", auth: "authed", scope: ["sessions:stop"], success: 204 },
+  { method: "PATCH", path: "/api/sessions/:id", auth: "authed", scope: ["sessions:write"], capability: { resource: "session", action: "update" }, success: 200 },
+  { method: "DELETE", path: "/api/sessions/:id", auth: "authed", scope: ["sessions:stop"], capability: { resource: "session", action: "delete" }, success: 204 },
 
   // ── Sessions (DO sub-resources) ──────────────────────────────────────────
   { method: "POST", path: "/api/sessions/:id/start", auth: "authed", scope: ["sessions:write"], subResource: true, success: 200 },
@@ -208,23 +208,13 @@ export const CAVEATS: readonly Caveat[] = [
   },
   {
     id: "audit-partially-wired",
-    summary: "17 of ~30 AuditActions emit structured logs only, not rows. audit_log has no trace_id column.",
-    evidence: "src/lib/audit.ts AuditActions enum; WIRED_AUDIT_ACTIONS above is the writing subset.",
-  },
-  {
-    id: "rbac-gaps-on-sessions-runs",
-    summary: "requireCapability is wired only on secret/environment routes + session:stop. Session create/delete and run read have no role gate (any member).",
-    evidence: "ROUTES above: capability is absent on POST/DELETE /api/sessions.",
+    summary: "17 of ~30 AuditActions emit structured logs only, not durable rows (WIRED_AUDIT_ACTIONS is the row-writing subset). audit_log now carries a trace_id column, stamped from the request correlation at write time.",
+    evidence: "src/lib/audit.ts AuditActions enum; WIRED_AUDIT_ACTIONS above is the writing subset; createAuditLogger(db, traceId) writes audit_log.trace_id.",
   },
   {
     id: "api-key-restrictions-create-time-only",
-    summary: "API-key restrictions are enforced only at session-create (checkRepoRestriction); no per-request/runtime enforcement, limits_json not enforced.",
-    evidence: "checkRepoRestriction at session-create in src/index.ts.",
-  },
-  {
-    id: "ack-no-persistence-dedup",
-    summary: "Re-delivered critical events are NOT deduped at the persistence layer. The ackId (session-do.ts:534) drives the in-memory pendingAcks ack-back protocol (:544/:667), but persistEvent (:650) always INSERTs a fresh-UUID row with no ON CONFLICT on ackId. A bridge that re-sends after a missed ack therefore produces a DUPLICATE event row — the DoD 'deduped on ackId' is true for the in-flight ack map, not for persisted history.",
-    evidence: "src/do/session-do.ts:534-545 (ackId + pendingAcks), :650 persistEvent always-insert (no ON CONFLICT).",
+    summary: "API-key policy (restrictions/limits) lives in Postgres (api_key_policy), loaded lazily at session-create and enforced there via enforceKeyPolicy (repo + environment allowlists). No per-request/runtime enforcement; limits_json (perRunBudget/concurrency) is stored but NOT gate-enforced — concurrency is inert until agent_runs holds in-flight rows. Self-mint fail-closes (503) if PG is unreachable.",
+    evidence: "enforceKeyPolicy at session-create in src/index.ts; policy read/write via createApiKeyPolicyRepo (src/lib/api-key-policy-repo.ts); table in src/db/pg/schema.ts.",
   },
   {
     id: "push-complete-no-artifacts-row",

@@ -1,11 +1,9 @@
 import { and, asc, eq } from "drizzle-orm";
-import type { DrizzleD1Database } from "drizzle-orm/d1";
-import { environmentProfile, environmentProfileVersion } from "../db/app-schema";
+import { environmentProfile, environmentProfileVersion } from "../db/pg/schema";
 import type { AppContext } from "./resolve-context";
-import type { Schema } from "../db/schema";
-import { team } from "../db/auth-schema";
+import type { PgDatabase, PgExecutor } from "../db/pg/client";
 
-/** Thrown by create() when (org, repo, name) already exists. Route maps to 409. */
+/** Thrown by create() when (tenant, repo, name) already exists. Route maps to 409. */
 export class EnvironmentConflictError extends Error {
   constructor(message = "environment profile name already exists for this repo") {
     super(message);
@@ -13,19 +11,15 @@ export class EnvironmentConflictError extends Error {
   }
 }
 
-/** Thrown when input references a resource outside the tenant (cross-org team). Route maps to 400. */
-export class EnvironmentValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "EnvironmentValidationError";
-  }
-}
-
 /**
- * Environment profiles — reusable, repo-bound execution environments. Every
- * operation is tenant-scoped by `ctx.organizationId`; cross-org reads/writes
- * resolve to null/false (fail closed). Command lists and `requiredSecrets` are
- * stored as JSON text and surfaced as parsed arrays.
+ * Environment profiles — reusable, repo-bound execution environments. Postgres
+ * is authoritative; every operation is tenant-scoped by `ctx.organizationId`
+ * (the `tenant_id` column). Cross-tenant reads/writes resolve to null/false
+ * (fail closed). Command lists and `requiredSecrets` are stored as JSON text and
+ * surfaced as parsed arrays.
+ *
+ * Team binding (`teamId`) is validated by the caller against D1 (teams live in
+ * the auth DB) before create/update — this repo only persists the id.
  */
 
 export interface EnvironmentProfileInput {
@@ -105,6 +99,9 @@ export interface EnvironmentRepo {
     ctx: AppContext,
     id: string,
     patch: EnvironmentProfilePatch,
+    /** Optional open transaction so a caller can fold this write into a larger
+     * atomic unit (e.g. finalizing a setup run). Defaults to the pooled handle. */
+    exec?: PgExecutor,
   ): Promise<EnvironmentProfileRow | null>;
   remove(ctx: AppContext, id: string): Promise<boolean>;
 }
@@ -128,7 +125,7 @@ function parseArr(s: string | null): string[] | null {
 function toRow(r: DbRow): EnvironmentProfileRow {
   return {
     id: r.id,
-    organizationId: r.organizationId,
+    organizationId: r.tenantId,
     teamId: r.teamId,
     repoOwner: r.repoOwner,
     repoName: r.repoName,
@@ -154,11 +151,15 @@ function toRow(r: DbRow): EnvironmentProfileRow {
   };
 }
 
-export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): EnvironmentRepo {
-  async function getById(ctx: AppContext, id: string): Promise<DbRow | undefined> {
-    return db.query.environmentProfile.findFirst({
+export function createEnvironmentRepo(db: PgDatabase): EnvironmentRepo {
+  async function getById(
+    ctx: AppContext,
+    id: string,
+    exec: PgExecutor = db,
+  ): Promise<DbRow | undefined> {
+    return exec.query.environmentProfile.findFirst({
       where: and(
-        eq(environmentProfile.organizationId, ctx.organizationId),
+        eq(environmentProfile.tenantId, ctx.organizationId),
         eq(environmentProfile.id, id),
       ),
     });
@@ -168,14 +169,15 @@ export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): Environmen
     ctx: AppContext,
     profileId: string,
     snapshot: EnvironmentProfileRow,
+    exec: PgExecutor = db,
   ): Promise<void> {
-    const existing = await db.query.environmentProfileVersion.findMany({
+    const existing = await exec.query.environmentProfileVersion.findMany({
       where: eq(environmentProfileVersion.profileId, profileId),
     });
     const next = existing.reduce((m, v) => Math.max(m, v.version), 0) + 1;
-    await db.insert(environmentProfileVersion).values({
+    await exec.insert(environmentProfileVersion).values({
       id: crypto.randomUUID(),
-      organizationId: ctx.organizationId,
+      tenantId: ctx.organizationId,
       profileId,
       version: next,
       snapshotJson: JSON.stringify(snapshot),
@@ -183,18 +185,9 @@ export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): Environmen
     });
   }
 
-  async function assertTeamInOrg(ctx: AppContext, teamId: string): Promise<void> {
-    const t = await db.query.team.findFirst({
-      where: and(eq(team.id, teamId), eq(team.organizationId, ctx.organizationId)),
-    });
-    if (!t) {
-      throw new EnvironmentValidationError("teamId does not belong to this organization");
-    }
-  }
-
   return {
     async list(ctx, options) {
-      const conditions = [eq(environmentProfile.organizationId, ctx.organizationId)];
+      const conditions = [eq(environmentProfile.tenantId, ctx.organizationId)];
       if (options?.repoOwner && options?.repoName) {
         conditions.push(eq(environmentProfile.repoOwner, options.repoOwner));
         conditions.push(eq(environmentProfile.repoName, options.repoName));
@@ -214,18 +207,17 @@ export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): Environmen
     async create(ctx, input) {
       const dupe = await db.query.environmentProfile.findFirst({
         where: and(
-          eq(environmentProfile.organizationId, ctx.organizationId),
+          eq(environmentProfile.tenantId, ctx.organizationId),
           eq(environmentProfile.repoOwner, input.repoOwner),
           eq(environmentProfile.repoName, input.repoName),
           eq(environmentProfile.name, input.name),
         ),
       });
       if (dupe) throw new EnvironmentConflictError();
-      if (input.teamId) await assertTeamInOrg(ctx, input.teamId);
       const id = crypto.randomUUID();
       await db.insert(environmentProfile).values({
         id,
-        organizationId: ctx.organizationId,
+        tenantId: ctx.organizationId,
         teamId: input.teamId ?? null,
         repoOwner: input.repoOwner,
         repoName: input.repoName,
@@ -251,10 +243,9 @@ export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): Environmen
       return row;
     },
 
-    async update(ctx, id, patch) {
-      const existing = await getById(ctx, id);
+    async update(ctx, id, patch, exec = db) {
+      const existing = await getById(ctx, id, exec);
       if (!existing) return null;
-      if (patch.teamId) await assertTeamInOrg(ctx, patch.teamId);
 
       const values: Partial<DbRow> = { updatedAt: new Date() };
       if (patch.name !== undefined) values.name = patch.name;
@@ -286,20 +277,20 @@ export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): Environmen
         values.lastVerifiedCommit = patch.lastVerifiedCommit;
       if (patch.lastVerifiedAt !== undefined) values.lastVerifiedAt = patch.lastVerifiedAt;
 
-      await db
+      await exec
         .update(environmentProfile)
         .set(values)
         .where(
           and(
-            eq(environmentProfile.organizationId, ctx.organizationId),
+            eq(environmentProfile.tenantId, ctx.organizationId),
             eq(environmentProfile.id, id),
           ),
         );
 
-      const updated = await getById(ctx, id);
+      const updated = await getById(ctx, id, exec);
       if (!updated) return null;
       const row = toRow(updated);
-      await appendVersion(ctx, id, row);
+      await appendVersion(ctx, id, row, exec);
       return row;
     },
 
@@ -310,7 +301,7 @@ export function createEnvironmentRepo(db: DrizzleD1Database<Schema>): Environmen
         .delete(environmentProfile)
         .where(
           and(
-            eq(environmentProfile.organizationId, ctx.organizationId),
+            eq(environmentProfile.tenantId, ctx.organizationId),
             eq(environmentProfile.id, id),
           ),
         );

@@ -38,6 +38,11 @@ export type SecretListItem = {
   /** Lifecycle status; null means active (legacy rows). Surfaced so operators
    *  can see and re-enable disabled/revoked secrets without a value read. */
   status?: "active" | "disabled" | "revoked" | null;
+  /** Scope tuple. 'org' is ambient org-level; team/environment/user/run are
+   *  scope-specific (they share repoOwner == null but must not be treated as
+   *  ambient). Selected by list() so callers can distinguish them. */
+  scopeType?: string | null;
+  scopeId?: string | null;
 };
 
 /** The generalized secret scope types, in precedence order (later wins on key collision). */

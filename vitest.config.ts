@@ -6,7 +6,7 @@ export default defineWorkersConfig(async () => {
 
   return {
     test: {
-      exclude: [...configDefaults.exclude, 'packages/**'],
+      exclude: [...configDefaults.exclude, 'packages/**', '.sisyphus/**'],
       pool: '@cloudflare/vitest-pool-workers',
       poolOptions: {
         workers: {
@@ -35,6 +35,12 @@ export default defineWorkersConfig(async () => {
               // ephemeral ports and destabilizes workerd). The flush write is
               // verified against the live acdev stack, not the unit suite.
               RUN_FLUSH_DISABLED: '1',
+              // Environment-validation routes: a shared HMAC secret so the
+              // callback can be exercised, and a deliberately-unreachable Modal
+              // URL so the validate dispatch fails fast (we test the run-created
+              // + failRun path; the happy dispatch is covered by smoke/E2E).
+              MODAL_API_SECRET: 'test-modal-secret',
+              MODAL_API_URL: 'http://127.0.0.1:9',
             },
           },
         },

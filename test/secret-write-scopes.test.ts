@@ -51,10 +51,9 @@ async function seed() {
       "INSERT OR IGNORE INTO team (id, name, organization_id, created_at) VALUES (?, ?, ?, ?)",
     ).bind(teamId, `Team ${teamId}`, ORG, now).run();
   }
-  // Seed an environment_profile belonging to the org.
-  await env.DB.prepare(
-    "INSERT OR IGNORE INTO environment_profile (id, organization_id, repo_owner, repo_name, name, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  ).bind(ENV_ID, ORG, REPO_OWNER, REPO_NAME, "test-env", USER, now, now).run();
+  // NOTE: environment_profile moved to Postgres; the secret repo treats an
+  // environment scope_id as an opaque string (no FK), so no profile seed is
+  // needed here. ENV_ID is used purely as a scope_id value below.
 }
 beforeAll(seed);
 
