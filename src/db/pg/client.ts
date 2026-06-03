@@ -9,6 +9,14 @@ export type PgSchema = typeof pgSchema;
 export type PgDatabase = NodePgDatabase<PgSchema>;
 
 /**
+ * Either the pooled handle or an open transaction. Repo methods type their
+ * optional executor as this so a caller can compose several writes into one
+ * `db.transaction(tx => ...)` (all-or-nothing) without the repo duplicating
+ * its query logic.
+ */
+export type PgExecutor = PgDatabase | Parameters<Parameters<PgDatabase["transaction"]>[0]>[0];
+
+/**
  * Open a Postgres connection (via the Hyperdrive `connectionString` in the
  * Worker, or a direct URL elsewhere), run `fn`, and always close it.
  *

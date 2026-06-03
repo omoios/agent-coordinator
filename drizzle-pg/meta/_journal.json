@@ -29,6 +29,20 @@
       "when": 1780412465935,
       "tag": "0003_slow_joystick",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1780476228052,
+      "tag": "0004_rare_blue_marvel",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1780476764436,
+      "tag": "0005_environment_subsystem",
+      "breakpoints": true
     }
   ]
 }

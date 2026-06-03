@@ -190,3 +190,59 @@ export function checkRepoRestriction(
 
   return null;
 }
+
+/**
+ * Check whether a key may target the given environment profile. Returns null
+ * (allowed) or an error message. Empty allowlist → no restriction. A non-empty
+ * allowlist with no environment specified on the run is a denial (the key is
+ * pinned to specific environments; "none" isn't one of them).
+ */
+export function checkEnvironmentRestriction(
+  restrictions: ApiKeyRestrictions | undefined | null,
+  environmentProfileId: string | null | undefined,
+): string | null {
+  if (!restrictions) return null;
+  const environments = restrictions.environments;
+  if (!environments || environments.length === 0) return null;
+
+  if (!environmentProfileId) {
+    return `API key is restricted to environment profiles [${environments.join(", ")}]; this run specifies none`;
+  }
+  if (!environments.includes(environmentProfileId)) {
+    return `API key does not have access to environment "${environmentProfileId}". Allowed: ${environments.join(", ")}`;
+  }
+  return null;
+}
+
+/** The run inputs the spawn gate can evaluate restrictions against. */
+export interface KeyPolicyRunContext {
+  repoOwner?: string | null;
+  repoName?: string | null;
+  environmentProfileId?: string | null;
+}
+
+/**
+ * Spawn-gate: the subset of a key's policy enforceable at run creation from the
+ * run's declared inputs alone — repo allowlist + environment allowlist. Returns
+ * the first denial reason, or null when the run is allowed. A null/empty
+ * `restrictions` (no policy row, or an unrestricted one) always allows.
+ *
+ * NOT gated here, by design:
+ *  - perRunBudget — no cost estimate exists pre-spawn; enforce mid-run against
+ *    agent_runs.model_spend_usd.
+ *  - concurrency — needs a live active-run count; INERT until agent_runs holds
+ *    in-flight rows (flushed on terminal transitions only). See
+ *    ApiKeyPolicyRepo.countActiveRuns.
+ *  - agentMode / productionSecrets / approvalBypass — behavioural flags consumed
+ *    downstream (secret resolution, approval flow), not yes/no gates on inputs.
+ */
+export function enforceKeyPolicy(
+  restrictions: ApiKeyRestrictions | undefined | null,
+  ctx: KeyPolicyRunContext,
+): string | null {
+  if (ctx.repoOwner && ctx.repoName) {
+    const repoError = checkRepoRestriction(restrictions, ctx.repoOwner, ctx.repoName);
+    if (repoError) return repoError;
+  }
+  return checkEnvironmentRestriction(restrictions, ctx.environmentProfileId);
+}

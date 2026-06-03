@@ -9,20 +9,22 @@ import { createAuditLogger, AuditActions, buildApprovalGrantedAudit } from "./li
 import { isLocalDevEnvironment } from "./lib/debug-action-gate";
 import { createDb } from "./db/schema";
 import { withPgDb } from "./db/pg/client";
-import { agentRuns, agentRunEvents, agentRunApprovals } from "./db/pg/schema";
-import { user, organization, member, team, session as sessionTable, invitation, account } from "./db/auth-schema";
+import { agentRuns, agentRunEvents, agentRunApprovals, environmentProfile } from "./db/pg/schema";
+import { user, organization, member, team, session as sessionTable, invitation, account, apikey } from "./db/auth-schema";
 import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
-import { auditLog, githubInstallation, installationRepository, environmentProfile } from "./db/app-schema";
+import { auditLog, githubInstallation, installationRepository } from "./db/app-schema";
 import { SessionDO } from "./do/session-do";
 import { createSecretRepo, parseRepoSlug, parseExcludedRepos, type ScopeType } from "./lib/secret-repo";
 import { owner as ownerRole, admin as adminRole, member as memberRole } from "./lib/permissions";
 import {
   createEnvironmentRepo,
   EnvironmentConflictError,
-  EnvironmentValidationError,
   type EnvironmentProfileInput,
   type EnvironmentProfilePatch,
 } from "./lib/environment-repo";
+import { createEnvironmentSetupRepo } from "./lib/environment-setup-repo";
+import type { ValidationReport } from "./lib/environment-confidence";
+import { generateModalToken, verifyModalToken } from "./lib/modal-auth";
 import { isRepoEntitled } from "./lib/repo-entitlement";
 import { getInstallation, listInstallationRepositories } from "./lib/github-app-client";
 import { verifyGithubSignature, handleGithubWebhookEvent } from "./lib/github-webhook";
@@ -40,10 +42,9 @@ import {
   validateSelfMintRestrictions,
   normalizeRestrictions,
   normalizeLimits,
-  checkRepoRestriction,
-  type ApiKeyRestrictions,
-  type ApiKeyLimits,
+  enforceKeyPolicy,
 } from "./lib/api-key-restrictions";
+import { createApiKeyPolicyRepo } from "./lib/api-key-policy-repo";
 import { createLogger, type Logger } from "./lib/logger";
 import {
   correlationFromHeaders,
@@ -68,6 +69,9 @@ type Bindings = {
   ALLOWED_ORIGINS?: string;
   /** Cloudflare Hyperdrive -> Postgres (pg0 locally, Neon in prod). */
   HYPERDRIVE: Hyperdrive;
+  /** Modal data-plane base URL + shared HMAC secret — environment validation job. */
+  MODAL_API_URL?: string;
+  MODAL_API_SECRET?: string;
   /** LiteLLM proxy base URL (local: http://localhost:4000; prod: hosted). */
   LITELLM_BASE_URL?: string;
   /** LiteLLM admin key used to mint run-scoped virtual keys. */
@@ -102,11 +106,9 @@ type Variables = {
   scopes: Scopes;
   // The verified api-key id when the principal is an api-key, else null. Threaded
   // into the run record so cost/attribution resolves to the key, not just the org.
+  // Also the lookup key for the key's policy (api_key_policy in Postgres), loaded
+  // lazily at the spawn gate — see enforceKeyPolicy in the session-create handler.
   apiKeyId: string | null;
-  // Normalized restrictions from the key's metadata (api-key principal only).
-  // Read at session creation to enforce repo/environment/model gate. Null for
-  // human principals and grandfathered keys without restrictions.
-  keyRestrictions: ApiKeyRestrictions | null;
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -295,11 +297,10 @@ async function requireAuth(
         c.set("principalKind", "apiKey");
         c.set("scopes", scopes);
         c.set("apiKeyId", result.key.id);
-        // Extract normalized restrictions from key metadata
-        const rawRestrictions = typeof metadata.restrictions === "object" && metadata.restrictions !== null
-          ? (metadata.restrictions as Record<string, unknown>)
-          : undefined;
-        c.set("keyRestrictions", rawRestrictions ? normalizeRestrictions(rawRestrictions) : null);
+        // Key restrictions/limits are NOT read here — they live in Postgres
+        // (api_key_policy) and are loaded lazily at the spawn gate, only when a
+        // run actually targets a repo/environment. Keeps this per-request path
+        // free of a PG round-trip.
         return;
       }
     } catch {
@@ -327,7 +328,6 @@ async function requireAuth(
           c.set("principalKind", "user");
           c.set("scopes", null);
           c.set("apiKeyId", null);
-          c.set("keyRestrictions", null);
           return;
         } catch { /* fall through to full auth */ }
       }
@@ -381,7 +381,6 @@ async function requireAuth(
     c.set("principalKind", "user");
     c.set("scopes", null);
     c.set("apiKeyId", null);
-    c.set("keyRestrictions", null);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     c.get("log")?.error("auth.resolve.error", { error: msg });
@@ -527,12 +526,13 @@ app.post("/api/me/api-key", async (c) => {
     return c.json({ error: validationError }, 400);
   }
 
-  // Build metadata with normalized restrictions + limits
+  // Identity metadata only — the key's POLICY (restrictions/limits) is NOT stored
+  // here. It lives in Postgres (api_key_policy), written below after the key id
+  // is known, so enforcement reads it beside agent_runs. See d1→pg direction.
   const metadata: Record<string, unknown> = { organizationId };
   const restrictions = normalizeRestrictions(body.restrictions);
   const limits = normalizeLimits(body.limits);
 
-  // Only attach non-default restrictions to keep metadata lean
   const hasRestrictions =
     restrictions.repos.length > 0 ||
     restrictions.environments.length > 0 ||
@@ -546,8 +546,12 @@ app.post("/api/me/api-key", async (c) => {
     limits.concurrency !== null ||
     limits.maxRunsPerDay !== null;
 
-  if (hasRestrictions) metadata.restrictions = restrictions;
-  if (hasLimits) metadata.limits = limits;
+  // Fail closed: if the caller asked for a policy but the Postgres store is
+  // unavailable, refuse to mint rather than silently issue an unrestricted key.
+  const policyConn = c.env.HYPERDRIVE?.connectionString;
+  if ((hasRestrictions || hasLimits) && !policyConn) {
+    return c.json({ error: "policy store unavailable; cannot persist key restrictions/limits" }, 503);
+  }
 
   const auth = createAuth({
     DB: c.env.DB,
@@ -571,6 +575,35 @@ app.post("/api/me/api-key", async (c) => {
         permissions: scopesToPermissions(requestedScopes),
       },
     });
+
+    // Persist the key's POLICY to Postgres (api_key_policy), keyed by the new
+    // key id. Atomic-or-revoke: a key whose policy write fails would be silently
+    // unrestricted, so on failure we delete the just-minted key and 503.
+    if (hasRestrictions || hasLimits) {
+      try {
+        await withPgDb(policyConn!, (pg) =>
+          createApiKeyPolicyRepo(pg).upsert({
+            apiKeyId: result.id,
+            tenantId: organizationId,
+            restrictions: hasRestrictions ? restrictions : null,
+            limits: hasLimits ? limits : null,
+          }),
+        );
+      } catch (policyErr) {
+        c.get("log")?.error("api_key.policy.persist_failed", {
+          api_key_id: result.id,
+          error: policyErr instanceof Error ? policyErr.message : String(policyErr),
+        });
+        // Roll back the orphaned (policy-less) key so it can never be used unrestricted.
+        try {
+          await createDb(c.env.DB).delete(apikey).where(eq(apikey.id, result.id));
+        } catch {
+          // best-effort; the error response below tells the caller the key is unusable
+        }
+        return c.json({ error: "failed to persist key policy; key was not issued" }, 503);
+      }
+    }
+
     // Build audit and response metadata with restrictions/limits
     const auditMeta: Record<string, unknown> = {
       name: result.name ?? body.name ?? "self-minted",
@@ -1305,16 +1338,27 @@ app.post("/api/sessions", async (c) => {
       }
     }
 
-    // API key repo restriction enforcement: if the key has a repo allowlist,
-    // the target repo must be in it. Applies only to api-key principals with
-    // non-empty restriction lists.
-    const keyRestrictions = c.get("keyRestrictions");
-    if (hasOwner && hasName && keyRestrictions) {
-      const restrictionError = checkRepoRestriction(
-        keyRestrictions,
-        body.repo_owner!,
-        body.repo_name!,
+    // API-key spawn gate: enforce the key's repo + environment allowlists. The
+    // policy lives in Postgres (api_key_policy) and is loaded lazily here, ONLY
+    // when the run targets a restrictable resource (a repo or an environment) —
+    // chat-only api-key sessions never touch PG. Fail closed: if the policy
+    // store is unreachable we cannot prove the run is in-policy, so we deny.
+    const spawnKeyId = c.get("apiKeyId");
+    const targetsRestrictable =
+      (hasOwner && hasName) || !!body.environment_profile_id;
+    if (spawnKeyId && targetsRestrictable) {
+      const conn = c.env.HYPERDRIVE?.connectionString;
+      if (!conn) {
+        return c.json({ error: "policy store unavailable" }, 503);
+      }
+      const policy = await withPgDb(conn, (pg) =>
+        createApiKeyPolicyRepo(pg).load(spawnKeyId, c.get("organizationId")),
       );
+      const restrictionError = enforceKeyPolicy(policy?.restrictions, {
+        repoOwner: body.repo_owner,
+        repoName: body.repo_name,
+        environmentProfileId: body.environment_profile_id ?? null,
+      });
       if (restrictionError) {
         try {
           await createAuditLogger(db, c.get("correlation")?.trace_id).log({
@@ -1322,10 +1366,13 @@ app.post("/api/sessions", async (c) => {
             userId: c.get("userId"),
             action: AuditActions.KEY_RESTRICTION_DENIED,
             targetType: "repo",
-            targetId: `${body.repo_owner}/${body.repo_name}`,
+            targetId:
+              hasOwner && hasName
+                ? `${body.repo_owner}/${body.repo_name}`
+                : `env:${body.environment_profile_id}`,
             metadata: JSON.stringify({
               reason: restrictionError,
-              apiKeyId: c.get("apiKeyId"),
+              apiKeyId: spawnKeyId,
             }),
           });
         } catch {
@@ -1638,12 +1685,16 @@ app.put("/api/secrets/:key", async (c) => {
       });
       if (!t) return c.json({ error: "team not found in this organization" }, 404);
     } else if (scopeParam === "environment") {
-      const e = await db.query.environmentProfile.findFirst({
-        where: and(
-          eq(environmentProfile.id, scopeId),
-          eq(environmentProfile.organizationId, orgId),
-        ),
-      });
+      const conn = c.env.HYPERDRIVE?.connectionString;
+      if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
+      const e = await withPgDb(conn, (pg) =>
+        pg.query.environmentProfile.findFirst({
+          where: and(
+            eq(environmentProfile.id, scopeId),
+            eq(environmentProfile.tenantId, orgId),
+          ),
+        }),
+      );
       if (!e) {
         return c.json({ error: "environment profile not found in this organization" }, 404);
       }
@@ -1759,12 +1810,16 @@ app.delete("/api/secrets/:key", async (c) => {
       });
       if (!t) return c.json({ error: "team not found in this organization" }, 404);
     } else if (scopeParam === "environment") {
-      const e = await db.query.environmentProfile.findFirst({
-        where: and(
-          eq(environmentProfile.id, scopeIdParam),
-          eq(environmentProfile.organizationId, orgId),
-        ),
-      });
+      const conn = c.env.HYPERDRIVE?.connectionString;
+      if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
+      const e = await withPgDb(conn, (pg) =>
+        pg.query.environmentProfile.findFirst({
+          where: and(
+            eq(environmentProfile.id, scopeIdParam),
+            eq(environmentProfile.tenantId, orgId),
+          ),
+        }),
+      );
       if (!e) return c.json({ error: "environment profile not found in this organization" }, 404);
     } else {
       const m = await db.query.member.findFirst({
@@ -1821,8 +1876,8 @@ app.get("/api/environments", async (c) => {
   const roleError = await requireCapability(c, "environment", "read");
   if (roleError) return roleError;
 
-  const db = createDb(c.env.DB);
-  const repo = createEnvironmentRepo(db);
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
   const repoParam = c.req.query("repo");
   let options: { repoOwner?: string; repoName?: string } | undefined;
@@ -1833,7 +1888,7 @@ app.get("/api/environments", async (c) => {
     }
     options = { repoOwner: parsed[0], repoName: parsed[1] };
   }
-  return c.json(await repo.list(ctx, options));
+  return c.json(await withPgDb(conn, (pg) => createEnvironmentRepo(pg).list(ctx, options)));
 });
 
 app.post("/api/environments", async (c) => {
@@ -1854,11 +1909,19 @@ app.post("/api/environments", async (c) => {
     return c.json({ error: "repoOwner, repoName, and name are required" }, 400);
   }
 
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const db = createDb(c.env.DB);
-  const repo = createEnvironmentRepo(db);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  // Team binding lives in D1 (auth DB); validate it belongs to this org.
+  if (body.teamId) {
+    const t = await db.query.team.findFirst({
+      where: and(eq(team.id, body.teamId), eq(team.organizationId, ctx.organizationId)),
+    });
+    if (!t) return c.json({ error: "teamId does not belong to this organization" }, 400);
+  }
   try {
-    const created = await repo.create(ctx, body);
+    const created = await withPgDb(conn, (pg) => createEnvironmentRepo(pg).create(ctx, body));
     createAuditLogger(db, c.get("correlation")?.trace_id).logAsync({
       organizationId: ctx.organizationId,
       userId: ctx.userId,
@@ -1873,9 +1936,6 @@ app.post("/api/environments", async (c) => {
     });
     return c.json(created, 201);
   } catch (e) {
-    if (e instanceof EnvironmentValidationError) {
-      return c.json({ error: e.message }, 400);
-    }
     if (e instanceof EnvironmentConflictError) {
       return c.json({ error: e.message }, 409);
     }
@@ -1891,10 +1951,10 @@ app.get("/api/environments/:id", async (c) => {
   const roleError = await requireCapability(c, "environment", "read");
   if (roleError) return roleError;
 
-  const db = createDb(c.env.DB);
-  const repo = createEnvironmentRepo(db);
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  const env = await repo.get(ctx, c.req.param("id"));
+  const env = await withPgDb(conn, (pg) => createEnvironmentRepo(pg).get(ctx, c.req.param("id")));
   if (!env) return c.json({ error: "Environment not found" }, 404);
   return c.json(env);
 });
@@ -1914,11 +1974,21 @@ app.put("/api/environments/:id", async (c) => {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const db = createDb(c.env.DB);
-  const repo = createEnvironmentRepo(db);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  // Team binding lives in D1 (auth DB); validate it belongs to this org.
+  if (body.teamId) {
+    const t = await db.query.team.findFirst({
+      where: and(eq(team.id, body.teamId), eq(team.organizationId, ctx.organizationId)),
+    });
+    if (!t) return c.json({ error: "teamId does not belong to this organization" }, 400);
+  }
   try {
-    const updated = await repo.update(ctx, c.req.param("id"), body);
+    const updated = await withPgDb(conn, (pg) =>
+      createEnvironmentRepo(pg).update(ctx, c.req.param("id"), body),
+    );
     if (!updated) return c.json({ error: "Environment not found" }, 404);
     createAuditLogger(db, c.get("correlation")?.trace_id).logAsync({
       organizationId: ctx.organizationId,
@@ -1934,9 +2004,6 @@ app.put("/api/environments/:id", async (c) => {
     });
     return c.json(updated);
   } catch (e) {
-    if (e instanceof EnvironmentValidationError) {
-      return c.json({ error: e.message }, 400);
-    }
     return c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
   }
 });
@@ -1949,10 +2016,11 @@ app.delete("/api/environments/:id", async (c) => {
   const roleError = await requireCapability(c, "environment", "delete");
   if (roleError) return roleError;
 
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const db = createDb(c.env.DB);
-  const repo = createEnvironmentRepo(db);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  const ok = await repo.remove(ctx, c.req.param("id"));
+  const ok = await withPgDb(conn, (pg) => createEnvironmentRepo(pg).remove(ctx, c.req.param("id")));
   if (!ok) return c.json({ error: "Environment not found" }, 404);
   createAuditLogger(db, c.get("correlation")?.trace_id).logAsync({
     organizationId: ctx.organizationId,
@@ -1976,9 +2044,11 @@ app.get("/api/environments/:id/secret-status", async (c) => {
   const roleError = await requireCapability(c, "secret", "read_metadata");
   if (roleError) return roleError;
 
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const db = createDb(c.env.DB);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  const env = await createEnvironmentRepo(db).get(ctx, c.req.param("id"));
+  const env = await withPgDb(conn, (pg) => createEnvironmentRepo(pg).get(ctx, c.req.param("id")));
   if (!env) return c.json({ error: "Environment not found" }, 404);
 
   const all = await createSecretRepo(db).list(ctx);
@@ -1989,7 +2059,10 @@ app.get("/api/environments/:id/secret-status", async (c) => {
       available.add(s.key); // repo-scoped to this env's repo
       continue;
     }
-    if (!s.repoOwner) {
+    // Only TRUE org-level secrets count as ambient availability. Team/env/user-
+    // scoped secrets also have repoOwner == null but must NOT be reported present
+    // for an arbitrary repo's clean-sandbox run (they require that scope to resolve).
+    if (!s.repoOwner && s.scopeType === "org") {
       let excluded: string[] = [];
       if (s.excludedRepos) {
         try {
@@ -2008,6 +2081,200 @@ app.get("/api/environments/:id/secret-status", async (c) => {
     present: required.filter((k) => available.has(k)),
     missing: required.filter((k) => !available.has(k)),
   });
+});
+
+// ── Environment validation runs ────────────────────────────────────────────────
+// Trigger a clean-sandbox validation (Modal job → HMAC callback) and read the
+// run history + normalized event log. Owner|admin (environment:update) to trigger.
+app.post("/api/environments/:id/validate", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "environment", "update");
+  if (roleError) return roleError;
+
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
+  if (!c.env.MODAL_API_URL || !c.env.MODAL_API_SECRET) {
+    return c.json({ error: "Validation runner not configured" }, 503);
+  }
+
+  let body: { commit?: string; branch?: string } = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    body = {};
+  }
+
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+
+  // Load the profile and create the run in one connection. A run is recorded
+  // BEFORE dispatch so a failed dispatch still leaves an auditable trail.
+  const prep = await withPgDb(conn, async (pg) => {
+    const envRepo = createEnvironmentRepo(pg);
+    const env = await envRepo.get(ctx, c.req.param("id"));
+    if (!env) return null;
+    const run = await createEnvironmentSetupRepo(pg, envRepo).createRun(ctx, {
+      profileId: env.id,
+      repoOwner: env.repoOwner,
+      repoName: env.repoName,
+      commitSha: body.commit ?? null,
+      trigger: "manual",
+    });
+    return { env, run };
+  });
+  if (!prep) return c.json({ error: "Environment not found" }, 404);
+  const { env, run } = prep;
+
+  // Worker is the secret authority — compute which required secrets resolve for
+  // this repo (org-level + repo-scoped), and pass that to Modal to echo back.
+  const allSecrets = await createSecretRepo(createDb(c.env.DB)).list(ctx);
+  const slug = `${env.repoOwner}/${env.repoName}`;
+  const available = new Set<string>();
+  for (const s of allSecrets) {
+    if (s.repoOwner === env.repoOwner && s.repoName === env.repoName) {
+      available.add(s.key);
+      continue;
+    }
+    if (!s.repoOwner && s.scopeType === "org") {
+      let excluded: string[] = [];
+      if (s.excludedRepos) {
+        try {
+          excluded = parseExcludedRepos(s.excludedRepos);
+        } catch {
+          excluded = [];
+        }
+      }
+      if (!excluded.includes(slug)) available.add(s.key);
+    }
+  }
+  const required = env.requiredSecrets ?? [];
+  const dispatch = {
+    run_id: run.id,
+    tenant_id: ctx.organizationId,
+    repo_owner: env.repoOwner,
+    repo_name: env.repoName,
+    branch: body.branch ?? null,
+    base_image: env.baseImage,
+    package_manager: env.packageManager,
+    install_commands: env.installCommands ?? [],
+    setup_commands: env.setupCommands ?? [],
+    test_commands: env.testCommands ?? [],
+    lint_commands: env.lintCommands ?? [],
+    build_commands: env.buildCommands ?? [],
+    required_secrets: required,
+    present_secrets: required.filter((k) => available.has(k)),
+    missing_secrets: required.filter((k) => !available.has(k)),
+    callback_url: new URL(c.req.url).origin + "/internal/environment-validation-callback",
+  };
+
+  const failDispatch = async (reason: string) => {
+    await withPgDb(conn, (pg) =>
+      createEnvironmentSetupRepo(pg, createEnvironmentRepo(pg)).failRun(ctx, run.id, "error", reason),
+    );
+  };
+
+  try {
+    const token = await generateModalToken(c.env.MODAL_API_SECRET);
+    const res = await fetch(`${c.env.MODAL_API_URL}/api_validate_environment`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: token },
+      body: JSON.stringify(dispatch),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      await failDispatch(`dispatch ${res.status}: ${text.slice(0, 200)}`);
+      return c.json({ runId: run.id, error: "validation dispatch failed" }, 502);
+    }
+    const data = (await res.json().catch(() => ({}))) as { sandbox_id?: string };
+    if (data.sandbox_id) {
+      await withPgDb(conn, (pg) =>
+        createEnvironmentSetupRepo(pg, createEnvironmentRepo(pg)).setSandbox(ctx, run.id, data.sandbox_id!),
+      );
+    }
+    return c.json({ runId: run.id, status: "running" }, 202);
+  } catch (e) {
+    await failDispatch(e instanceof Error ? e.message : String(e));
+    return c.json({ runId: run.id, error: "validation dispatch failed" }, 502);
+  }
+});
+
+app.get("/api/environments/:id/runs", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "environment", "read");
+  if (roleError) return roleError;
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const runs = await withPgDb(conn, (pg) =>
+    createEnvironmentSetupRepo(pg, createEnvironmentRepo(pg)).listRuns(ctx, c.req.param("id")),
+  );
+  return c.json(runs);
+});
+
+app.get("/api/environments/:id/runs/:runId", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("environments:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "environment", "read");
+  if (roleError) return roleError;
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const result = await withPgDb(conn, async (pg) => {
+    const setupRepo = createEnvironmentSetupRepo(pg, createEnvironmentRepo(pg));
+    const run = await setupRepo.getRun(ctx, c.req.param("runId"));
+    if (!run) return null;
+    const events = await setupRepo.getEvents(ctx, c.req.param("runId"));
+    return { run, events };
+  });
+  if (!result) return c.json({ error: "Run not found" }, 404);
+  return c.json(result);
+});
+
+// Internal Modal → worker callback that finalizes a validation run. Authenticated
+// by the shared Modal HMAC (no user session). The tenant comes from the signed
+// payload and is re-scoped on every write, so a wrong tenant → run-not-found.
+app.post("/internal/environment-validation-callback", async (c) => {
+  if (!c.env.MODAL_API_SECRET) return c.json({ error: "not configured" }, 503);
+  const ok = await verifyModalToken(c.env.MODAL_API_SECRET, c.req.header("Authorization"));
+  if (!ok) return c.json({ error: "unauthorized" }, 401);
+
+  const conn = c.env.HYPERDRIVE?.connectionString;
+  if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
+
+  let body: {
+    run_id?: string;
+    tenant_id?: string;
+    report?: ValidationReport;
+    failure?: { status?: "error" | "timed_out" | "cancelled"; error?: string };
+  };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "invalid JSON" }, 400);
+  }
+  if (!body.run_id || !body.tenant_id) {
+    return c.json({ error: "run_id and tenant_id are required" }, 400);
+  }
+  const ctx = { userId: "system:env-validation", organizationId: body.tenant_id };
+
+  const result = await withPgDb(conn, async (pg) => {
+    const setupRepo = createEnvironmentSetupRepo(pg, createEnvironmentRepo(pg));
+    if (body.failure) {
+      return setupRepo.failRun(ctx, body.run_id!, body.failure.status ?? "error", body.failure.error);
+    }
+    if (!body.report) return undefined;
+    return setupRepo.completeRun(ctx, body.run_id!, body.report);
+  });
+  if (result === undefined) return c.json({ error: "report or failure required" }, 400);
+  if (result === null) return c.json({ error: "run not found" }, 404);
+  return c.json({ ok: true, status: result.status, confidenceScore: result.confidenceScore });
 });
 
 app.get("/accept-invitation/:id", async (c) => {

@@ -213,8 +213,8 @@ export const CAVEATS: readonly Caveat[] = [
   },
   {
     id: "api-key-restrictions-create-time-only",
-    summary: "API-key restrictions are enforced only at session-create (checkRepoRestriction); no per-request/runtime enforcement, limits_json not enforced.",
-    evidence: "checkRepoRestriction at session-create in src/index.ts.",
+    summary: "API-key policy (restrictions/limits) lives in Postgres (api_key_policy), loaded lazily at session-create and enforced there via enforceKeyPolicy (repo + environment allowlists). No per-request/runtime enforcement; limits_json (perRunBudget/concurrency) is stored but NOT gate-enforced — concurrency is inert until agent_runs holds in-flight rows. Self-mint fail-closes (503) if PG is unreachable.",
+    evidence: "enforceKeyPolicy at session-create in src/index.ts; policy read/write via createApiKeyPolicyRepo (src/lib/api-key-policy-repo.ts); table in src/db/pg/schema.ts.",
   },
   {
     id: "push-complete-no-artifacts-row",
