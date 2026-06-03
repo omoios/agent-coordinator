@@ -5,6 +5,8 @@ import {
   isKnownScope,
   DEFAULT_SCOPES,
   KNOWN_SCOPES,
+  SCOPE_CAPABILITY,
+  scopeGrantableByRole,
 } from "../src/lib/require-scope";
 
 describe("hasScopes", () => {
@@ -61,5 +63,35 @@ describe("isKnownScope", () => {
     expect(DEFAULT_SCOPES).not.toContain("audit:read");
     expect(DEFAULT_SCOPES).not.toContain("keys:mint");
     expect(DEFAULT_SCOPES).toContain("sessions:write");
+  });
+});
+
+describe("scopeGrantableByRole — bounds a minted key's scope by the minter's role", () => {
+  it("maps every known scope (a capability or null)", () => {
+    for (const s of KNOWN_SCOPES) expect(s in SCOPE_CAPABILITY).toBe(true);
+  });
+
+  it("grants a scope only when the role's capability covers it", () => {
+    // A synthetic narrow role: can read sessions + read runs, nothing else.
+    const grants = { session: ["read"], run: ["read"] } as Record<string, readonly string[]>;
+    expect(scopeGrantableByRole(grants, "sessions:read")).toBe(true); // session:read ✓
+    expect(scopeGrantableByRole(grants, "runs:read")).toBe(true); // run:read ✓
+    expect(scopeGrantableByRole(grants, "sessions:write")).toBe(false); // session:create ✗
+    expect(scopeGrantableByRole(grants, "secrets:write")).toBe(false); // secret:create ✗
+    expect(scopeGrantableByRole(grants, "environments:read")).toBe(false); // environment:read ✗
+  });
+
+  it("route-enforced scopes (audit:read → null capability) are always grantable here", () => {
+    expect(scopeGrantableByRole({}, "audit:read")).toBe(true); // owner-gated on the route, not at mint
+  });
+
+  it("denies everything for a principal with no grants, and rejects unknown scopes", () => {
+    expect(scopeGrantableByRole(undefined, "sessions:read")).toBe(false);
+    expect(scopeGrantableByRole({ session: ["read"] }, "sessions:delete_everything")).toBe(false);
+  });
+
+  it("keys:mint requires key:create — the built-in member role (no key grant) cannot pass it", () => {
+    expect(scopeGrantableByRole({ session: ["read"] }, "keys:mint")).toBe(false);
+    expect(scopeGrantableByRole({ key: ["create"] }, "keys:mint")).toBe(true);
   });
 });

@@ -1,0 +1,201 @@
+/**
+ * DO-internal bridge-event contract: ackId + push_complete persistence.
+ *
+ * Pins two DoD gaps at the SessionDO ↔ bridge WebSocket seam. This file talks
+ * directly to a SessionDO stub (not over the public worker) and simulates the
+ * sandbox bridge by opening an authed `?type=sandbox` WS and sending raw event
+ * JSON — mirroring test/bridge-do-integration.test.ts verbatim. It reads
+ * persisted state back through the DO's only read surface for events,
+ * `GET /messages/:id/events`.
+ *
+ * DoD GAP #13 — ACK loop (assertable slice): a critical event carrying a
+ *   messageId gets a deterministic, non-empty ackId generated + persisted
+ *   (`processSandboxEvent` → `event.ackId = "<type>:<messageId>"`). The
+ *   idempotent-dedup half (re-send same ackId → still 1 row) is NOT yet
+ *   implemented (`persistEvent` always inserts a fresh UUID row), so it is
+ *   skipped + reported. The <500ms timing / ack-back-to-bridge / crash
+ *   accumulation detector are e2e and intentionally not asserted here.
+ *
+ * DoD GAP #18 — push_complete → artifacts row: push_complete is persisted as
+ *   an event (assertable). The artifacts-row insertion is NOT reachable via the
+ *   existing harness (no `case "push_complete"` inserts a row, and the DO
+ *   exposes no read path for the `artifacts` table), so it is skipped + reported.
+ */
+
+import { env } from "cloudflare:test";
+import { describe, it, expect, beforeAll, beforeEach } from "vitest";
+
+const NAMESPACE = "do-bridge-events";
+
+interface PersistedEvent {
+  id: string;
+  type: string;
+  data: Record<string, unknown> | null;
+  created_at: number;
+}
+
+function createStub(): DurableObjectStub {
+  return env.SESSION_DO.get(env.SESSION_DO.idFromName(NAMESPACE));
+}
+
+async function openSandboxWebSocket(
+  stub: DurableObjectStub,
+  token: string,
+  sandboxId: string,
+): Promise<WebSocket> {
+  const response = await stub.fetch("http://localhost/?type=sandbox", {
+    headers: {
+      Upgrade: "websocket",
+      Authorization: `Bearer ${token}`,
+      "X-Sandbox-ID": sandboxId,
+    },
+  });
+  if (response.status !== 101 || !response.webSocket) {
+    throw new Error(
+      `WebSocket upgrade failed: ${response.status} ${await response.text()}`,
+    );
+  }
+  const ws = response.webSocket;
+  ws.accept();
+  return ws;
+}
+
+async function readEvents(
+  stub: DurableObjectStub,
+  messageId: string,
+): Promise<PersistedEvent[]> {
+  const res = await stub.fetch(
+    `http://localhost/messages/${messageId}/events`,
+  );
+  expect(res.status).toBe(200);
+  return (await res.json()) as PersistedEvent[];
+}
+
+describe("DO bridge events — ackId + push_complete persistence", () => {
+  const TEST_TOKEN = "do-bridge-events-token";
+  const TEST_SANDBOX_ID = "do-bridge-events-sandbox-001";
+
+  beforeAll(async () => {
+    // No public-worker schema is needed: this file drives the DO's own private
+    // SQLite directly. Kept here to match the integration-suite convention.
+  });
+
+  beforeEach(async () => {
+    const stub = createStub();
+    // Bootstrap the DO with a matching auth-token hash so the sandbox WS auths.
+    await stub.fetch("http://localhost/?action=__init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        repo_owner: "acme",
+        repo_name: "x",
+        sandbox_auth_token: TEST_TOKEN,
+      }),
+    });
+  });
+
+  // ── GAP #13 — ackId generation + persistence ───────────────────────────────
+
+  it("stamps a non-empty deterministic ackId on a critical event carrying a messageId", async () => {
+    const stub = createStub();
+    const ws = await openSandboxWebSocket(stub, TEST_TOKEN, TEST_SANDBOX_ID);
+
+    const messageId = "ack-msg-1";
+    ws.send(
+      JSON.stringify({
+        type: "execution_complete",
+        messageId,
+        success: true,
+      }),
+    );
+
+    // Allow async processSandboxEvent → persistEvent to land.
+    await new Promise((r) => setTimeout(r, 200));
+
+    const events = await readEvents(stub, messageId);
+    const completes = events.filter((e) => e.type === "execution_complete");
+    expect(completes.length).toBeGreaterThanOrEqual(1);
+
+    // ackId is persisted inside the event's `data` JSON (no dedicated column).
+    const ackId = completes[0].data?.ackId as string | undefined;
+    expect(typeof ackId).toBe("string");
+    expect(ackId).toBeTruthy();
+    // Deterministic shape "<eventType>:<messageId>" (session-do processSandboxEvent).
+    expect(ackId).toBe(`execution_complete:${messageId}`);
+
+    ws.close();
+  });
+
+  it("does NOT stamp an ackId on a non-critical event (token)", async () => {
+    const stub = createStub();
+    const ws = await openSandboxWebSocket(stub, TEST_TOKEN, TEST_SANDBOX_ID);
+
+    const messageId = "ack-msg-noncritical";
+    ws.send(
+      JSON.stringify({
+        type: "token",
+        content: "hello",
+        messageId,
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 200));
+
+    const events = await readEvents(stub, messageId);
+    const tokens = events.filter((e) => e.type === "token");
+    expect(tokens.length).toBeGreaterThanOrEqual(1);
+    // token is not in CRITICAL_EVENT_TYPES → no ackId is generated.
+    expect(tokens[0].data?.ackId).toBeUndefined();
+
+    ws.close();
+  });
+
+  // Idempotent dedup is NOT implemented: persistEvent always INSERTs a fresh
+  // UUID row, with no de-dup keyed on ackId. Re-sending the same critical event
+  // would persist a SECOND row. Asserting "exactly 1 row" would fail today.
+  it.skip("re-sending the same event/ackId persists exactly 1 row (idempotent dedup) — needs dedup hook in persistEvent", async () => {
+    // Would: send execution_complete twice with the same messageId, then assert
+    // readEvents(stub, messageId).filter(type === "execution_complete").length === 1.
+  });
+
+  // ── GAP #18 — push_complete persistence + artifacts row ─────────────────────
+
+  it("persists push_complete (carrying prUrl) as a push_complete event", async () => {
+    const stub = createStub();
+    const ws = await openSandboxWebSocket(stub, TEST_TOKEN, TEST_SANDBOX_ID);
+
+    const messageId = "push-msg-1";
+    const prUrl = "https://github.com/acme/x/pull/1";
+    ws.send(
+      JSON.stringify({
+        type: "push_complete",
+        messageId,
+        prUrl,
+        branchName: "feature/x",
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 200));
+
+    const events = await readEvents(stub, messageId);
+    const pushes = events.filter((e) => e.type === "push_complete");
+    expect(pushes.length).toBeGreaterThanOrEqual(1);
+    // The full bridge payload (incl. prUrl) is preserved in the event `data`.
+    expect(pushes[0].data?.prUrl).toBe(prUrl);
+    // push_complete is a critical event → it also gets an ackId.
+    expect(pushes[0].data?.ackId).toBe(`push_complete:${messageId}`);
+
+    ws.close();
+  });
+
+  // No artifacts row is inserted from push_complete: processSandboxEvent has no
+  // `case "push_complete"` (only the `artifact` event type inserts into the
+  // artifacts table), and the DO exposes no HTTP read path for the artifacts
+  // table — so the row is unreachable via the existing harness either way.
+  it.skip("inserts an artifacts row carrying the PR URL on push_complete — needs push_complete→artifacts insert + artifacts read endpoint", async () => {
+    // Would: send push_complete with prUrl, then assert an artifacts row exists
+    // whose url === prUrl. Requires (1) a `case "push_complete"` in
+    // processSandboxEvent that writes INSERT INTO artifacts, and (2) a read path
+    // (e.g. GET /artifacts) to observe it from the test.
+  });
+});

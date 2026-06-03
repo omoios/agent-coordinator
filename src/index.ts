@@ -32,6 +32,7 @@ import {
   scopesToPermissions,
   DEFAULT_SCOPES,
   hasScopes,
+  scopeGrantableByRole,
   type Scopes,
   type PrincipalKind,
 } from "./lib/require-scope";
@@ -419,6 +420,18 @@ async function requireCapability(
   return undefined;
 }
 
+/** The caller's resolved org-role statement map (or undefined if no membership).
+ *  Used to bound a human's minted-key scope by their role. */
+async function callerRoleGrants(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+): Promise<Record<string, readonly string[]> | undefined> {
+  const db = createDb(c.env.DB);
+  const membership = await db.query.member.findFirst({
+    where: and(eq(member.organizationId, c.get("organizationId")), eq(member.userId, c.get("userId"))),
+  });
+  return membership ? ROLE_STATEMENTS[membership.role] : undefined;
+}
+
 app.get("/api/me", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
@@ -438,6 +451,11 @@ app.post("/api/me/api-key", async (c) => {
   if (authError) return authError;
   const scopeError = requireScope("keys:mint")(c);
   if (scopeError) return scopeError;
+  // Key MANAGEMENT is role-gated: only a role whose statement grants key:create may
+  // mint (owner/admin — not member). Gates humans AND api-key principals (on the
+  // api-key's owner role). Complements the keys:mint scope gate above.
+  const keyRoleError = await requireCapability(c, "key", "create");
+  if (keyRoleError) return keyRoleError;
 
   const userId = c.get("userId");
   const organizationId = c.get("organizationId");
@@ -475,11 +493,18 @@ app.post("/api/me/api-key", async (c) => {
   if (!Array.isArray(requestedScopes) || requestedScopes.some((s) => typeof s !== "string" || !isKnownScope(s))) {
     return c.json({ error: "invalid scopes; must be a subset of the known scope taxonomy" }, 400);
   }
-  // No privilege escalation: an api-key principal cannot mint a key broader than
-  // its own grant. Human principals (full-scope) may grant any taxonomy scope.
+  // No privilege escalation. An api-key principal cannot mint a key broader than its
+  // own grant. A human cannot mint a key broader than their ORG ROLE permits — each
+  // scope maps to a capability (SCOPE_CAPABILITY) and scopes the role lacks are
+  // dropped. Defense in depth: inert for the built-in owner/admin roles (both hold
+  // every capability), but it bounds any narrower custom role that still carries
+  // key:create.
   if (c.get("principalKind") === "apiKey") {
     const own = c.get("scopes");
     requestedScopes = requestedScopes.filter((s) => hasScopes(own, [s]));
+  } else {
+    const grants = await callerRoleGrants(c);
+    requestedScopes = requestedScopes.filter((s) => scopeGrantableByRole(grants, s));
   }
 
   // Default to a 90-day expiry (was: never). Caller may override; reject >365d as
