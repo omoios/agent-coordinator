@@ -72,9 +72,22 @@ everyone else: read on the trigger). Violating them can break tenant isolation o
 
 **Cron is currently dead.** `wrangler.jsonc` declares `0 2 * * *` and `src/cron/repo-image-build.ts` exports `handleRepoImageCron`, but `src/index.ts` only `export default app`. To wire it, the default export must become `{ fetch: app.fetch, scheduled: handleRepoImageCron }`. Wire it or drop the trigger — today it's a no-op.
 
+## Local development & database
+
+**Front door = npm scripts** (see Common commands). One-time bootstrap: `npm run setup`. Daily driver: `npm run dev:local` (control plane :8789 + chat :5174 together, with a wedged-port guard + clean teardown). Health/triage: `npm run doctor` (read-only). Deps only: `npm run env:up` (pg0 + LiteLLM). Reset a LOCAL db: `npm run db:reset:local` (`-- --test` targets the test db). All are zero-dep `scripts/*.ts` run via Node native TS stripping.
+
+**Data stores.** D1 (local miniflare) backs the SessionDO + `session_index` (DO routing). **Postgres** via the `HYPERDRIVE` binding (pg0 on `127.0.0.1:5440` locally, Neon in prod) backs **Better Auth (users/orgs/sessions/api keys) AND app data** (`agent_runs`, `tenant_secret`, env profiles, `audit_log`). `src/lib/auth.ts` = `drizzleAdapter(getPgDb(env.HYPERDRIVE.connectionString))`. Local dev db = `agent_coordinator`; the test suite is isolated in `agent_coordinator_test`.
+
+**Three load-bearing local-dev gotchas:**
+1. **The pg pool must not cache across requests locally.** `getPgDb` caches a `pg.Pool` at module scope — valid ONLY behind a real Hyperdrive proxy (prod). Local `wrangler dev`/miniflare have no proxy, so a cached connection reuses a dead per-request socket and the worker hangs (`"…code had hung…"` — bit GitHub sign-in and every auth DB write). The root middleware in `src/index.ts` sets `globalThis.__PG_NO_POOL_CACHE__` when `isLocalDevEnvironment(env)` (`ALLOW_LOCAL_ORIGIN==="1"`, present only in `.dev.vars`); the vitest harness sets it directly. Prod omits the flag, so cross-request caching stays intact.
+2. **`DATABASE_URL` is a prod footgun.** `npm run pg:migrate:local` honors an ambient `DATABASE_URL`; if your shell exports the prod Neon URL, it targets PROD. `setup`/`doctor` force the local pg0 URL; `doctor` warns when `DATABASE_URL` is non-local. Keep it unset for local work.
+3. **The pg schema CANNOT be migrated from scratch.** `drizzle-pg/0006` adds the `installation_repository → github_installation(installation_id)` FK *before* its unique index, so a fresh replay errors (drizzle-kit hangs on it — that's why `test/helpers/pg-global-setup.ts` reimplements the migrator). Editing `0006` would change its hash and break idempotency on live dev/CI dbs. Provision a fresh db by **cloning** an already-migrated one (`CREATE DATABASE … TEMPLATE`, which test setup does) or branching (CI Neon) — never replay onto an empty db. (So `npm run setup`'s `pg:migrate:local` step only works against a pg0 that already has the schema.)
+
 ## Testing
 
 `@cloudflare/vitest-pool-workers` runs every test inside a real Workers isolate + miniflare. `vitest.config.ts` reads D1 migrations from `./drizzle`, so a new `db:generate` migration auto-applies in tests. Import from `cloudflare:test`: `SELF` (the worker — `SELF.fetch(...)`) and `env` (bindings — `env.SESSION_DO.idFromName(...)` for direct DO tests). Auth tests use the HTTP signup→cookie + `env.DB` seed pattern (shared factories in `test/helpers/auth.ts`; whole-project nets in `test/integration/`). Some legacy tests inline `SCHEMA_SQL` (older setup couldn't always run migrations) — new tests should rely on auto-applied migrations.
+
+Postgres-backed tests run against an **isolated `agent_coordinator_test` db** (CI: the `TEST_DATABASE_URL` Neon branch). `test/helpers/pg-global-setup.ts` creates it by `CREATE DATABASE … TEMPLATE` from the dev schema (see gotcha 3) and TRUNCATEs it per run, so the suite never pollutes the dev `agent_coordinator` db. The worker isolate disables the pg pool cache via `test/helpers/pg-no-pool-cache.ts`.
 
 ## Packages monorepo (`packages/`)
 
@@ -140,6 +153,19 @@ export const POST = defineHandler.withValidator({ body: schema })(async (c, { bo
 | `routes/*.ws.ts` | `defineRoom`/`defineWebSocket` (DOs) | | `void/env` | schema-validated env |
 
 CLI: `void init | deploy | db generate|push|migrate | secret put | mcp`. Env: declare every key in root `env.ts` via `defineEnv({...})` from `void/env`; read via `import { env } from "void/env"`; `VITE_*` prefix exposes to client. `void prepare` regenerates `.void/*.d.ts` (run in CI before typecheck). Rewrites/redirects: `void.json` `routing.*` or `public/_redirects`; dynamic via `c.rewrite()` in middleware. Logs: route app errors through `import { logger } from "void/log"` (`.error/.warn/.info`) or `console.*` so Cloudflare Tail / `void project logs` see them. **Full API**: `node_modules/void/docs/`, the `void` skill, or the Void MCP (`list_pages`, `get_page`, `search_docs`). When adding CF services, prefer Void code-as-infrastructure over manual wrangler config.
+
+## Known gaps / remaining work
+
+Grounded in the code, prioritized. (See `.sisyphus/plans/server-modernization-plan.md` + `docs/design/agent-architecture-review/`.)
+
+- **pg schema can't migrate from scratch** (Local development gotcha 3) — blocks fresh-machine `pg:migrate:local` and new CI Neon-branch provisioning. Fix path: a NEW forward migration that reorders/adds the `github_installation` unique constraint idempotently (never edit applied files), or formalize "clone, don't replay" for provisioning.
+- **Platform events backend missing** — `packages/chat` ships an `EventsClient` for `GET /api/events/ws`, but there is no `OrgEventsDO` and no route (`src/do/` has only `session-do.ts`). Real-time / cross-tab updates are inert until built (Modernization Phase 3).
+- **Cron is dead** — `wrangler.jsonc` declares `0 2 * * *` + `src/cron/repo-image-build.ts` exists, but `src/index.ts` is `export default app`. Wire `{ fetch, scheduled: handleRepoImageCron }` or drop the trigger.
+- **Usage/billing backend missing** — no `/api/usage`; `settings/models` + `settings/usage` are empty in real mode (Modernization Phase 5).
+- **OpenAPI/SDK not schema-first** — routes are hand-written Hono; `src/openapi.ts` (699 lines) is dead/unserved; no Zod→OpenAPI generation (Modernization Phases 1–2).
+- **Void migration barely started** — only `routes/{index,health,api/config,health/db}.ts`; the 2700-line `src/index.ts` Hono app is still the entry (`wrangler main`). Phases 2–7 of the Void plan unstarted.
+- **GitHub OAuth real-data flow** — unblocked by the pg pool fix but unverified; needs a real sign-in at `http://localhost:5174`. Until then `/account` + `/repos` have no live data locally.
+- **Design-pack slices** (`.claude/skills/`: governing-agent-runs, agent-run-contract, provider-adapter-contract, tenant-data-boundary, environment-profiles) are checklists + starter artifacts, **not wired into the build**.
 
 ## Deeper references (load on demand)
 
