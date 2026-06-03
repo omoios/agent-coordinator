@@ -20,6 +20,7 @@
     "pg:generate": "drizzle-kit generate --config drizzle.pg.config.ts",
     "pg:migrate:local": "DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@127.0.0.1:5440/agent_coordinator} drizzle-kit migrate --config drizzle.pg.config.ts",
     "pg:migrate:remote": "drizzle-kit migrate --config drizzle.pg.config.ts",
+    "db:reset:local": "node scripts/db-reset.ts",
     "acdev": "bash dev.sh",
     "env:up": "bash dev.sh up",
     "env:down": "bash dev.sh down",

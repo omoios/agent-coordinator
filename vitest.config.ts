@@ -2,11 +2,14 @@ import { defineWorkersConfig } from '@cloudflare/vitest-pool-workers/config';
 import { configDefaults } from 'vitest/config';
 
 export default defineWorkersConfig(async () => {
-  // The PG test DB: a Neon branch in CI (TEST_DATABASE_URL secret), pg0 locally.
-  // Used by BOTH the globalSetup migrator (Node side) and the HYPERDRIVE binding
-  // (worker side) so they target the same database.
+  // The PG test DB: a Neon branch in CI (TEST_DATABASE_URL secret), or a
+  // DEDICATED local database (agent_coordinator_test) on pg0 — separate from the
+  // dev `agent_coordinator` DB so the suite never pollutes local development.
+  // pg-global-setup creates + migrates + truncates it. Used by BOTH the Node-side
+  // migrator and the HYPERDRIVE binding (worker side) so they target one DB.
   const testPgConnectionString =
-    process.env.TEST_DATABASE_URL || 'postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator';
+    process.env.TEST_DATABASE_URL ||
+    'postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test';
 
   return {
     test: {

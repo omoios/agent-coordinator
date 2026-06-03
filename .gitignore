@@ -29,5 +29,6 @@ scripts/*
 !scripts/dev-local.ts
 !scripts/setup.ts
 !scripts/doctor.ts
+!scripts/db-reset.ts
 !scripts/cf-logs.ts
 !scripts/generate-sdk-contracts.ts
