@@ -25,7 +25,11 @@ Consumer pattern: `docs/consumer-saas-example.md`. Subsystem deep-dives (the "wh
 ```bash
 npm run dev                  # wrangler dev — control plane only, http://localhost:8789 (matches BETTER_AUTH_URL in .dev.vars; OAuth callback origin)
 npm run dev:local            # full local stack: control plane (:8789) + chat (:5174) together, with a wedged-port guard. Flags: -- --real | --cp-only | --migrate. Prereq: ./dev.sh up (pg0) + .dev.vars
+npm run setup                # one-time bootstrap: install + verify .dev.vars + ./dev.sh up (pg0) + local migrations → ready for dev:local
+npm run doctor               # read-only health check: Node, .dev.vars, pg0, ports, D1/pg migration drift, stale dev procs, non-local DATABASE_URL warning
 npm run deploy               # wrangler deploy to Cloudflare
+npm run deploy:control-plane # prod deploy via acdeploy CLI (also deploy:chat, deploy:all; or `npm run acdeploy -- <args>`)
+npm run env:up               # local deps pg0 + LiteLLM via acdev CLI (also env:down, env:verify; or `npm run acdev -- <args>`)
 npm test                     # vitest run (Workers pool, miniflare, real DO + D1)
 npm run test:watch           # interactive
 npx vitest run test/route.test.ts -t "creates a session"   # single test by name
