@@ -56,11 +56,18 @@ current hibernation/sandbox-socket/alarm model — not worth it now).
 
 ## Deploy footgun found
 
-`vite build` reads `.dev.vars` and **bakes its values — including the prod Neon `DATABASE_URL` — into
-`dist/ssr/wrangler.json` `vars` and `dist/ssr/.dev.vars`.** `dist/` is gitignored (no git leak), but
-a `wrangler deploy` straight from `dist/ssr/` would ship local dev secrets. Any Void-based deploy
-must scrub/override `vars` + provide real secrets via `wrangler secret put` / `void secret`. Combine
-with the existing `wrangler.jsonc:73/76/77` personal-account-URL decision before any prod deploy.
+`vite build` bakes the **build shell's `process.env`** into `dist/ssr/wrangler.json` `vars`. On this
+box a root **`.env`** (gitignored, untracked — verified, so no git leak) carries a live prod Neon
+`DATABASE_URL` (with password) and is auto-loaded into the shell, so the build embedded it as a
+plaintext Worker `var`. (Correction to an earlier draft: the value does NOT come from `.dev.vars`,
+and it is NOT written into `dist/ssr/.dev.vars` — only into the generated `wrangler.json` `vars`.)
+The spike's `dist/` has been deleted, so nothing is exposed on disk now. Implications for any future
+Void-based deploy: (1) the app never reads a `DATABASE_URL` var (data plane uses
+`HYPERDRIVE.connectionString`), so it should not be a `var` at all — scrub `vars` and supply real
+secrets via `wrangler secret put` / `void secret`; (2) keep prod `DATABASE_URL` OUT of the local
+auto-loaded `.env` (the documented footgun — AGENTS.md gotcha 2); (3) the value sat briefly in the
+now-deleted `dist/` on local disk only (never committed), so rotation is optional caution, not
+required. Combine with the `wrangler.jsonc:73/76/77` personal-account-URL decision before any deploy.
 
 ## Net
 
