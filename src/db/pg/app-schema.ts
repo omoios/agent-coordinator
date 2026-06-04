@@ -10,19 +10,24 @@ import {
 } from "drizzle-orm/pg-core";
 
 /**
- * Postgres (Neon + Hyperdrive) equivalents of the D1 app tables.
+ * Postgres (over Hyperdrive) app-data tables.
  *
- * These replicate the tables from `src/db/app-schema.ts` for the PG-backed
- * data plane. Foreign-key references to D1 auth tables (organization, user,
- * team) are omitted — those tables live in a different database (D1 / Neon
- * Auth). FK references within this file (e.g. secret_version → tenant_secret)
- * are preserved.
+ * These are the canonical, live tables for the PG-backed data plane, accessed
+ * via getPgDb / withPgDb (src/db/pg/pool.ts). Better Auth AND all app data
+ * share this single Postgres database — there is no separate D1 / Neon-Auth
+ * database for these tables. The Better Auth tables (organization, user, team)
+ * live in `src/db/pg/auth-schema.ts` within the same DB; cross-table FK
+ * references to them are omitted here only to keep this file self-contained
+ * (the columns still carry organization_id / user_id / team_id values). FK
+ * references within this file (e.g. secret_version → tenant_secret) are
+ * preserved.
  *
  * Environment-profile tables (environment_profile, environment_profile_version,
  * environment_setup_run, environment_setup_event, environment_issue) already
  * live in `src/db/pg/schema.ts` — they are NOT duplicated here.
  *
- * Type mapping from the D1 original (sqlite-core → pg-core):
+ * These tables were originally migrated from the SQLite/D1 schema; the
+ * historical sqlite-core → pg-core type mapping that produced them:
  *   sqliteTable           → pgTable
  *   integer({mode:"timestamp_ms"})  → timestamp({ withTimezone: true })
  *   real("amount")        → doublePrecision("amount")

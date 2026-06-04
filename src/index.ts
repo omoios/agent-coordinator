@@ -3,7 +3,7 @@ import type { Context, Handler } from "hono";
 import { cors } from "hono/cors";
 import { eq, and, desc, sql, gte, lte, ilike, or } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
-import { resolveContext } from "./lib/resolve-context";
+import { resolveContext, resolveSessionAndDo } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
 import { createAuditLogger, AuditActions } from "./lib/audit";
 import { isLocalDevEnvironment } from "./lib/debug-action-gate";
@@ -615,50 +615,12 @@ app.post("/api/me/github/repos", async (c) => {
   }
 });
 
-// ── DO Route Helper — resolves session + optionally checks auth ─────────────────
-// If the session exists in D1 (real session), requireAuth and verify org.
-// If the session doesn't exist (sandbox), allow passthrough (DO handles auth).
-
 /** Correlation for a session-scoped DO forward — enriches the request's
  *  trace with the session id so DO logs carry session_id. */
 function sessionCorrelation(
   c: Context<{ Bindings: Bindings; Variables: Variables }>,
 ): CorrelationContext {
   return { ...c.get("correlation"), session_id: c.req.param("id") };
-}
-
-async function resolveSessionAndDo(
-  c: Context<{ Bindings: Bindings; Variables: Variables }>,
-  sessionId: string,
-  requiredScope?: string,
-): Promise<
-  { doStub: DurableObjectStub; response: undefined } | { doStub: undefined; response: Response }
-> {
-  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-  const repo = createSessionRepo(db);
-  const sessionRow = await repo.getOrgBySessionId(sessionId);
-
-  if (sessionRow) {
-    const authError = await requireAuth(c);
-    if (authError) return { doStub: undefined, response: authError };
-    // Defense in depth: verify the authenticated user belongs to the session's org
-    const userOrgId = c.get("organizationId");
-    if (userOrgId !== sessionRow.organizationId) {
-      return { doStub: undefined, response: c.json({ error: "Session not found" }, 404) };
-    }
-    // api-key scope check (gated on a real session — sandbox handshakes carry no
-    // api-key principal and are grandfathered/allowed by requireScope).
-    if (requiredScope) {
-      const scopeError = requireScope(requiredScope)(c);
-      if (scopeError) return { doStub: undefined, response: scopeError };
-    }
-  }
-
-  const doId = sessionRow
-    ? `${sessionRow.organizationId}:${sessionId}`
-    : `sandbox:${sessionId}`;
-  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
-  return { doStub, response: undefined };
 }
 
 app.post("/api/sessions/:id/ws", async (c) => {
@@ -894,7 +856,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
   // They authenticate through the SessionDO (token hash check), not the worker.
   const isSandbox = !!c.req.header("X-Sandbox-ID");
   if (isSandbox) {
-    // Look up the session in D1 to find the org ID so we route to the
+    // Look up the session in Postgres to find the org ID so we route to the
     // same DO as the client (ensuring messages can flow client → sandbox).
     const db = getPgDb(c.env.HYPERDRIVE.connectionString);
     const repo = createSessionRepo(db);
@@ -904,7 +866,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
       const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
       return doStub.fetch(c.req.raw);
     }
-    // Fallback: route to sandbox:{sessionId} DO if no D1 session row
+    // Fallback: route to sandbox:{sessionId} DO if no Postgres session row
     const doId = `sandbox:${sessionId}`;
     const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
     return doStub.fetch(c.req.raw);
@@ -2148,7 +2110,7 @@ app.post("/api/environments", async (c) => {
   if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  // Team binding lives in D1 (auth DB); validate it belongs to this org.
+  // Team binding lives in Postgres (auth DB); validate it belongs to this org.
   if (body.teamId) {
     const t = await db.query.team.findFirst({
       where: and(eq(team.id, body.teamId), eq(team.organizationId, ctx.organizationId)),
@@ -2218,7 +2180,7 @@ app.put("/api/environments/:id", async (c) => {
   if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  // Team binding lives in D1 (auth DB); validate it belongs to this org.
+  // Team binding lives in Postgres (auth DB); validate it belongs to this org.
   if (body.teamId) {
     const t = await db.query.team.findFirst({
       where: and(eq(team.id, body.teamId), eq(team.organizationId, ctx.organizationId)),

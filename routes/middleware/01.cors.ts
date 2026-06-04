@@ -46,5 +46,10 @@ export default defineMiddleware(async (cloud, next) => {
     preflight.headers.append("Vary", "Origin");
     return preflight;
   }
-  c.header("Vary", "Origin", { append: true });
+  // Don't mutate WebSocket-upgrade (101) responses — only plain HTTP. Mutating
+  // headers on a 101 re-wraps the Response and drops the non-serializable
+  // `webSocket` field, silently killing the WS stream.
+  if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
+    c.header("Vary", "Origin", { append: true });
+  }
 });
