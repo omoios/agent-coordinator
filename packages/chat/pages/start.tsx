@@ -76,6 +76,9 @@ export default function StartPage() {
           .getState()
           .createSession({ title: fullTitle, repo });
         await session.start();
+        // Hand the typed task to the chat across the full-page navigation. The
+        // chat reads + clears this on mount and auto-sends it as the first turn.
+        window.sessionStorage.setItem(`ac:start-prompt:${session.id}`, task.trim());
         setChatMode("real", { sessionId: session.id, title: fullTitle, repo });
         window.location.href = `/?sessionId=${session.id}`;
       } else {
@@ -104,6 +107,13 @@ export default function StartPage() {
       lastTask: undefined,
     }));
   }, [storeRepos]);
+
+  // Real mode with no connected repos: the repo select would be an empty,
+  // dead-end dropdown that fails submit. Surface a path to onboarding instead.
+  const noRepos = useMemo(
+    () => import.meta.env.VITE_CHAT_MODE === "real" && displayRepos.length === 0,
+    [displayRepos],
+  );
 
   const displayRuns = useMemo(() => {
     const isReal = import.meta.env.VITE_CHAT_MODE === "real";
@@ -140,75 +150,87 @@ export default function StartPage() {
             className="min-h-32 text-base"
           />
 
-          <div className="flex flex-wrap items-end justify-center gap-4 text-left">
-            <div className="grid gap-1.5">
-              <Label className="text-xs text-muted-foreground">Repo</Label>
-              <Select value={repo} onValueChange={setRepo}>
-                <SelectTrigger className="w-56">
-                  <SelectValue placeholder="Select a repo" />
-                </SelectTrigger>
-                <SelectContent>
-                  {displayRepos.map((r) => (
-                    <SelectItem key={r.id} value={r.fullName}>
-                      {r.fullName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="grid gap-1.5">
-              <Label className="text-xs text-muted-foreground">Env</Label>
-              <Select value={env} onValueChange={setEnv}>
-                <SelectTrigger className="w-40">
-                  <SelectValue placeholder="Select env" />
-                </SelectTrigger>
-                <SelectContent>
-                  {ENVS.map((e) => (
-                    <SelectItem key={e} value={e}>
-                      {e}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="grid gap-1.5">
-              <Label className="text-xs text-muted-foreground">Mode</Label>
-              <Select value={mode} onValueChange={setMode}>
-                <SelectTrigger className="w-44">
-                  <SelectValue placeholder="Select mode" />
-                </SelectTrigger>
-                <SelectContent>
-                  {MODES.map((m) => (
-                    <SelectItem key={m} value={m}>
-                      {m}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="flex flex-col items-center gap-2">
-              <Button
-                size="lg"
-                onClick={handleStart}
-                disabled={submitting || !task.trim()}
-              >
-                {submitting ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Starting…
-                  </>
-                ) : (
-                  "Start task"
-                )}
+          {noRepos ? (
+            <div className="rounded-md border border-border/60 bg-muted/30 p-6 text-left">
+              <p className="text-sm font-medium">No connected repositories</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Connect a GitHub repository before the agent can start working.
+              </p>
+              <Button asChild className="mt-4">
+                <a href="/onboarding/github">Connect GitHub</a>
               </Button>
-              {submitError && (
-                <p className="text-sm text-destructive">{submitError}</p>
-              )}
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-wrap items-end justify-center gap-4 text-left">
+              <div className="grid gap-1.5">
+                <Label className="text-xs text-muted-foreground">Repo</Label>
+                <Select value={repo} onValueChange={setRepo}>
+                  <SelectTrigger className="w-56">
+                    <SelectValue placeholder="Select a repo" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {displayRepos.map((r) => (
+                      <SelectItem key={r.id} value={r.fullName}>
+                        {r.fullName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid gap-1.5">
+                <Label className="text-xs text-muted-foreground">Env</Label>
+                <Select value={env} onValueChange={setEnv}>
+                  <SelectTrigger className="w-40">
+                    <SelectValue placeholder="Select env" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ENVS.map((e) => (
+                      <SelectItem key={e} value={e}>
+                        {e}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid gap-1.5">
+                <Label className="text-xs text-muted-foreground">Mode</Label>
+                <Select value={mode} onValueChange={setMode}>
+                  <SelectTrigger className="w-44">
+                    <SelectValue placeholder="Select mode" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {MODES.map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {m}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="flex flex-col items-center gap-2">
+                <Button
+                  size="lg"
+                  onClick={handleStart}
+                  disabled={submitting || !task.trim()}
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Starting…
+                    </>
+                  ) : (
+                    "Start task"
+                  )}
+                </Button>
+                {submitError && (
+                  <p className="text-sm text-destructive">{submitError}</p>
+                )}
+              </div>
+            </div>
+          )}
         </section>
 
         <section className="space-y-3">

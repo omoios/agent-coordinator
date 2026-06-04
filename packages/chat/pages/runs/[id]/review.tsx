@@ -34,24 +34,30 @@ import {
 } from "@/components/ui/dialog";
 import { findRun } from "@/lib/demo-data";
 
-// TODO(run-review PARTIAL): the diff, changed-files, agent summary, test plan,
-// eval results, and risk text below are hardcoded demo content. RunRow/RunDetail
-// in the SDK contracts have no columns for these yet (they need new backend
-// columns + a DO flush enrichment — see docs/gaps-and-issues/details/run-review.md
-// Phase 0). Until those land, this stays static. The header status/tests badges,
-// the approve/request-changes/discard actions, and the changed-file scroll anchor
-// ARE wired to real data via the runs-store below.
-const CHANGED_FILES = ["checkout/session.ts", "checkout.test.ts", "package.json"];
+// Demo-only illustrative content for the platform walkthrough. These render
+// ONLY in mock/demo mode (i.e. when a matching DEMO_RUNS entry exists and we are
+// not in real mode). Real runs NEVER show this fabricated content: RunRow/
+// RunDetail have no diff / changed-files / summary / test-plan / eval-results
+// columns yet (they need new backend columns + a DO flush enrichment — see
+// docs/gaps-and-issues/details/run-review.md Phase 0), so for real runs those
+// panels render honest "not available" empty states. The header status/tests
+// badges and the approve/request-changes/discard actions ARE wired to real run
+// data via the runs-store below.
+const DEMO_CHANGED_FILES = [
+  "checkout/session.ts",
+  "checkout.test.ts",
+  "package.json",
+];
 
-const AGENT_SUMMARY =
+const DEMO_AGENT_SUMMARY =
   "The checkout session expiry was being set in seconds while the Stripe SDK " +
   "expects milliseconds, so sessions expired almost immediately. This change " +
   "multiplies the value by 1000 and adds a regression test asserting the " +
   "computed expiry. No runtime control flow was altered.";
 
-const TEST_PLAN = ["pnpm test checkout", "pnpm lint"];
+const DEMO_TEST_PLAN = ["pnpm test checkout", "pnpm lint"];
 
-const EVAL_RESULTS = [
+const DEMO_EVAL_RESULTS = [
   "Tests must pass",
   "No secret leaks",
   "Diff is minimal",
@@ -65,6 +71,10 @@ function CheckRow({ label }: { label: string }) {
       <span>{label}</span>
     </li>
   );
+}
+
+function PanelEmpty({ message }: { message: string }) {
+  return <p className="text-sm text-muted-foreground">{message}</p>;
 }
 
 export default function RunReviewPage() {
@@ -173,7 +183,11 @@ export default function RunReviewPage() {
         {/* Header card */}
         <Card>
           <CardHeader>
-            <CardTitle>Draft PR: Fix checkout session expiry</CardTitle>
+            <CardTitle>
+              {demoRun && !isReal
+                ? `Draft PR: ${demoRun.task}`
+                : "Run review"}
+            </CardTitle>
             <CardDescription>
               Run #{run.id}
               {repoLabel ? ` · ${repoLabel}` : ""}
@@ -196,10 +210,15 @@ export default function RunReviewPage() {
               </span>
               <span className="flex items-center gap-2">
                 <span className="text-muted-foreground">Evals</span>
-                {/* TODO(run-review PARTIAL): no evalsStatus column on RunRow yet. */}
-                <Badge variant="secondary" className="text-emerald-500">
-                  Passed
-                </Badge>
+                {demoRun && !isReal ? (
+                  <Badge variant="secondary" className="text-emerald-500">
+                    Passed
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="text-muted-foreground">
+                    Not available
+                  </Badge>
+                )}
               </span>
             </div>
           </CardContent>
@@ -212,44 +231,57 @@ export default function RunReviewPage() {
               <CardTitle className="text-base">Changed Files</CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-1">
-              {CHANGED_FILES.map((f) => (
-                <a
-                  key={f}
-                  href="#diff"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    document
-                      .getElementById("diff")
-                      ?.scrollIntoView({ behavior: "smooth" });
-                  }}
-                  className="rounded-md px-2 py-1.5 font-mono text-xs hover:bg-accent"
-                >
-                  {f}
-                </a>
-              ))}
+              {demoRun && !isReal ? (
+                DEMO_CHANGED_FILES.map((f) => (
+                  <a
+                    key={f}
+                    href="#diff"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      document
+                        .getElementById("diff")
+                        ?.scrollIntoView({ behavior: "smooth" });
+                    }}
+                    className="rounded-md px-2 py-1.5 font-mono text-xs hover:bg-accent"
+                  >
+                    {f}
+                  </a>
+                ))
+              ) : (
+                <PanelEmpty message="No file list available for this run yet." />
+              )}
             </CardContent>
           </Card>
 
           <Card id="diff">
             <CardHeader>
               <CardTitle className="text-base">Split Diff</CardTitle>
-              <CardDescription className="font-mono text-xs">
-                checkout/session.ts
-              </CardDescription>
+              {demoRun && !isReal ? (
+                <CardDescription className="font-mono text-xs">
+                  checkout/session.ts
+                </CardDescription>
+              ) : null}
             </CardHeader>
             <CardContent>
-              <div className="overflow-x-auto rounded-md border font-mono text-xs">
-                <pre className="bg-red-500/10 px-3 py-1 text-red-400">
-                  - expiresIn: 3600
-                </pre>
-                <pre className="bg-emerald-500/10 px-3 py-1 text-emerald-400">
-                  + expiresIn: 3600 * 1000
-                </pre>
-              </div>
-              <p className="mt-3 text-sm text-muted-foreground">
-                Stripe expects the session expiry in milliseconds, so the value
-                is multiplied by 1000 to keep sessions alive for the full hour.
-              </p>
+              {demoRun && !isReal ? (
+                <>
+                  <div className="overflow-x-auto rounded-md border font-mono text-xs">
+                    <pre className="bg-red-500/10 px-3 py-1 text-red-400">
+                      - expiresIn: 3600
+                    </pre>
+                    <pre className="bg-emerald-500/10 px-3 py-1 text-emerald-400">
+                      + expiresIn: 3600 * 1000
+                    </pre>
+                  </div>
+                  <p className="mt-3 text-sm text-muted-foreground">
+                    Stripe expects the session expiry in milliseconds, so the
+                    value is multiplied by 1000 to keep sessions alive for the
+                    full hour.
+                  </p>
+                </>
+              ) : (
+                <PanelEmpty message="No diff available for this run yet." />
+              )}
             </CardContent>
           </Card>
         </div>
@@ -261,9 +293,13 @@ export default function RunReviewPage() {
               <CardTitle className="text-base">Agent Summary</CardTitle>
             </CardHeader>
             <CardContent>
-              <p className="text-sm leading-relaxed text-muted-foreground">
-                {AGENT_SUMMARY}
-              </p>
+              {demoRun && !isReal ? (
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {DEMO_AGENT_SUMMARY}
+                </p>
+              ) : (
+                <PanelEmpty message="No summary available for this run yet." />
+              )}
             </CardContent>
           </Card>
 
@@ -273,11 +309,15 @@ export default function RunReviewPage() {
                 <CardTitle className="text-base">Test Plan</CardTitle>
               </CardHeader>
               <CardContent>
-                <ul className="flex flex-col gap-1.5">
-                  {TEST_PLAN.map((t) => (
-                    <CheckRow key={t} label={t} />
-                  ))}
-                </ul>
+                {demoRun && !isReal ? (
+                  <ul className="flex flex-col gap-1.5">
+                    {DEMO_TEST_PLAN.map((t) => (
+                      <CheckRow key={t} label={t} />
+                    ))}
+                  </ul>
+                ) : (
+                  <PanelEmpty message="No test plan available for this run yet." />
+                )}
               </CardContent>
             </Card>
 
@@ -286,11 +326,15 @@ export default function RunReviewPage() {
                 <CardTitle className="text-base">Eval Results</CardTitle>
               </CardHeader>
               <CardContent>
-                <ul className="flex flex-col gap-1.5">
-                  {EVAL_RESULTS.map((e) => (
-                    <CheckRow key={e} label={e} />
-                  ))}
-                </ul>
+                {demoRun && !isReal ? (
+                  <ul className="flex flex-col gap-1.5">
+                    {DEMO_EVAL_RESULTS.map((e) => (
+                      <CheckRow key={e} label={e} />
+                    ))}
+                  </ul>
+                ) : (
+                  <PanelEmpty message="No eval results available for this run yet." />
+                )}
               </CardContent>
             </Card>
           </div>
@@ -300,9 +344,13 @@ export default function RunReviewPage() {
               <CardTitle className="text-base">Risk</CardTitle>
             </CardHeader>
             <CardContent>
-              <p className="text-sm text-muted-foreground">
-                Low. Test-only change. No runtime behavior changed.
-              </p>
+              {demoRun && !isReal ? (
+                <p className="text-sm text-muted-foreground">
+                  Low. Test-only change. No runtime behavior changed.
+                </p>
+              ) : (
+                <PanelEmpty message="No risk assessment available for this run yet." />
+              )}
             </CardContent>
           </Card>
         </div>

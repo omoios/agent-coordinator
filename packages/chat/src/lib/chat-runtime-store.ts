@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useExternalStoreRuntime } from "@assistant-ui/react";
 import type {
   AppendMessage,
@@ -6,7 +6,7 @@ import type {
   ThreadMessage,
 } from "@assistant-ui/react";
 import { useChatStore } from "../store/chat-store.js";
-import { getChatConfig, getChatMode, getDemoMode } from "./config.js";
+import { getChatConfig, getChatMode, getDemoMode, setChatMode } from "./config.js";
 import { createChatRuntime } from "./runtime.js";
 import {
   SAMPLE_CONVERSATION,
@@ -239,6 +239,8 @@ export function useChatRuntime() {
   // tool cards survive (unlike useLocalRuntime, which drops custom part types).
   const realAdapterRef = useRef<ChatModelAdapter | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  // Guards the one-shot Start-page prompt against double-send on re-render.
+  const startPromptFiredRef = useRef(false);
 
   const replayDemo = useCallback(async (userPrompt: string) => {
     const demoConfig = getChatConfig().demo;
@@ -372,6 +374,23 @@ export function useChatRuntime() {
       }
     }
   }, []);
+
+  // Auto-send the task typed on the Start page as the first user turn. The Start
+  // page creates + spawns the session, stashes the prompt in the real config
+  // (via index.tsx), then navigates here. We fire it through the SAME path a
+  // manual composer submit takes (`streamReal` → adapter.run → session.stream)
+  // exactly once: a ref guards re-renders within this instance, and clearing the
+  // config entry guards a fresh instance (StrictMode remount / HMR). Mock & demo
+  // modes never populate `pendingPrompt`, and the mode guard skips them anyway.
+  useEffect(() => {
+    if (startPromptFiredRef.current) return;
+    if (getChatMode() !== "real") return;
+    const pending = getChatConfig().real.pendingPrompt;
+    if (!pending) return;
+    startPromptFiredRef.current = true;
+    setChatMode("real", { pendingPrompt: undefined });
+    void streamReal(pending);
+  }, [streamReal]);
 
   const onNew = useCallback(
     async (appendMessage: AppendMessage) => {

@@ -62,10 +62,21 @@ export default function ChatPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const sessionId = params.get("sessionId");
-    if (sessionId) {
+    if (!sessionId) return;
+    const isReal = import.meta.env.VITE_CHAT_MODE === "real";
+    if (isReal) {
+      // A new session must start with a clean thread (no cross-session bleed).
+      useChatStore.getState().ensureSession(sessionId);
+      // The Start page stashed the typed task here so it survives the full-page
+      // navigation; pull it into config so the runtime auto-sends it once.
+      const promptKey = `ac:start-prompt:${sessionId}`;
+      const pendingPrompt = window.sessionStorage.getItem(promptKey) ?? undefined;
+      if (pendingPrompt) window.sessionStorage.removeItem(promptKey);
+      setChatMode("real", { sessionId, pendingPrompt });
+    } else {
       setChatMode("real", { sessionId });
-      window.history.replaceState({}, "", "/");
     }
+    window.history.replaceState({}, "", "/");
   }, []);
 
   const handleReset = useCallback(() => {

@@ -30,6 +30,12 @@ export interface RealModeConfig {
   model?: string;
   /** Reuse an existing session by ID. */
   sessionId?: string;
+  /**
+   * One-shot prompt to auto-send as the first user turn when the chat mounts
+   * with a freshly created session (the task typed on the Start page). Consumed
+   * exactly once by the runtime, then cleared, so re-mounts cannot replay it.
+   */
+  pendingPrompt?: string;
   /** Title for newly-created sessions. */
   title?: string;
   /** Turn timeout in ms. Defaults to 180 000. */
