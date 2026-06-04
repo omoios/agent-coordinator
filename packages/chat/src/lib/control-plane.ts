@@ -271,9 +271,28 @@ function normalizeOrg(org: OrganizationSummary): OrganizationSummary {
 /** Full details of the session's active org (org + members + teams). */
 export async function getOrg(): Promise<OrgDetail> {
   // get-full-organization is a GET; the active org is taken from the session.
-  const full = await api<FullOrganizationResponse | null>(
+  let full = await api<FullOrganizationResponse | null>(
     "/api/auth/organization/get-full-organization",
   );
+  if (!full) {
+    // A fresh signup can leave the session with no activeOrganizationId, so
+    // get-full-organization returns null. Mirror the server's resolveContext
+    // "earliest membership" rule: adopt the first org, set it active, then
+    // retry. Self-heals sessions created before an active org was ever set.
+    const orgs = await api<OrganizationSummary[]>(
+      "/api/auth/organization/list",
+    );
+    const first = Array.isArray(orgs) ? orgs[0] : undefined;
+    if (first) {
+      await api("/api/auth/organization/set-active", {
+        method: "POST",
+        body: JSON.stringify({ organizationId: first.id }),
+      });
+      full = await api<FullOrganizationResponse | null>(
+        "/api/auth/organization/get-full-organization",
+      );
+    }
+  }
   if (!full) throw new ApiError("No active organization for this session.", 404);
 
   const members: MemberSummary[] = (full.members ?? []).map((member) => ({
@@ -318,4 +337,36 @@ export async function updateOrg(input: {
     body: JSON.stringify({ data: input }),
   });
   return { organization: normalizeOrg(org) };
+}
+
+// ── API keys (Better Auth apiKey plugin — SESSION / cookie-authed) ───────────
+// list + revoke require a signed-in SESSION; the SDK's x-api-key transport 401s
+// against these, so the chat app must use this cookie client. The list endpoint
+// returns `{ apiKeys: [...] }` (NOT a bare array, NOT `{ keys }`); revoke takes
+// `{ keyId }`. Entry field names are read defensively by the store.
+export interface ApiKeyRecord {
+  id?: string;
+  configId?: string;
+  name?: string | null;
+  start?: string | null;
+  prefix?: string | null;
+  enabled?: boolean;
+  createdAt?: string | null;
+  lastRequest?: string | null;
+  lastUsedAt?: string | null;
+  expiresAt?: string | null;
+  revokedAt?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export async function listApiKeys(): Promise<ApiKeyRecord[]> {
+  const res = await api<{ apiKeys: ApiKeyRecord[] }>("/api/auth/api-key/list");
+  return res.apiKeys ?? [];
+}
+
+export function revokeApiKey(keyId: string): Promise<unknown> {
+  return api("/api/auth/api-key/revoke", {
+    method: "POST",
+    body: JSON.stringify({ keyId }),
+  });
 }

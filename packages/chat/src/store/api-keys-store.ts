@@ -1,4 +1,4 @@
-import type { ApiKeyListEntry } from "@agent-coordinator/sdk";
+import { listApiKeys, revokeApiKey, type ApiKeyRecord } from "../lib/control-plane.js";
 import { getSdkClient } from "../lib/sdk.js";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -53,15 +53,15 @@ function mapDemoKeys(): ApiKeyEntry[] {
   }));
 }
 
-function normalizeApiKey(entry: ApiKeyListEntry, index: number): ApiKeyEntry {
+function normalizeApiKey(entry: ApiKeyRecord, index: number): ApiKeyEntry {
   const prefix = entry.prefix ?? entry.start ?? "";
   const metadataScope = entry.metadata?.scope;
   return {
-    id: entry.id ?? `api-key-${index}`,
+    id: entry.id ?? entry.configId ?? `api-key-${index}`,
     name: entry.name ?? "Untitled key",
     prefix,
     createdAt: entry.createdAt ?? "",
-    lastUsedAt: entry.lastUsedAt ?? null,
+    lastUsedAt: entry.lastUsedAt ?? entry.lastRequest ?? null,
     expiresAt: entry.expiresAt ?? null,
     status: entry.revokedAt || entry.enabled === false ? "revoked" : "active",
     scope: typeof metadataScope === "string" ? metadataScope : undefined,
@@ -94,15 +94,11 @@ export const useApiKeysStore = create<ApiKeysStoreState>()(
             return;
           }
 
-          const client = getSdkClient();
-          if (!client) {
-            set({ keys: [], loading: false });
-            return;
-          }
-
-          const { keys } = await client.auth.apiKeys.list();
+          // list is SESSION-authed (Better Auth apiKey plugin) — use the cookie
+          // control-plane client, not the SDK's x-api-key transport (401s here).
+          const apiKeys = await listApiKeys();
           set({
-            keys: keys.map(normalizeApiKey),
+            keys: apiKeys.map(normalizeApiKey),
             loading: false,
           });
         } catch (error) {
@@ -162,12 +158,8 @@ export const useApiKeysStore = create<ApiKeysStoreState>()(
             return;
           }
 
-          const client = getSdkClient();
-          if (!client) {
-            throw new Error("No API key configured for the chat app");
-          }
-
-          await client.auth.apiKeys.revoke(id);
+          // revoke is SESSION-authed — cookie client, not the SDK x-api-key path.
+          await revokeApiKey(id);
           set((state) => ({
             keys: state.keys.map((key) =>
               key.id === id ? { ...key, status: "revoked" } : key,
