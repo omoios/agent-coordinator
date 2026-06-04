@@ -73,9 +73,10 @@ export default function ChatPage() {
       const pendingPrompt = window.sessionStorage.getItem(promptKey) ?? undefined;
       if (pendingPrompt) window.sessionStorage.removeItem(promptKey);
       setChatMode("real", { sessionId, pendingPrompt });
-    } else {
-      setChatMode("real", { sessionId });
     }
+    // Mock/demo builds ignore a stray ?sessionId= (no real sessions); the URL is
+    // cleaned below. Do NOT flip to real mode here or the mock composer breaks
+    // (createRealRuntime throws without VITE_API_KEY).
     window.history.replaceState({}, "", "/");
   }, []);
 

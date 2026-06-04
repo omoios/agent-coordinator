@@ -135,7 +135,11 @@ export default function RunReviewPage() {
         return "Awaiting approval";
     }
   })();
-  const testsPassed = !runRow || runRow.testsStatus !== "failing";
+  const testsStatus = runRow?.testsStatus ?? null;
+  // 'failing' -> Failed; any present non-failing status -> Passed; null/empty -> Not run
+  // (never claim "Passed" for a real run whose tests never reported).
+  const testsBadge: "passed" | "failed" | "none" =
+    testsStatus === "failing" ? "failed" : testsStatus ? "passed" : "none";
 
   if (!run) {
     return (
@@ -203,9 +207,19 @@ export default function RunReviewPage() {
                 <span className="text-muted-foreground">Tests</span>
                 <Badge
                   variant="secondary"
-                  className={testsPassed ? "text-emerald-500" : "text-destructive"}
+                  className={
+                    testsBadge === "passed"
+                      ? "text-emerald-500"
+                      : testsBadge === "failed"
+                        ? "text-destructive"
+                        : "text-muted-foreground"
+                  }
                 >
-                  {testsPassed ? "Passed" : "Failed"}
+                  {testsBadge === "passed"
+                    ? "Passed"
+                    : testsBadge === "failed"
+                      ? "Failed"
+                      : "Not run"}
                 </Badge>
               </span>
               <span className="flex items-center gap-2">
