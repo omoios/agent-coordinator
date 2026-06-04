@@ -8,6 +8,17 @@
 > section at the bottom.
 
 ---
+> **⚠ STATUS (2026-06-04): this catalog is a historical map, NOT current truth.** A multi-agent
+> sweep + an independent 6-stream re-verification closed **~53 of 60** entries below. The
+> per-entry text here was largely NOT rewritten, so most "open"-looking entries are in fact
+> **RESOLVED**. Authoritative current status + corrections live in **`README.md`** (status table
+> + the "2026-06-04 independent re-verification" block) and **`HANDOFF-2026-06-04.md`** (§5 has
+> file:line evidence per gap). Before treating any entry below as open, verify against current
+> source. Genuinely-remaining items: 7 partials (`pg-schema-bootstrap`, `void-migration`,
+> `github-oauth`, `design-pack-slices`, `mcp-config-dead`, `bridge-entrypoint-size`,
+> `old-branding`) + the deferred code-debt — all detailed in the handoff §3/§5.
+
+---
 
 ## 🔴 DEMO-BLOCKING Priority
 

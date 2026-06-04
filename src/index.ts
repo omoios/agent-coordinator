@@ -826,8 +826,18 @@ app.get("/api/events/ws", async (c) => {
           resolvedOrgId = fallback.organizationId;
         }
       }
-    } catch {
-      // verifyApiKey threw — fall through to Bearer/cookie.
+    } catch (e) {
+      // verifyApiKey threw — a transient infra error must NOT silently downgrade
+      // to a weaker credential path (cookie/Bearer resolves a different org).
+      // Fail closed (503, retryable) and log the error NAME only (never the key
+      // material). Mirrors the session-WS path below and requireAuth in
+      // src/lib/route-auth.ts.
+      const msg = e instanceof Error ? e.message : String(e);
+      c.get("log")?.error("auth.apiKey.error", { error: msg });
+      return c.json(
+        { error: "Authentication service unavailable. Retry your request." },
+        503,
+      );
     }
   }
 

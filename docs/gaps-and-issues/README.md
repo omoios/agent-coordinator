@@ -20,16 +20,38 @@ of scope. Commits: `87ba935` (server/sdk/modal/packages), `fa1c353` (chat + rebr
 of `gaps-and-issues.md`. Verified: full typecheck green; root vitest + sdk + modal-infra (203)
 + sandbox-runtime (332) pytest green; adversarial security review (0 critical/high).
 
+### 2026-06-04 independent re-verification (6 parallel streams)
+
+A second, independent pass (Frontend / Server / Packages / Modal subsystem verifiers + a
+real-mode E2E + a read-only debt audit) re-checked every entry against **current source**
+(file:line evidence in `HANDOFF-2026-06-04.md` §5). The resolved set is **confirmed**, with
+four corrections:
+
+- **`pg-schema-bootstrap`: RESOLVED → PARTIAL.** `0009_fix_fk_ordering.sql` ships a real
+  idempotent unique-constraint fix, but it is journaled *after* `0006`, so a from-scratch
+  replay onto an empty DB still fails at 0006's FK-before-index; the `CREATE DATABASE … TEMPLATE`
+  clone (`test/helpers/pg-global-setup.ts`) stays load-bearing. Bounded fix = deferred-FK retry
+  in the migrate loop (detail §3); NOT same-day (needs replay verification vs live dev/CI dbs).
+- **`require-auth-fallthrough` was INCOMPLETE despite "Security 10/10".** A third inline api-key
+  auth copy at `/api/events/ws` (`src/index.ts:829`) still silently fell through on `verifyApiKey`
+  error; **fixed this pass** → fail-closed 503 + log (`platform-events.test` 5/5).
+- **`design-pack-slices` residual rewritten.** The named residual (SessionDO run-event flush) is
+  DONE + tested (`session-do.ts:711/855/1072/1653`, `run-flush.test.ts`). True residual =
+  provider-adapter-contract (Modal still hardwired in `doSpawn`) + agent-run-contract/LiteLLM
+  (slices 6/7), multi-week.
+- **`mcp-config-dead`: hardened + fully tested but still 0 runtime callers** — can't wire until
+  Modal create-sandbox accepts an `mcp_servers` field. PARTIAL.
+
 | Section | Total | ✅ Resolved | 🟡 Partial (residual) | ⏭️ Out of scope |
 |---------|-------|-------------|------------------------|------------------|
 | 🔴 DEMO-BLOCKING | 5 | 5 | — | — |
 | UI / Frontend | 11 | 10 | 1 (run-review*) | — |
-| Backend / Architecture | 7 | 4 | 3 (void-migration, github-oauth, design-pack-slices) | — |
+| Backend / Architecture | 7 | 3 | 4 (void-migration, github-oauth, design-pack-slices, **pg-schema-bootstrap**) | — |
 | Unscanned Packages | 8 | 8 | — | — |
 | Security / Infra / SDK | 10 | 10 | — | — |
 | Modal / Python | 19 | 17 | 2 (bridge-entrypoint-size, old-branding) | — |
 | Adjacent Problems | 5 | — | — | 5 (code-quality debt, deferred) |
-| **Total (60 + 5)** | **65** | **54** | **6** | **5** |
+| **Total (60 + 5)** | **65** | **53** | **7** | **5** |
 | Prior resolved (cron, platform-events, openapi-sdk) | 3 | 3 | — | — |
 
 \* The 6 partials each shipped real, verified progress; only a clearly-bounded residual
