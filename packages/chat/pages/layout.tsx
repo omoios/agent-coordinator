@@ -9,12 +9,12 @@ import { MotionConfig } from "motion/react";
 import { ThemeProvider } from "next-themes";
 import { type ReactNode, useEffect } from "react";
 import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
-import { Button } from "../src/components/ui/button.js";
-import { Toaster } from "../src/components/ui/sonner.js";
-import { TooltipProvider } from "../src/components/ui/tooltip.js";
-import { initCrossTabSync } from "../src/lib/cross-tab-sync.js";
-import { controlPlaneUrl } from "../src/lib/control-plane.js";
-import "../src/styles.css";
+import { Button } from "@/components/ui/button";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { initCrossTabSync } from "@/lib/cross-tab-sync";
+import { controlPlaneUrl } from "@/lib/control-plane";
+import "@/styles.css";
 
 function RootErrorFallback({ error }: FallbackProps) {
 	const message = error instanceof Error ? error.message : String(error);

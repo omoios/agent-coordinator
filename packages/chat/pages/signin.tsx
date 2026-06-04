@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { GithubIcon } from "../src/components/github-icon.js";
-import { AppShell } from "../src/components/app-shell.js";
-import { Button } from "../src/components/ui/button.js";
-import { Input } from "../src/components/ui/input.js";
-import { Label } from "../src/components/ui/label.js";
+import { GithubIcon } from "@/components/github-icon";
+import { AppShell } from "@/components/app-shell";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "../src/components/ui/card.js";
+} from "@/components/ui/card";
 import {
   getConfig,
   getSession,
@@ -20,7 +20,7 @@ import {
   signInGithubUrl,
   type AppConfig,
   type SessionUser,
-} from "../src/lib/control-plane.js";
+} from "@/lib/control-plane";
 
 type Mode = "signin" | "signup";
 

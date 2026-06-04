@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
-import { Thread } from "../src/components/thread.js";
-import { ToolUIRegistry } from "../src/components/assistant-ui/tool-registry.js";
-import { Button } from "../src/components/ui/button.js";
-import { AppShell } from "../src/components/app-shell.js";
-import { useChatRuntime } from "../src/lib/chat-runtime-store.js";
-import { getDemoMode, setChatMode } from "../src/lib/config.js";
-import { useChatStore } from "../src/store/chat-store.js";
+import { Thread } from "@/components/thread";
+import { ToolUIRegistry } from "@/components/assistant-ui/tool-registry";
+import { Button } from "@/components/ui/button";
+import { AppShell } from "@/components/app-shell";
+import { useChatRuntime } from "@/lib/chat-runtime-store";
+import { getDemoMode, setChatMode } from "@/lib/config";
+import { useChatStore } from "@/store/chat-store";
 
 function ChatErrorFallback({ error, resetErrorBoundary }: FallbackProps) {
   const message = error instanceof Error ? error.message : String(error);

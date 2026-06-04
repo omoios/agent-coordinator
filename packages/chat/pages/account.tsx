@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Eye, EyeOff, Copy } from "lucide-react";
-import { GithubIcon } from "../src/components/github-icon.js";
-import { AppShell } from "../src/components/app-shell.js";
-import { Button } from "../src/components/ui/button.js";
-import { Badge } from "../src/components/ui/badge.js";
+import { GithubIcon } from "@/components/github-icon";
+import { AppShell } from "@/components/app-shell";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "../src/components/ui/card.js";
+} from "@/components/ui/card";
 import {
   getSession,
   getGithubStatus,
@@ -20,7 +20,7 @@ import {
   signOut,
   type SessionUser,
   type GithubStatus,
-} from "../src/lib/control-plane.js";
+} from "@/lib/control-plane";
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "error"; message: string };
 

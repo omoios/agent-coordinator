@@ -1,18 +1,18 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Lock, Globe, Plus, RefreshCw } from "lucide-react";
-import { AppShell } from "../src/components/app-shell.js";
-import { Button } from "../src/components/ui/button.js";
-import { Input } from "../src/components/ui/input.js";
-import { Label } from "../src/components/ui/label.js";
-import { Badge } from "../src/components/ui/badge.js";
+import { AppShell } from "@/components/app-shell";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "../src/components/ui/card.js";
+} from "@/components/ui/card";
 import {
   listRepos,
   createRepo,
@@ -20,7 +20,7 @@ import {
   ApiError,
   type UserRepo,
   type OrgInstallation,
-} from "../src/lib/control-plane.js";
+} from "@/lib/control-plane";
 
 type Load = { state: "loading" } | { state: "ready"; repos: UserRepo[] } | { state: "error"; message: string; status?: number };
 type InstallLoad =
