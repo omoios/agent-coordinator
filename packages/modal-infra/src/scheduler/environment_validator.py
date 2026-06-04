@@ -26,7 +26,10 @@ import json
 import os
 import time
 
-import httpx
+# httpx and asyncio are imported (and asyncio is used by validate_environment's
+# wait_for) so the shared callback's HTTP/sleep calls — which reference these
+# same module objects — remain patchable via this module in tests.
+import httpx  # noqa: F401  (kept for test patch target: environment_validator.httpx)
 
 from ..app import (
     app,
@@ -35,15 +38,19 @@ from ..app import (
     internal_api_secret,
     validate_control_plane_url,
 )
-from ..auth import generate_internal_token
 from ..log_config import get_logger
+from .callback import (
+    CALLBACK_BACKOFF_BASE,
+    CALLBACK_MAX_RETRIES,
+    post_with_retry,
+)
 from .image_builder import _stream_build_logs
 
 log = get_logger("environment_validator")
 
-# Retry config for callbacks (mirrors image_builder).
-CALLBACK_MAX_RETRIES = 3
-CALLBACK_BACKOFF_BASE = 2  # seconds: 2, 4, 8
+# Re-exported from .callback so existing imports of CALLBACK_* from this module
+# (and the retry/backoff tests) keep working after the extraction.
+__all__ = ["CALLBACK_BACKOFF_BASE", "CALLBACK_MAX_RETRIES"]
 
 # How long to wait for the sandbox to emit `validation.complete`.
 VALIDATION_TIMEOUT_SECONDS = 1800  # 30 minutes
@@ -69,22 +76,9 @@ def _callback_secret() -> str:
 
 def _generate_clone_token() -> str:
     """Generate a GitHub App install token for git operations. Returns "" on failure."""
-    from ..auth import generate_installation_token
+    from ..auth.github_token import generate_clone_token_from_env
 
-    try:
-        app_id = os.environ.get("GITHUB_APP_ID")
-        private_key = os.environ.get("GITHUB_APP_PRIVATE_KEY")
-        installation_id = os.environ.get("GITHUB_APP_INSTALLATION_ID")
-
-        if app_id and private_key and installation_id:
-            return generate_installation_token(
-                app_id=app_id,
-                private_key=private_key,
-                installation_id=installation_id,
-            )
-    except Exception as e:
-        log.warn("github.token_error", error=str(e))
-    return ""
+    return generate_clone_token_from_env() or ""
 
 
 async def _callback_with_retry(
@@ -94,6 +88,9 @@ async def _callback_with_retry(
 ) -> bool:
     """
     POST a JSON payload to the callback URL with HMAC auth and retries.
+
+    Thin wrapper over the shared ``scheduler.callback.post_with_retry`` that
+    supplies the MODAL_API_SECRET default and the ``env_validator`` log prefix.
 
     Args:
         url: The callback URL to POST to
@@ -105,41 +102,7 @@ async def _callback_with_retry(
     """
     if secret is None:
         secret = _callback_secret()
-    for attempt in range(CALLBACK_MAX_RETRIES):
-        try:
-            token = generate_internal_token(secret)
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.post(
-                    url,
-                    json=payload,
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Content-Type": "application/json",
-                    },
-                )
-                response.raise_for_status()
-                log.info(
-                    "validation_callback.success",
-                    url=url,
-                    attempt=attempt + 1,
-                    status=response.status_code,
-                )
-                return True
-        except Exception as e:
-            delay = CALLBACK_BACKOFF_BASE ** (attempt + 1)
-            log.warn(
-                "validation_callback.retry",
-                url=url,
-                attempt=attempt + 1,
-                max_retries=CALLBACK_MAX_RETRIES,
-                delay_s=delay,
-                error=str(e),
-            )
-            if attempt < CALLBACK_MAX_RETRIES - 1:
-                await asyncio.sleep(delay)
-
-    log.error("validation_callback.failed", url=url, max_retries=CALLBACK_MAX_RETRIES)
-    return False
+    return await post_with_retry(url, payload, secret, log_prefix="env_validator")
 
 
 async def _stream_validation_report(sandbox) -> dict | None:

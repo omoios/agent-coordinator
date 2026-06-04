@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Context, Handler } from "hono";
 import { cors } from "hono/cors";
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, sql, gte, lte, ilike, or } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
 import { resolveContext } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
@@ -12,7 +12,7 @@ import { getPgDb } from "./db/pg/pool";
 import { environmentProfile, agentRuns } from "./db/pg/schema";
 import { user, organization, member, team, session as sessionTable, invitation, account, apikey } from "./db/pg/auth-schema";
 import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
-import { auditLog, githubInstallation, installationRepository } from "./db/pg/app-schema";
+import { auditLog, githubInstallation, installationRepository, providerUsage } from "./db/pg/app-schema";
 import { SessionDO } from "./do/session-do";
 import { handleRepoImageCron } from "./cron/repo-image-build";
 import type { Env as CronEnv } from "./env";
@@ -118,15 +118,20 @@ app.use("*", async (c, next) => {
   });
 });
 
-// Browser CORS — opt-in by listing origins in ALLOWED_ORIGINS. Server-to-
-// server callers (no Origin header) are unaffected. The default falls back
-// to the Vite dev server so local development works out of the box.
+// Browser CORS — opt-in by listing origins in ALLOWED_ORIGINS (wrangler.jsonc
+// vars; comma-separated, cumulative across dev + prod). Server-to-server
+// callers (no Origin header) are unaffected. The default keeps the Vite dev
+// servers working out of the box; production origins MUST be added to the
+// ALLOWED_ORIGINS var (see wrangler.jsonc) or the deployed frontend is blocked.
 app.use("*", async (c, next) => {
   const allowed = (c.env.ALLOWED_ORIGINS ?? "http://localhost:5173,http://localhost:5174")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  return cors({
+  // Hono's cors() short-circuits OPTIONS preflights with a 204 Response (it does
+  // not call next()), so we must RETURN its result. For non-OPTIONS it streams
+  // through next() and we get undefined back.
+  const preflight = await cors({
     origin: (origin) => (allowed.includes(origin) ? origin : null),
     allowHeaders: ["Content-Type", "x-api-key", "Authorization"],
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -134,6 +139,15 @@ app.use("*", async (c, next) => {
     credentials: true,
     maxAge: 600,
   })(c, next);
+  // Always advertise that the response varies by Origin so a shared cache (CDN,
+  // browser) never serves an Allow-Origin computed for one origin to another.
+  // Hono's cors() already appends this for matched, credentialed configs; we set
+  // it explicitly so the guarantee holds even on the disallowed-origin path.
+  if (preflight instanceof Response) {
+    preflight.headers.append("Vary", "Origin");
+    return preflight;
+  }
+  c.header("Vary", "Origin", { append: true });
 });
 
 app.get("/", (c) => {
@@ -963,8 +977,17 @@ app.get("/api/sessions/:id/ws", async (c) => {
         resolvedUserId = userId;
         resolvedOrgId = candidateOrgId;
       }
-    } catch {
-      // verifyApiKey threw — fall through to other auth methods
+    } catch (e) {
+      // verifyApiKey threw — a transient infra error must NOT silently downgrade
+      // to a weaker credential path. Fail closed (503, retryable) and log the
+      // error NAME only (never the key material). Mirrors requireAuth in
+      // src/lib/route-auth.ts.
+      const msg = e instanceof Error ? e.message : String(e);
+      c.get("log")?.error("auth.apiKey.error", { error: msg });
+      return c.json(
+        { error: "Authentication service unavailable. Retry your request." },
+        503,
+      );
     }
   }
 
@@ -1473,13 +1496,254 @@ app.get("/api/audit", async (c) => {
     return c.json({ error: "Only organization owners can view audit logs" }, 403);
   }
 
-  const logs = await db.query.auditLog.findMany({
-    where: eq(auditLog.organizationId, organizationId),
-    orderBy: [desc(auditLog.createdAt)],
-    limit: 50,
-  });
+  // Optional server-side filters. The org scope is always applied; each param
+  // narrows further. Unknown/blank params are ignored. Dates are ISO strings.
+  const actor = c.req.query("actor")?.trim();
+  const resource = c.req.query("resource")?.trim();
+  const event = c.req.query("event")?.trim();
+  const dateFrom = c.req.query("dateFrom")?.trim();
+  const dateTo = c.req.query("dateTo")?.trim();
+  const search = c.req.query("search")?.trim();
+
+  const conditions = [eq(auditLog.organizationId, organizationId)];
+  if (actor) conditions.push(eq(auditLog.userId, actor));
+  if (resource) conditions.push(eq(auditLog.targetType, resource));
+  if (event) conditions.push(eq(auditLog.action, event));
+  if (dateFrom) {
+    const from = new Date(dateFrom);
+    if (!Number.isNaN(from.getTime())) conditions.push(gte(auditLog.createdAt, from));
+  }
+  if (dateTo) {
+    const to = new Date(dateTo);
+    if (!Number.isNaN(to.getTime())) conditions.push(lte(auditLog.createdAt, to));
+  }
+  if (search) {
+    // Free-text across the human-relevant columns. ilike is case-insensitive;
+    // the `%term%` is parameterized by drizzle (no injection surface).
+    const term = `%${search}%`;
+    const searchOr = or(
+      ilike(auditLog.action, term),
+      ilike(auditLog.targetType, term),
+      ilike(auditLog.targetId, term),
+      ilike(auditLog.metadata, term),
+      ilike(user.name, term),
+    );
+    if (searchOr) conditions.push(searchOr);
+  }
+
+  // LEFT JOIN the user table so the response carries a human-readable actorName
+  // alongside the raw userId. LEFT (not INNER) so a deleted user yields a null
+  // actorName instead of dropping the row. userId stays for backward compat.
+  const logs = await db
+    .select({
+      id: auditLog.id,
+      organizationId: auditLog.organizationId,
+      userId: auditLog.userId,
+      actorName: user.name,
+      action: auditLog.action,
+      targetType: auditLog.targetType,
+      targetId: auditLog.targetId,
+      metadata: auditLog.metadata,
+      traceId: auditLog.traceId,
+      createdAt: auditLog.createdAt,
+    })
+    .from(auditLog)
+    .leftJoin(user, eq(auditLog.userId, user.id))
+    .where(and(...conditions))
+    .orderBy(desc(auditLog.createdAt))
+    .limit(50);
 
   return c.json(logs);
+});
+
+// ── Models & provider keys ───────────────────────────────────────────────────
+// Provider keys are stored as ordinary tenant secrets (per-tenant AES-GCM via
+// the existing secret-repo) under the conventional env-var name a provider's SDK
+// reads, e.g. "OPENAI_API_KEY". No new table. The reserved key below holds the
+// org's default model id (also a tenant secret, NOT a schema table).
+const MODEL_DEFAULT_SECRET_KEY = "__MODEL_DEFAULT__";
+
+// Conventional env-var key name <-> provider id. The key names are exactly the
+// ones the sandbox/provider SDKs read (see crypto.PROVIDER_API_KEYS). Provider
+// ids are lowercase. This is a mapping table, NOT a default — an unknown
+// provider gets a derived "<PROVIDER>_API_KEY" name and is rejected if it does
+// not resolve to a known provider key (no silent fallback to any provider).
+const PROVIDER_KEY_NAMES: Record<string, string> = {
+  anthropic: "ANTHROPIC_API_KEY",
+  openai: "OPENAI_API_KEY",
+  fireworks: "FIREWORKS_API_KEY",
+  gemini: "GEMINI_API_KEY",
+  groq: "GROQ_API_KEY",
+  openrouter: "OPENROUTER_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+  together: "TOGETHER_API_KEY",
+  zai: "ZAI_API_KEY",
+  ollama: "OLLAMA_API_KEY",
+};
+const KEY_NAME_TO_PROVIDER: Record<string, string> = Object.fromEntries(
+  Object.entries(PROVIDER_KEY_NAMES).map(([provider, keyName]) => [keyName, provider]),
+);
+
+// GET /api/models — the models this org has actually used, derived from the
+// recorded provider_usage rows. provider = id.split("/")[0]; a bare model id
+// (no "/") maps to "unknown" — never a guessed provider. Empty array is fine.
+app.get("/api/models", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "read_metadata");
+  if (roleError) return roleError;
+
+  const organizationId = c.get("organizationId");
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const rows = await db
+    .selectDistinct({ model: providerUsage.model })
+    .from(providerUsage)
+    .where(eq(providerUsage.organizationId, organizationId));
+
+  const models = rows
+    .map((r) => r.model)
+    .filter((m): m is string => typeof m === "string" && m.length > 0)
+    .map((id) => {
+      const slash = id.indexOf("/");
+      // provider = the segment before the first "/"; bare ids => "unknown".
+      const provider = slash > 0 ? id.slice(0, slash) : "unknown";
+      return { id, provider };
+    });
+
+  return c.json({ models });
+});
+
+// GET /api/models/defaults — the org's default model id (reserved tenant
+// secret). Returns null when never set. No provider is ever injected.
+app.get("/api/models/defaults", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "read_metadata");
+  if (roleError) return roleError;
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const defaultModel = await secretRepo.get(ctx, c.env.ENCRYPTION_KEY, MODEL_DEFAULT_SECRET_KEY);
+  return c.json({ defaultModel: defaultModel ?? null });
+});
+
+// PUT /api/models/defaults — persist the org's default model id as a reserved
+// tenant secret (round-tripped via the same per-tenant AES-GCM store). The
+// value is a model id, not a secret, but reusing the store avoids a new table.
+app.put("/api/models/defaults", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "create");
+  if (roleError) return roleError;
+
+  let body: { defaultModel?: unknown };
+  try {
+    body = await c.req.json<{ defaultModel?: unknown }>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+  if (typeof body.defaultModel !== "string" || body.defaultModel.trim().length === 0) {
+    return c.json({ error: "defaultModel is required and must be a non-empty string" }, 400);
+  }
+  const defaultModel = body.defaultModel.trim();
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  await secretRepo.set(ctx, c.env.ENCRYPTION_KEY, {
+    key: MODEL_DEFAULT_SECRET_KEY,
+    value: defaultModel,
+  });
+  return c.json({ ok: true });
+});
+
+// GET /api/provider-keys — list configured provider keys (metadata only: which
+// providers have a key + when it was created). The secret VALUES are never read
+// or returned. lastFour is omitted: we never decrypt the key here.
+app.get("/api/provider-keys", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "read_metadata");
+  if (roleError) return roleError;
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const secrets = await secretRepo.list(ctx, { scope: "org" });
+
+  const providerKeys = secrets
+    .filter((s) => s.key in KEY_NAME_TO_PROVIDER)
+    .map((s) => ({
+      provider: KEY_NAME_TO_PROVIDER[s.key],
+      createdAt:
+        s.createdAt instanceof Date ? s.createdAt.toISOString() : String(s.createdAt),
+    }));
+
+  return c.json({ providerKeys });
+});
+
+// POST /api/provider-keys { provider, apiKey } — store a provider key under its
+// conventional env-var name via the existing per-tenant encrypted secret store.
+// The apiKey value is NEVER logged. provider is validated against the known
+// mapping table (no silent fallback to any provider).
+app.post("/api/provider-keys", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "create");
+  if (roleError) return roleError;
+
+  let body: { provider?: unknown; apiKey?: unknown };
+  try {
+    body = await c.req.json<{ provider?: unknown; apiKey?: unknown }>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+  if (typeof body.provider !== "string" || body.provider.trim().length === 0) {
+    return c.json({ error: "provider is required and must be a string" }, 400);
+  }
+  if (typeof body.apiKey !== "string" || body.apiKey.length === 0) {
+    return c.json({ error: "apiKey is required and must be a string" }, 400);
+  }
+  const provider = body.provider.trim().toLowerCase();
+  const keyName = PROVIDER_KEY_NAMES[provider];
+  if (!keyName) {
+    return c.json(
+      { error: `Unknown provider '${provider}'. Known: ${Object.keys(PROVIDER_KEY_NAMES).join(", ")}` },
+      400,
+    );
+  }
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  await secretRepo.set(ctx, c.env.ENCRYPTION_KEY, { key: keyName, value: body.apiKey });
+
+  // Audit the mutation (provider + key NAME only — NEVER the apiKey value).
+  try {
+    await createAuditLogger(db, c.get("correlation")?.trace_id).log({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.SECRET_UPDATED,
+      targetType: "secret",
+      targetId: keyName,
+      metadata: JSON.stringify({ provider, scope: "org" }),
+    });
+  } catch {
+    // audit must not block the provider-key write
+  }
+
+  return c.json({ ok: true });
 });
 
 app.get("/api/secrets", async (c) => {

@@ -16,7 +16,6 @@ export const LITELLM_DEFAULT_MASTER_KEY = "sk-localdev-master";
 
 /** The keyless mock route defined in infra/litellm/config.dev.yaml. */
 export const MOCK_MODEL = "dev-mock";
-export const MOCK_EXPECTED = "pong-from-litellm";
 
 /** Compose file, relative to repo root. */
 export const COMPOSE_FILE = "infra/docker-compose.dev.yml";

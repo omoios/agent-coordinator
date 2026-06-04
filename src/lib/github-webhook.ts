@@ -10,7 +10,7 @@
  * a GitHub user, not one of our orgs) — it only mutates rows that already exist,
  * so an "unclaimed" installation is a no-op until its admin completes Setup.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { PgDatabase } from "../db/pg/pool";
 import { githubInstallation, installationRepository } from "../db/pg/app-schema";
 
@@ -71,30 +71,27 @@ async function materializeRepos(
   installationId: number,
   repos: Array<{ id?: number; name?: string; full_name?: string }>,
 ): Promise<void> {
-  for (const r of repos) {
-    const parsed = splitFullName(r);
-    if (!parsed) continue;
-    // Idempotent: skip if the (installation, owner, name) row already exists.
-    const existing = await db
-      .select({ id: installationRepository.id })
-      .from(installationRepository)
-      .where(
-        and(
-          eq(installationRepository.installationId, installationId),
-          eq(installationRepository.repoOwner, parsed.owner),
-          eq(installationRepository.repoName, parsed.name),
-        ),
-      )
-      .limit(1);
-    if (existing.length > 0) continue;
-    await db.insert(installationRepository).values({
-      id: crypto.randomUUID(),
-      installationId,
-      repoOwner: parsed.owner,
-      repoName: parsed.name,
-      githubRepoId: r.id ?? null,
-    });
-  }
+  // Batch INSERT: the per-row existence SELECT is replaced by a DB-level
+  // ON CONFLICT DO NOTHING, which is safe because of the unique index on
+  // (installationId, repoOwner, repoName) — duplicates are silently skipped.
+  // N SELECT + N INSERT → a single INSERT.
+  const values = repos
+    .map((r) => {
+      const parsed = splitFullName(r);
+      if (!parsed) return null;
+      return {
+        id: crypto.randomUUID(),
+        installationId,
+        repoOwner: parsed.owner,
+        repoName: parsed.name,
+        githubRepoId: r.id ?? null,
+      };
+    })
+    .filter((v): v is NonNullable<typeof v> => v !== null);
+
+  if (values.length === 0) return;
+
+  await db.insert(installationRepository).values(values).onConflictDoNothing();
 }
 
 async function removeRepos(
@@ -102,19 +99,35 @@ async function removeRepos(
   installationId: number,
   repos: Array<{ name?: string; full_name?: string }>,
 ): Promise<void> {
-  for (const r of repos) {
-    const parsed = splitFullName(r);
-    if (!parsed) continue;
-    await db
-      .delete(installationRepository)
-      .where(
-        and(
-          eq(installationRepository.installationId, installationId),
-          eq(installationRepository.repoOwner, parsed.owner),
-          eq(installationRepository.repoName, parsed.name),
-        ),
-      );
-  }
+  // Batch DELETE: collect every (owner, name) pair and match them in one
+  // statement via a row-value IN comparison. The installation_id guard is
+  // preserved so a removal can never touch another installation's rows.
+  // N DELETE → a single DELETE. Drizzle's `sql` tag parameterizes the values
+  // ($1, $2, …) in the pg driver, so the payload-supplied owner/name strings
+  // are bound, not interpolated.
+  const pairs = repos
+    .map((r) => {
+      const parsed = splitFullName(r);
+      if (!parsed) return null;
+      return { owner: parsed.owner, name: parsed.name };
+    })
+    .filter((p): p is NonNullable<typeof p> => p !== null);
+
+  if (pairs.length === 0) return;
+
+  const tuples = sql.join(
+    pairs.map((p) => sql`(${p.owner}, ${p.name})`),
+    sql`, `,
+  );
+
+  await db
+    .delete(installationRepository)
+    .where(
+      and(
+        eq(installationRepository.installationId, installationId),
+        sql`(${installationRepository.repoOwner}, ${installationRepository.repoName}) IN (${tuples})`,
+      ),
+    );
 }
 
 export type WebhookOutcome =

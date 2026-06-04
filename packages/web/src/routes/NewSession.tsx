@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useClient } from "../hooks/useClient.js";
 import { useAppStore } from "../store.js";
+import { Field } from "../components/Field.js";
 
 export function NewSession() {
   const client = useClient();
@@ -113,22 +114,5 @@ export function NewSession() {
         `}</style>
       </div>
     </div>
-  );
-}
-
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-        {label}
-      </span>
-      {children}
-    </label>
   );
 }

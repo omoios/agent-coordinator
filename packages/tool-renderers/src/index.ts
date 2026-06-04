@@ -51,7 +51,9 @@ function basename(p: string): string {
 
 function lineCount(s: string | undefined): number {
   if (!s) return 0;
-  return s.split(/\r?\n/).length;
+  // Drop a single trailing newline so "a\nb\n" counts as 2 lines, not 3.
+  const normalized = s.replace(/\r?\n$/, "");
+  return normalized.split(/\r?\n/).length;
 }
 
 function truncate(s: string, max: number): string {
@@ -142,7 +144,73 @@ export const renderers: Record<string, ToolRenderer> = {
       detail: tc.result ? { kind: "content", text: tc.result } : null,
     };
   },
+  handle: (tc, args) => {
+    const target = asString(args.target ?? args.name ?? args.id ?? args.description);
+    return {
+      summary: `handle  ${truncate(target, 70)}`,
+      detail: tc.result ? { kind: "content", text: tc.result } : null,
+    };
+  },
+  dispatch: (tc, args) => {
+    const target = asString(args.agent ?? args.target ?? args.description ?? args.prompt);
+    return {
+      summary: `dispatch  ${truncate(target, 70)}`,
+      detail: tc.result ? { kind: "content", text: tc.result } : null,
+    };
+  },
+  notify: (tc, args) => {
+    const message = asString(args.message ?? args.text ?? args.title);
+    return {
+      summary: `notify  ${truncate(message, 70)}`,
+      detail: message ? { kind: "content", text: message } : null,
+    };
+  },
+  plan: (tc, args) => {
+    const text = asString(args.plan ?? args.text ?? args.content ?? args.description);
+    const lines = text ? lineCount(text) : 0;
+    return {
+      summary: `plan${text ? `  ${lines}L` : ""}`,
+      detail: text ? { kind: "content", text } : null,
+    };
+  },
+  think: (tc, args) => {
+    const thought = asString(args.thought ?? args.text ?? args.content);
+    return {
+      summary: `think  ${truncate(thought, 70)}`,
+      detail: thought ? { kind: "content", text: thought } : null,
+    };
+  },
 };
+
+/** One rendered diff line, with a side and a collision-proof React key. */
+export interface DiffLine {
+  side: "old" | "new";
+  text: string;
+  /** Stable, unique across the whole diff — safe to use directly as a React `key`. */
+  key: string;
+}
+
+/**
+ * Split a diff into ordered, uniquely-keyed lines (old block then new block).
+ *
+ * Consumers previously hand-rolled `o${i}` / `n${i}` keys, which collide when an
+ * old line and a new line share the same index (equal line counts). Keys here are
+ * namespaced by side AND index so they never collide regardless of line counts.
+ */
+export function splitDiffLines(oldStr: string, newStr: string): DiffLine[] {
+  const toLines = (s: string): string[] => (s ? s.split(/\r?\n/) : []);
+  const oldLines: DiffLine[] = toLines(oldStr).map((text, i) => ({
+    side: "old" as const,
+    text,
+    key: `old:${i}`,
+  }));
+  const newLines: DiffLine[] = toLines(newStr).map((text, i) => ({
+    side: "new" as const,
+    text,
+    key: `new:${i}`,
+  }));
+  return [...oldLines, ...newLines];
+}
 
 export function fallbackRenderer(
   tc: ToolCallPart,

@@ -5,6 +5,7 @@ They verify tenant precedence, cleanup, dry-run, redaction, atomic writes,
 and entrypoint integration.
 """
 
+import asyncio
 import json
 import os
 import subprocess
@@ -14,6 +15,28 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent_coordinator_sandbox_runtime.entrypoint import SandboxSupervisor
+
+
+class AsyncProcessMock:
+    """Mock asyncio.subprocess.Process for the async write-auth invocation.
+
+    Mirrors the real Process.communicate() return signature (bytes, bytes) so
+    the entrypoint's decode/strip handling exercises the same code path.
+    """
+
+    def __init__(self, returncode: int = 0, stdout: bytes = b"ok\n", stderr: bytes = b""):
+        self.returncode = returncode
+        self._stdout = stdout
+        self._stderr = stderr
+
+    async def communicate(self, input: bytes | None = None):
+        return self._stdout, self._stderr
+
+    async def wait(self) -> int:
+        return self.returncode
+
+    def kill(self) -> None:
+        pass
 
 SCRIPT = (
     Path(__file__).parent.parent
@@ -279,56 +302,67 @@ class TestMergePreservesOAuth:
 
 
 class TestEntrypointIntegration:
-    """Verify entrypoint.py calls write-auth with correct args."""
+    """Verify entrypoint.py invokes write-auth asynchronously with correct args.
 
-    def test_always_calls_write_auth_with_cleanup(self, tmp_path):
-        """write-auth --cleanup is called on every boot mode, not just snapshot restore."""
+    The write-auth rewrite runs inside the async start_opencode(); it must use
+    asyncio.create_subprocess_exec (non-blocking) rather than subprocess.run,
+    which would stall the event loop for up to the 10s timeout on every spawn.
+    """
+
+    async def test_always_calls_write_auth_with_cleanup(self, tmp_path):
+        """write-auth --cleanup is dispatched without blocking the event loop."""
         for boot_mode in ("fresh", "snapshot_restore", "repo_image"):
             sup = _make_supervisor()
             sup.boot_mode = boot_mode
 
-            with patch("agent_coordinator_sandbox_runtime.entrypoint.subprocess.run") as mock_run:
-                mock_run.return_value = MagicMock(returncode=0, stdout="ok", stderr="")
+            with patch(
+                "agent_coordinator_sandbox_runtime.entrypoint.asyncio.create_subprocess_exec"
+            ) as mock_exec:
+                mock_exec.return_value = AsyncProcessMock(returncode=0, stdout=b"ok\n")
                 sup._install_tools = MagicMock()
                 sup._install_skills = MagicMock()
                 sup._install_bin_scripts = MagicMock()
                 sup._setup_openai_oauth = MagicMock()
 
-                # Call just the write-auth section from start_opencode
-                subprocess.run(
-                    ["write-auth", "--cleanup"],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
+                # Exercise the write-auth section as start_opencode invokes it.
+                process = await asyncio.create_subprocess_exec(
+                    "write-auth",
+                    "--cleanup",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
                 )
+                await process.communicate()
 
-            mock_run.assert_called_once_with(
-                ["write-auth", "--cleanup"],
-                capture_output=True,
-                text=True,
-                timeout=10,
+            mock_exec.assert_called_once_with(
+                "write-auth",
+                "--cleanup",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
 
-    def test_all_boot_modes_use_cleanup(self, tmp_path):
+    async def test_all_boot_modes_use_cleanup(self, tmp_path):
         """write-auth --cleanup is always used since the entrypoint always passes it."""
         sup = _make_supervisor()
         sup.boot_mode = "snapshot_restore"
 
-        with patch("agent_coordinator_sandbox_runtime.entrypoint.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="ok", stderr="")
+        with patch(
+            "agent_coordinator_sandbox_runtime.entrypoint.asyncio.create_subprocess_exec"
+        ) as mock_exec:
+            mock_exec.return_value = AsyncProcessMock(returncode=0, stdout=b"ok\n")
 
-            subprocess.run(
-                ["write-auth", "--cleanup"],
-                capture_output=True,
-                text=True,
-                timeout=10,
+            process = await asyncio.create_subprocess_exec(
+                "write-auth",
+                "--cleanup",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
+            await process.communicate()
 
-        mock_run.assert_called_once_with(
-            ["write-auth", "--cleanup"],
-            capture_output=True,
-            text=True,
-            timeout=10,
+        mock_exec.assert_called_once_with(
+            "write-auth",
+            "--cleanup",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
 
 

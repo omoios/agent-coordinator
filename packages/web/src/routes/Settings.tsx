@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { AgentCoordinator } from "@agent-coordinator/sdk";
 import { useAppStore } from "../store.js";
+import { Field } from "../components/Field.js";
 
 type Status =
   | { kind: "idle" }
@@ -30,9 +31,13 @@ export function Settings() {
   const [draftModel, setDraftModel] = useState(model);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
 
-  // Keep drafts in sync if the store changes elsewhere (e.g. sign-out).
+  // Keep drafts in sync if the store changes elsewhere (e.g. sign-out resets
+  // every field to its default).
   useEffect(() => setDraftKey(apiKey), [apiKey]);
   useEffect(() => setDraftUrl(baseUrl), [baseUrl]);
+  useEffect(() => setDraftRepo(repo), [repo]);
+  useEffect(() => setDraftBranch(branch), [branch]);
+  useEffect(() => setDraftModel(model), [model]);
 
   async function verify() {
     if (!draftKey) {
@@ -172,23 +177,6 @@ export function Settings() {
         }
       `}</style>
     </div>
-  );
-}
-
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <label className="flex flex-col gap-2">
-      <span className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-        {label}
-      </span>
-      {children}
-    </label>
   );
 }
 

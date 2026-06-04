@@ -1,6 +1,7 @@
+import type { ApiKeyListEntry } from "@agent-coordinator/sdk";
+import { AgentCoordinator } from "@agent-coordinator/sdk";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { controlPlaneUrl } from "../lib/control-plane.js";
 import { DEMO_API_KEYS } from "../lib/demo-data.js";
 
 const DEMO_MODE = import.meta.env.VITE_CHAT_MODE !== "real";
@@ -14,26 +15,6 @@ export interface ApiKeyEntry {
   expiresAt: string | null;
   status: "active" | "revoked";
   scope?: string;
-}
-
-interface ApiKeyListItem {
-  id?: string;
-  name?: string | null;
-  prefix?: string | null;
-  start?: string | null;
-  key?: string | null;
-  createdAt?: string | null;
-  lastUsedAt?: string | null;
-  expiresAt?: string | null;
-  revokedAt?: string | null;
-  enabled?: boolean;
-  metadata?: Record<string, unknown> | null;
-}
-
-interface ApiKeysListResponse {
-  keys?: ApiKeyListItem[];
-  apiKeys?: ApiKeyListItem[];
-  data?: ApiKeyListItem[];
 }
 
 export interface CreateApiKeyInput {
@@ -55,6 +36,18 @@ export interface ApiKeysStoreState {
 
 const DEMO_CREATED_KEY = "aw_live_demo_0000000000000000000000000000";
 
+/**
+ * Build an SDK client from the chat app's configured api key. Returns null
+ * when no key is available — callers fall back to the demo path or surface an
+ * error. Mirrors the pattern in usage-store / sessions-store / secrets-store.
+ */
+function getSdkClient(): AgentCoordinator | null {
+  const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
+  const url = (import.meta.env.VITE_BASE_URL as string | undefined) || undefined;
+  if (!apiKey) return null;
+  return new AgentCoordinator({ apiKey, url });
+}
+
 function demoKeyId(name: string, index: number): string {
   return `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${index}`;
 }
@@ -72,8 +65,9 @@ function mapDemoKeys(): ApiKeyEntry[] {
   }));
 }
 
-function normalizeApiKey(entry: ApiKeyListItem, index: number): ApiKeyEntry {
-  const prefix = entry.prefix ?? entry.start ?? entry.key ?? "";
+function normalizeApiKey(entry: ApiKeyListEntry, index: number): ApiKeyEntry {
+  const prefix = entry.prefix ?? entry.start ?? "";
+  const metadataScope = entry.metadata?.scope;
   return {
     id: entry.id ?? `api-key-${index}`,
     name: entry.name ?? "Untitled key",
@@ -81,59 +75,20 @@ function normalizeApiKey(entry: ApiKeyListItem, index: number): ApiKeyEntry {
     createdAt: entry.createdAt ?? "",
     lastUsedAt: entry.lastUsedAt ?? null,
     expiresAt: entry.expiresAt ?? null,
-    status:
-      entry.revokedAt || entry.enabled === false ? "revoked" : "active",
-    scope:
-      typeof entry.metadata?.scope === "string" ? entry.metadata.scope : undefined,
+    status: entry.revokedAt || entry.enabled === false ? "revoked" : "active",
+    scope: typeof metadataScope === "string" ? metadataScope : undefined,
   };
 }
 
-function getApiKeys(payload: ApiKeysListResponse | ApiKeyListItem[]): ApiKeyListItem[] {
-  if (Array.isArray(payload)) return payload;
-  return payload.keys ?? payload.apiKeys ?? payload.data ?? [];
-}
-
-async function fetchJson<T>(input: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(input, {
-    ...init,
-    credentials: "include",
-    headers: {
-      Accept: "application/json",
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
-
-  const text = await response.text();
-  const data = text ? (JSON.parse(text) as unknown) : null;
-  if (!response.ok) {
-    const message =
-      data && typeof data === "object" && data !== null
-        ? ((data as Record<string, unknown>).error ??
-            (data as Record<string, unknown>).message ??
-            `Request failed (${response.status})`)
-        : `Request failed (${response.status})`;
-    throw new Error(String(message));
+/** Convert the dialog's `expiresInDays` into the SDK's `expiresIn` seconds. */
+function toExpiresIn(
+  expiresInDays: number | null | undefined,
+): number | null | undefined {
+  if (expiresInDays === null) return null;
+  if (typeof expiresInDays === "number" && expiresInDays > 0) {
+    return expiresInDays * 24 * 3600;
   }
-
-  return data as T;
-}
-
-async function revokeRemoteKey(id: string): Promise<void> {
-  const url = `${controlPlaneUrl()}/api/auth/api-key/revoke`;
-  const payloads = [{ keyId: id }, { id }];
-
-  let lastError: unknown;
-  for (const payload of payloads) {
-    try {
-      await fetchJson(url, { method: "POST", body: JSON.stringify(payload) });
-      return;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  throw lastError instanceof Error ? lastError : new Error("Could not revoke API key");
+  return undefined;
 }
 
 export const useApiKeysStore = create<ApiKeysStoreState>()(
@@ -151,17 +106,22 @@ export const useApiKeysStore = create<ApiKeysStoreState>()(
             return;
           }
 
-          const data = await fetchJson<ApiKeysListResponse | ApiKeyListItem[]>(
-            `${controlPlaneUrl()}/api/auth/api-key/list`,
-          );
+          const client = getSdkClient();
+          if (!client) {
+            set({ keys: [], loading: false });
+            return;
+          }
+
+          const { keys } = await client.auth.apiKeys.list();
           set({
-            keys: getApiKeys(data).map(normalizeApiKey),
+            keys: keys.map(normalizeApiKey),
             loading: false,
           });
         } catch (error) {
           set({
             loading: false,
-            error: error instanceof Error ? error.message : "Could not load API keys",
+            error:
+              error instanceof Error ? error.message : "Could not load API keys",
           });
         }
       },
@@ -174,34 +134,28 @@ export const useApiKeysStore = create<ApiKeysStoreState>()(
             return { id: "demo-key", key: DEMO_CREATED_KEY };
           }
 
-          const expiresIn =
-            input.expiresInDays === null
-              ? null
-              : typeof input.expiresInDays === "number" && input.expiresInDays > 0
-                ? input.expiresInDays * 24 * 3600
-                : undefined;
+          const client = getSdkClient();
+          if (!client) {
+            throw new Error("No API key configured for the chat app");
+          }
 
-          const result = await fetchJson<{ id: string; key: string }>(
-            `${controlPlaneUrl()}/api/me/api-key`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                name: input.name,
-                ...(expiresIn !== undefined ? { expiresIn } : {}),
-                ...(input.restrictions ? { restrictions: input.restrictions } : {}),
-                ...(input.limits ? { limits: input.limits } : {}),
-              }),
-            },
-          );
+          const expiresIn = toExpiresIn(input.expiresInDays);
+          const result = await client.auth.apiKeys.mint({
+            ...(input.name ? { name: input.name } : {}),
+            ...(expiresIn !== undefined ? { expiresIn } : {}),
+            ...(input.restrictions ? { restrictions: input.restrictions } : {}),
+            ...(input.limits ? { limits: input.limits } : {}),
+          });
 
           // Refresh the list so the new key shows up immediately.
           await get().fetchKeys();
           set({ loading: false });
-          return result;
+          return { id: result.id, key: result.key };
         } catch (error) {
           set({
             loading: false,
-            error: error instanceof Error ? error.message : "Could not create API key",
+            error:
+              error instanceof Error ? error.message : "Could not create API key",
           });
           throw error;
         }
@@ -220,7 +174,12 @@ export const useApiKeysStore = create<ApiKeysStoreState>()(
             return;
           }
 
-          await revokeRemoteKey(id);
+          const client = getSdkClient();
+          if (!client) {
+            throw new Error("No API key configured for the chat app");
+          }
+
+          await client.auth.apiKeys.revoke(id);
           set((state) => ({
             keys: state.keys.map((key) =>
               key.id === id ? { ...key, status: "revoked" } : key,
@@ -230,7 +189,8 @@ export const useApiKeysStore = create<ApiKeysStoreState>()(
         } catch (error) {
           set({
             loading: false,
-            error: error instanceof Error ? error.message : "Could not revoke API key",
+            error:
+              error instanceof Error ? error.message : "Could not revoke API key",
           });
         }
       },

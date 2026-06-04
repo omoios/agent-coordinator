@@ -7,7 +7,7 @@ import { and, eq } from "drizzle-orm";
 import { createAuth } from "./auth";
 import { resolveContext } from "./resolve-context";
 import { getPgDb } from "../db/pg/pool";
-import { member, session as sessionTable } from "../db/pg/auth-schema";
+import { member, session as sessionTable, user as userTable } from "../db/pg/auth-schema";
 import { owner as ownerRole, admin as adminRole, member as memberRole } from "./permissions";
 import type { Scopes, PrincipalKind } from "./require-scope";
 import type { CorrelationContext } from "./correlation";
@@ -79,23 +79,27 @@ export type Variables = {
 export type RouteContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 
 export async function requireAuth(c: RouteContext): Promise<Response | undefined> {
+  // One Better Auth instance per request — reused by the api-key, Bearer-revocation,
+  // and cookie/session paths below. Constructing it reinitializes the whole plugin
+  // set, so it must NOT be rebuilt per auth attempt (previously done twice).
+  const auth = createAuth({
+    HYPERDRIVE: c.env.HYPERDRIVE,
+    BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+    RESEND_API_KEY: c.env.RESEND_API_KEY,
+    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
+  });
+
   // Try API key first (x-api-key header). API keys carry a referenceId (userId)
   // and optional metadata.organizationId so service callers can target a specific org.
   const apiKeyHeader = c.req.header("x-api-key");
   if (apiKeyHeader) {
     try {
-      const auth = createAuth({
-        HYPERDRIVE: c.env.HYPERDRIVE,
-        BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
-        BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
-        RESEND_API_KEY: c.env.RESEND_API_KEY,
-        GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
-        GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
-        ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
-        ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
-        AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
-        BILLING_ENABLED: c.env.BILLING_ENABLED,
-      });
       const verify = (auth.api as unknown as {
         verifyApiKey(p: { body: { key: string } }): Promise<{
           valid: boolean;
@@ -158,25 +162,63 @@ export async function requireAuth(c: RouteContext): Promise<Response | undefined
         // free of a PG round-trip.
         return;
       }
-    } catch {
-      // verifyApiKey threw — fall through to other auth methods
+    } catch (e) {
+      // verifyApiKey threw — a transient infra error (PG pool exhaustion, D1
+      // timeout) must NOT silently downgrade to a weaker credential path. Fail
+      // closed with 503 so the caller retries, and log the error NAME only
+      // (never the key material). This closes the privilege-downgrade hole where
+      // a request carrying BOTH an x-api-key and a Bearer/cookie could succeed
+      // as the weaker principal when the api-key path errored.
+      const msg = e instanceof Error ? e.message : String(e);
+      c.get("log")?.error("auth.apiKey.error", { error: msg });
+      return c.json(
+        { error: "Authentication service unavailable. Retry your request." },
+        503,
+      );
     }
   }
 
-  // Try Bearer token first (faster, no external calls)
+  // Bearer fast-path (CLI / service callers presenting `Authorization: Bearer`).
+  // The Better Auth `bearer` plugin is NOT registered, so auth.api.getSession()
+  // only reads the session cookie and would return null for a Bearer-token-only
+  // request — hence the raw `session.token` lookup here.
+  //
+  // Revocation safety: Better Auth's revoke-session/sign-out DELETE the session
+  // row (internalAdapter.deleteSession), so a revoked token's row no longer
+  // exists and findFirst returns null — a revoked session cannot ride the TTL.
+  // We additionally LEFT-JOIN the user to reject a BANNED account whose session
+  // row still exists (ban does not delete sessions), closing the
+  // account-disabled hole the bare token lookup left open.
   const authorization = c.req.header("Authorization");
   if (authorization?.startsWith("Bearer ")) {
     try {
       const tokenValue = authorization.slice(7);
       const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-      const sessionRow = await db.query.session.findFirst({
-        where: eq(sessionTable.token, tokenValue),
-      });
-      if (sessionRow && sessionRow.expiresAt > new Date()) {
-        const orgId = (sessionRow as { activeOrganizationId?: string | null }).activeOrganizationId;
-        const teamId = (sessionRow as { activeTeamId?: string | null }).activeTeamId;
+      const rows = await db
+        .select({
+          userId: sessionTable.userId,
+          expiresAt: sessionTable.expiresAt,
+          activeOrganizationId: sessionTable.activeOrganizationId,
+          activeTeamId: sessionTable.activeTeamId,
+          banned: userTable.banned,
+          banExpires: userTable.banExpires,
+        })
+        .from(sessionTable)
+        .leftJoin(userTable, eq(sessionTable.userId, userTable.id))
+        .where(eq(sessionTable.token, tokenValue))
+        .limit(1);
+      const sessionRow = rows[0];
+      const now = new Date();
+      const isBanned =
+        !!sessionRow?.banned && (!sessionRow.banExpires || sessionRow.banExpires > now);
+      if (sessionRow && sessionRow.expiresAt > now && !isBanned) {
         try {
-          const ctx = await resolveContext(c.env, sessionRow.userId, orgId, teamId);
+          const ctx = await resolveContext(
+            c.env,
+            sessionRow.userId,
+            sessionRow.activeOrganizationId,
+            sessionRow.activeTeamId,
+          );
           c.set("userId", ctx.userId);
           c.set("organizationId", ctx.organizationId);
           c.set("teamId", ctx.teamId ?? null);
@@ -191,38 +233,19 @@ export async function requireAuth(c: RouteContext): Promise<Response | undefined
     }
   }
 
-  const auth = createAuth({
-    HYPERDRIVE: c.env.HYPERDRIVE,
-    BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
-    BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
-    RESEND_API_KEY: c.env.RESEND_API_KEY,
-    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
-    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
-    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
-    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
-    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
-    BILLING_ENABLED: c.env.BILLING_ENABLED,
-  });
+  // Cookie / full-session path. The Bearer fast-path above already fully handles
+  // `Authorization: Bearer` tokens (revocation + ban checked), so we do NOT
+  // re-add a raw token fallback here — doing so would re-open the ban bypass the
+  // fast-path closes. getSession() reads the session cookie; a Bearer-only
+  // request that fell through here has already failed the fast-path and is
+  // rejected as Unauthorized.
   type AuthSessionData = {
     user: { id: string };
     session: Record<string, unknown>;
   };
-  let authSession: AuthSessionData | null = await auth.api.getSession({
+  const authSession: AuthSessionData | null = await auth.api.getSession({
     headers: c.req.raw.headers,
   });
-  if (!authSession) {
-    const authorization = c.req.header("Authorization");
-    if (authorization?.startsWith("Bearer ")) {
-      const tokenValue = authorization.slice(7);
-      const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-      const sessionRow = await db.query.session.findFirst({
-        where: eq(sessionTable.token, tokenValue),
-      });
-      if (sessionRow && sessionRow.expiresAt > new Date()) {
-        authSession = { user: { id: sessionRow.userId }, session: sessionRow };
-      }
-    }
-  }
   if (!authSession) return c.json({ error: "Unauthorized" }, 401);
 
   try {

@@ -6,7 +6,12 @@ import { fileURLToPath } from "node:url";
 import { HELP, parseArgs } from "./args.js";
 import { COMPOSE_FILE } from "./constants.js";
 import { buildPlan, COMMANDS, isCommandName } from "./plan.js";
-import { runAction } from "./runner.js";
+import {
+  confirmDestructive,
+  destructiveSummary,
+  requiresConfirmation,
+  runAction,
+} from "./runner.js";
 import type { Action, CommandName } from "./types.js";
 
 function findRepoRoot(start: string): string {
@@ -79,6 +84,14 @@ async function main(): Promise<number> {
   if (flags.dryRun) {
     console.log("\n(dry run — nothing executed)");
     return 0;
+  }
+
+  if (requiresConfirmation(command, flags)) {
+    const proceed = await confirmDestructive(destructiveSummary(flags), flags.yes);
+    if (!proceed) {
+      console.log("\nAborted.");
+      return 1;
+    }
   }
 
   const fails = preflight(command, repoRoot);

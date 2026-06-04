@@ -100,7 +100,10 @@ export const agentRunEvents = pgTable(
       .notNull(),
   },
   (t) => ({
-    runIdx: index("agent_run_events_run_idx").on(t.runId),
+    // (run_id, seq) — design-pack mandate (12-data-models/conceptual-schema.md):
+    // a reader reconstructs a run's timeline by run, ordered by seq, in one index
+    // scan without sorting on created_at ties.
+    runIdx: index("agent_run_events_run_idx").on(t.runId, t.seq),
     tenantIdx: index("agent_run_events_tenant_idx").on(t.tenantId),
   }),
 );

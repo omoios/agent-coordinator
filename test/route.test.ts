@@ -1825,6 +1825,9 @@ describe('CORS · browser preflight', () => {
     // Hono cors() returns 204 on preflight success.
     expect([200, 204]).toContain(res.status);
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+    // CORS responses must advertise Vary: Origin so a shared cache never serves
+    // an Allow-Origin computed for one origin to another.
+    expect((res.headers.get('Vary') ?? '').toLowerCase()).toContain('origin');
     const allowHeaders = (res.headers.get('Access-Control-Allow-Headers') ?? '').toLowerCase();
     expect(allowHeaders).toContain('x-api-key');
   });
@@ -1848,6 +1851,20 @@ describe('CORS · browser preflight', () => {
     });
     expect(res.status).toBe(200);
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+    expect((res.headers.get('Vary') ?? '').toLowerCase()).toContain('origin');
+  });
+
+  it('GET from disallowed Origin still sets Vary: Origin (cache-poisoning guard)', async () => {
+    const res = await SELF.fetch('http://localhost/health', {
+      headers: { Origin: 'http://evil.example' },
+    });
+    expect(res.status).toBe(200);
+    // The disallowed origin gets no Allow-Origin echo...
+    const allowOrigin = res.headers.get('Access-Control-Allow-Origin');
+    expect(allowOrigin === null || allowOrigin !== 'http://evil.example').toBe(true);
+    // ...but the response must STILL declare it varies by Origin so a shared
+    // cache can't reuse this body for an allowed origin.
+    expect((res.headers.get('Vary') ?? '').toLowerCase()).toContain('origin');
   });
 
   it('server-to-server (no Origin header) is unaffected', async () => {

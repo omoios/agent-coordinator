@@ -65,6 +65,30 @@ describe("validateMcpServer — happy paths", () => {
     ).toBeNull();
   });
 
+  it("accepts npx --package <scoped> with a trailing binary name", () => {
+    // The package is the token AFTER --package; the trailing binary name must
+    // not be mistaken for the package to validate.
+    expect(
+      validateMcpServer({
+        name: "long-pkg-flag",
+        type: "local",
+        command: ["npx", "--package", "@modelcontextprotocol/server-everything", "mcp-server"],
+      }),
+    ).toBeNull();
+  });
+
+  it("validates the -p package, not the trailing binary, and rejects a bad package", () => {
+    // The trailing binary name is benign; the FLAGGED package is malformed and
+    // must be the thing that gets rejected.
+    const err = validateMcpServer({
+      name: "bad-pkg-via-p",
+      type: "local",
+      command: ["npx", "-p", "bad!name", "some-binary"],
+    });
+    expect(err?.code).toBe("INVALID_PACKAGE");
+    expect(err?.details).toContain("bad!name");
+  });
+
   it("accepts an npx command with only flags and no package (nothing to validate)", () => {
     expect(
       validateMcpServer({ name: "flags-only", type: "local", command: ["npx", "-y"] }),
@@ -170,6 +194,29 @@ describe("validateMcpServer — remote url security", () => {
       url: "https://evil.example.com/$(curl attacker)",
     });
     expect(err?.code).toBe("UNSAFE_URL");
+  });
+
+  it.each([
+    ["http", "http://mcp.example.com/sse"],
+    ["https", "https://mcp.example.com/sse"],
+  ])("accepts a %s remote url", (_label, url) => {
+    expect(validateMcpServer({ name: "x", type: "remote", url })).toBeNull();
+  });
+
+  it.each([
+    ["file", "file:///etc/passwd"],
+    ["ftp", "ftp://mcp.example.com/sse"],
+    ["javascript", "javascript:alert(1)"],
+    ["data", "data:text/html,hi"],
+    ["ssh", "ssh://host/repo"],
+  ])("rejects a non-http(s) %s url scheme with UNSAFE_URL", (_label, url) => {
+    expect(validateMcpServer({ name: "x", type: "remote", url })?.code).toBe("UNSAFE_URL");
+  });
+
+  it("rejects a malformed url with UNSAFE_URL", () => {
+    expect(
+      validateMcpServer({ name: "x", type: "remote", url: "not a url at all" })?.code,
+    ).toBe("UNSAFE_URL");
   });
 });
 

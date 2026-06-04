@@ -66,7 +66,7 @@ def _resolve_clone_token() -> str | None:
 
     Returns None if credentials are missing or token generation fails.
     """
-    from .auth import generate_installation_token
+    from .auth.github_token import generate_clone_token_from_env
 
     scm_provider = os.environ.get("SCM_PROVIDER", "github")
 
@@ -83,21 +83,7 @@ def _resolve_clone_token() -> str | None:
         log.info("github.clone_token.hardcoded")
         return hardcoded
 
-    try:
-        app_id = os.environ.get("GITHUB_APP_ID")
-        private_key = os.environ.get("GITHUB_APP_PRIVATE_KEY")
-        installation_id = os.environ.get("GITHUB_APP_INSTALLATION_ID")
-
-        if app_id and private_key and installation_id:
-            return generate_installation_token(
-                app_id=app_id,
-                private_key=private_key,
-                installation_id=installation_id,
-            )
-    except Exception as e:
-        log.warn("github.token_error", exc=e)
-
-    return None
+    return generate_clone_token_from_env()
 
 
 def require_valid_control_plane_url(url: str | None) -> None:
@@ -573,6 +559,11 @@ async def api_build_repo_image(
 
     require_auth(authorization)
 
+    # Validate callback_url against allowed hosts to prevent SSRF/misrouting,
+    # BEFORE spawning any Modal work (matches api_validate_environment).
+    callback_url = request.get("callback_url", "")
+    require_valid_control_plane_url(callback_url)
+
     try:
         from .scheduler.image_builder import build_repo_image
 
@@ -580,7 +571,7 @@ async def api_build_repo_image(
         repo_name = request.get("repo_name")
         default_branch = request.get("default_branch", "main")
         build_id = request.get("build_id", "")
-        callback_url = request.get("callback_url", "")
+        # callback_url already extracted and validated above
         user_env_vars = request.get("user_env_vars") or None
 
         if not repo_owner or not repo_name:

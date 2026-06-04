@@ -13,21 +13,34 @@ export interface Config {
 }
 
 export function loadConfig(): Config {
-  const url = process.env.AC_URL ?? "https://agent-coordinator.kevin-c73.workers.dev";
+  // Default to the local dev control plane. Deployments must set AC_URL.
+  const url = process.env.AC_URL ?? "http://localhost:8789";
   const key = process.env.AC_API_KEY;
   if (!key) {
     throw new Error(
-      "AC_API_KEY is required. Mint one once via /api/auth/api-key/create and export it.",
+      [
+        "AC_API_KEY is required. Mint one via the Settings page or the API:",
+        "",
+        `  AC_URL=${url}  (default — override via AC_URL)`,
+        "",
+        "  1. Start the control plane:  npm run dev  (from the repo root)",
+        "  2. Open in a browser:        http://localhost:8789/settings",
+        "  3. Mint a key and:           export AC_API_KEY=ac_...",
+        "",
+        "Then re-run agentctl. Provider neutrality: AC_MODEL and AC_REPO have",
+        "no defaults — set them explicitly, e.g.",
+        "  AC_MODEL=<provider>/<model> AC_REPO=<owner>/<name> agentctl",
+      ].join("\n"),
     );
   }
+  // No default model (provider neutrality) and no default repo: the caller
+  // must supply both. Empty values surface a clear error at session create.
   return {
     url,
     key,
-    repo: process.env.AC_REPO ?? "octocat/Hello-World",
+    repo: process.env.AC_REPO ?? "",
     branch: process.env.AC_BRANCH ?? "master",
-    model:
-      process.env.AC_MODEL ??
-      "fireworks-ai/accounts/fireworks/routers/kimi-k2p5-turbo",
+    model: process.env.AC_MODEL ?? "",
   };
 }
 

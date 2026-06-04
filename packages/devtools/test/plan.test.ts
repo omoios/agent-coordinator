@@ -26,6 +26,7 @@ describe("buildPlan up", () => {
       "pg0",
       "compose-up",
       "litellm-health",
+      "ac-bridge-tunnel",
       "pg-migrate",
       "next",
     ]);

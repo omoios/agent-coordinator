@@ -9,7 +9,10 @@ import {
   createAdapter as sharedCreateAdapter,
   type AdapterOptions as SharedAdapterOptions,
 } from "@agent-coordinator/assistant-adapter";
-import type { ChatModelAdapter } from "@assistant-ui/react-ink";
+import type {
+  ChatModelAdapter,
+  ChatModelRunOptions,
+} from "@assistant-ui/react-ink";
 import type { AgentCoordinator } from "@agent-coordinator/sdk";
 import type { Config } from "./api.js";
 
@@ -25,6 +28,15 @@ export interface AdapterOptions {
   onSessionReady?: (sessionId: string) => void;
 }
 
+// The shared adapter's `run` parameter type, sourced from whatever
+// @assistant-ui/core copy the shared package was built against. Its only
+// member that structurally diverges from the CLI's copy is the
+// `assistant-stream`-typed `context` (`ModelContext.tools`).
+type SharedRunOptions = Parameters<
+  ReturnType<typeof sharedCreateAdapter>["run"]
+>[0];
+type SharedModelContext = SharedRunOptions["context"];
+
 export function createAdapter(
   client: AgentCoordinator,
   opts: AdapterOptions,
@@ -38,7 +50,23 @@ export function createAdapter(
     turnTimeoutMs: opts.turnTimeoutMs,
     onSessionReady: opts.onSessionReady,
   };
-  // Cast: the shared adapter targets @assistant-ui/core's ChatModelAdapter
-  // shape, which @assistant-ui/react-ink re-exports unchanged.
-  return sharedCreateAdapter(client, shared) as unknown as ChatModelAdapter;
+  const inner = sharedCreateAdapter(client, shared);
+
+  // Typed bridge instead of the old `as unknown as ChatModelAdapter`.
+  //
+  // @assistant-ui/react-ink re-exports `ChatModelAdapter` straight from
+  // @assistant-ui/core, so the public surface here is fully typed. The single
+  // place the structural types diverge is `ChatModelRunOptions.context`: the
+  // shared package and the CLI each resolve a different `assistant-stream`
+  // version, whose `ModelContext.tools` (`Tool`/`ToolResponse`, gated by an
+  // opaque `TOOL_RESPONSE_SYMBOL`) are nominally unrelated. We forward the
+  // real options object and re-type only that one diverging member, so the
+  // rest of the run options stay type-checked end to end.
+  return {
+    run(options: ChatModelRunOptions) {
+      const context = options.context as SharedModelContext;
+      const forwarded: SharedRunOptions = { ...options, context, config: context };
+      return inner.run(forwarded);
+    },
+  };
 }

@@ -10,6 +10,16 @@
  * - Rejects path traversal: ../ ..
  * - Rejects absolute paths starting with /
  * - Validates npm package names against strict regex
+ * - Restricts remote server URLs to the http/https scheme
+ *
+ * WIRING STATUS: this module is the DESIGNATED validator for user-supplied MCP
+ * server configs, but the spawn path (`src/do/session-do.ts` doSpawn /
+ * buildSandboxEnvVars) does not yet accept any MCP-config input — the Modal
+ * create-sandbox config carries no `mcp_servers` field today. It therefore has
+ * no caller on purpose. When an MCP-config input is added to the spawn path (or
+ * to a persistence route), call `validateMcpServers()` here BEFORE the config
+ * reaches the sandbox runtime, and drop the `rejected` entries. This is the
+ * single chokepoint; do not re-implement these checks at the call site.
  */
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -57,6 +67,9 @@ const PARENT_DIR = /\.\.$/;
 
 /** Absolute path pattern */
 const ABSOLUTE_PATH = /^\//;
+
+/** Allowed URL schemes for remote MCP servers (case-insensitive). */
+const ALLOWED_URL_SCHEMES = new Set(["http:", "https:"]);
 
 /**
  * Valid npm package name regex
@@ -122,18 +135,33 @@ function validateNpmPackageName(pkg: string): string | null {
   return null;
 }
 
+/** npx flags that consume the FOLLOWING token as the package to install. */
+const NPX_PACKAGE_FLAGS = new Set(["-p", "--package"]);
+
 /**
- * Extract package name from npx command arguments
- * Handles: npx -y @scope/pkg, npx -p @scope/pkg binary, npx pkg
+ * Extract the npm package name from npx command arguments. The package — not
+ * the trailing binary name — is the security-relevant token (it is what npm
+ * resolves and installs), so `-p`/`--package <pkg>` is honored explicitly:
+ * the token after the flag is the package, even when a separate binary name
+ * trails it (`npx -p @scope/pkg binary-name`).
+ *
+ * Handles: `npx -y @scope/pkg`, `npx -p @scope/pkg binary`,
+ * `npx --package @scope/pkg binary`, `npx pkg`.
  */
 function extractNpmPackage(command: string[]): string | null {
   if (command.length < 2) return null;
   if (command[0] !== "npx") return null;
 
-  // Find the package name (skip flags like -y, -p)
   for (let i = 1; i < command.length; i++) {
     const arg = command[i];
+    // `-p @scope/pkg` / `--package @scope/pkg`: the NEXT token is the package.
+    if (NPX_PACKAGE_FLAGS.has(arg)) {
+      const pkg = command[i + 1];
+      return pkg !== undefined && !pkg.startsWith("-") ? pkg : null;
+    }
+    // Skip any other flag (e.g. -y, --yes).
     if (arg.startsWith("-")) continue;
+    // First bare token with no package flag = the package itself.
     return arg;
   }
   return null;
@@ -204,6 +232,26 @@ function validateRemoteServer(
     return {
       code: "UNSAFE_URL",
       message: `Shell metacharacters detected in URL: ${server.url}`,
+      serverName: server.name,
+    };
+  }
+
+  // Restrict the scheme to http/https. Rejects file:, data:, javascript:,
+  // ftp:, ssh:, etc., and any malformed URL that cannot be parsed.
+  let parsed: URL;
+  try {
+    parsed = new URL(server.url);
+  } catch {
+    return {
+      code: "UNSAFE_URL",
+      message: `Malformed URL: ${server.url}`,
+      serverName: server.name,
+    };
+  }
+  if (!ALLOWED_URL_SCHEMES.has(parsed.protocol.toLowerCase())) {
+    return {
+      code: "UNSAFE_URL",
+      message: `Disallowed URL scheme "${parsed.protocol}" (only http/https): ${server.url}`,
       serverName: server.name,
     };
   }

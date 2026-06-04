@@ -6,6 +6,7 @@ import type {
   SessionRow,
   StreamEvent,
   StreamOptions,
+  UpdateSessionInput,
 } from "./types.js";
 
 interface RepoFields {
@@ -44,6 +45,9 @@ export class SessionsResource {
     }
     if (input.model) body.model = input.model;
     if (input.reasoningEffort) body.reasoning_effort = input.reasoningEffort;
+    if (input.environmentProfileId) {
+      body.environment_profile_id = input.environmentProfileId;
+    }
 
     const row = await this.client._call<SessionRow>("/api/sessions", {
       method: "POST",
@@ -72,10 +76,7 @@ export class SessionsResource {
   }
 
   /** Patch session metadata (title, status). Returns the updated row. */
-  async update(
-    id: string,
-    body: { title?: string; status?: string },
-  ): Promise<SessionRow> {
+  async update(id: string, body: UpdateSessionInput): Promise<SessionRow> {
     return this.client._call<SessionRow>(`/api/sessions/${id}`, {
       method: "PATCH",
       body: JSON.stringify(body),

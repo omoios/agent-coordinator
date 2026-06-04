@@ -20,7 +20,10 @@ The scheduler flow:
 4. Mark stale builds as failed, clean up old failed rows
 """
 
-import asyncio
+# asyncio is kept imported as a test patch target: the shared callback's
+# asyncio.sleep references the same module object, so tests patch it via
+# image_builder.asyncio.sleep.
+import asyncio  # noqa: F401
 import json
 import os
 import subprocess
@@ -38,12 +41,17 @@ from ..app import (
 )
 from ..auth import generate_internal_token
 from ..log_config import get_logger
+from .callback import (
+    CALLBACK_BACKOFF_BASE,
+    CALLBACK_MAX_RETRIES,
+    post_with_retry,
+)
 
 log = get_logger("image_builder")
 
-# Retry config for callbacks
-CALLBACK_MAX_RETRIES = 3
-CALLBACK_BACKOFF_BASE = 2  # seconds: 2, 4, 8
+# Re-exported from .callback so existing imports of CALLBACK_* from this module
+# (and the retry/backoff tests) keep working after the extraction.
+__all__ = ["CALLBACK_BACKOFF_BASE", "CALLBACK_MAX_RETRIES"]
 
 
 class BuildError(Exception):
@@ -68,6 +76,10 @@ async def _callback_with_retry(
     """
     POST a JSON payload to the callback URL with HMAC auth and retries.
 
+    Thin wrapper over the shared ``scheduler.callback.post_with_retry`` that
+    supplies the INTERNAL_CALLBACK_SECRET default and the ``image_builder`` log
+    prefix.
+
     Args:
         url: The callback URL to POST to
         payload: JSON body to send
@@ -78,65 +90,14 @@ async def _callback_with_retry(
     """
     if secret is None:
         secret = _outbound_secret()
-    for attempt in range(CALLBACK_MAX_RETRIES):
-        try:
-            token = generate_internal_token(secret)
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.post(
-                    url,
-                    json=payload,
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Content-Type": "application/json",
-                    },
-                )
-                response.raise_for_status()
-                log.info(
-                    "callback.success",
-                    url=url,
-                    attempt=attempt + 1,
-                    status=response.status_code,
-                )
-                return True
-        except Exception as e:
-            delay = CALLBACK_BACKOFF_BASE ** (attempt + 1)
-            log.warn(
-                "callback.retry",
-                url=url,
-                attempt=attempt + 1,
-                max_retries=CALLBACK_MAX_RETRIES,
-                delay_s=delay,
-                error=str(e),
-            )
-            if attempt < CALLBACK_MAX_RETRIES - 1:
-                await asyncio.sleep(delay)
-
-    log.error(
-        "callback.failed",
-        url=url,
-        max_retries=CALLBACK_MAX_RETRIES,
-    )
-    return False
+    return await post_with_retry(url, payload, secret, log_prefix="image_builder")
 
 
 def _generate_clone_token() -> str:
     """Generate a GitHub App install token for git operations. Returns empty string on failure."""
-    from ..auth import generate_installation_token
+    from ..auth.github_token import generate_clone_token_from_env
 
-    try:
-        app_id = os.environ.get("GITHUB_APP_ID")
-        private_key = os.environ.get("GITHUB_APP_PRIVATE_KEY")
-        installation_id = os.environ.get("GITHUB_APP_INSTALLATION_ID")
-
-        if app_id and private_key and installation_id:
-            return generate_installation_token(
-                app_id=app_id,
-                private_key=private_key,
-                installation_id=installation_id,
-            )
-    except Exception as e:
-        log.warn("github.token_error", error=str(e))
-    return ""
+    return generate_clone_token_from_env() or ""
 
 
 async def _stream_build_logs(sandbox) -> tuple[str, bool]:

@@ -27,6 +27,17 @@ export interface CreateSessionInput {
   repo?: RepoSpec;
   model?: string;
   reasoningEffort?: "low" | "medium" | "high" | "max";
+  /**
+   * Link the session to an environment profile. Mapped to the backend's
+   * snake_case `environment_profile_id` on POST /api/sessions.
+   */
+  environmentProfileId?: string;
+}
+
+/** Fields accepted by PATCH /api/sessions/:id (mirror of UpdateSessionBody). */
+export interface UpdateSessionInput {
+  title?: string;
+  status?: string;
 }
 
 export interface PostMessageInput {

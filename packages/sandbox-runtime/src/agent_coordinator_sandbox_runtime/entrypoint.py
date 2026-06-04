@@ -18,7 +18,6 @@ import os
 import re
 import shutil
 import signal
-import subprocess
 import time
 from pathlib import Path
 
@@ -26,8 +25,19 @@ import httpx
 
 from .constants import CODE_SERVER_PORT, TTYD_PORT, TTYD_PROXY_PORT
 from .log_config import configure_logging, get_logger
+from .redact import redact_git_stderr
 
 configure_logging()
+
+# Runtime directory discovered from __file__ so the sandbox code is portable
+# across Modal, local dev, and other sandbox providers (different base paths).
+# Defaults to the package's own location; override with the RUNTIME_DIR env var
+# if ever bundled (PyInstaller, zipapp). write-auth.js honors the same env var.
+_RUNTIME_DIR = Path(os.environ.get("RUNTIME_DIR") or Path(__file__).parent.resolve())
+# Pre-built npm deps cache — a sibling of the runtime dir in the Modal image.
+_OPENCODE_DEPS_DIR = Path(
+    os.environ.get("OPENCODE_DEPS_DIR") or str(_RUNTIME_DIR.parent / "opencode-deps")
+)
 
 
 class SandboxSupervisor:
@@ -110,16 +120,21 @@ class SandboxSupervisor:
         return f"https://{self.vcs_host}/{self.repo_owner}/{self.repo_name}.git"
 
     def _redact_git_stderr(self, stderr_text: str) -> str:
-        """Redact credential-bearing URLs from git stderr."""
-        redacted_stderr = stderr_text
-        if self.vcs_clone_token:
-            redacted_stderr = redacted_stderr.replace(
-                self._build_repo_url(),
-                self._build_repo_url(authenticated=False),
-            )
-            redacted_stderr = redacted_stderr.replace(self.vcs_clone_token, "***")
+        """Redact credential-bearing URLs from git stderr.
 
-        return re.sub(r"(https?://)([^/\s@]+)@", r"\1***@", redacted_stderr)
+        Delegates to the shared redactor, supplying the clone token and the
+        authenticated→unauthenticated URL swap so the bare token and the full
+        credentialed clone URL never reach logs or the control plane.
+        """
+        if not self.vcs_clone_token:
+            return redact_git_stderr(stderr_text)
+
+        return redact_git_stderr(
+            stderr_text,
+            bare_token=self.vcs_clone_token,
+            authenticated_url=self._build_repo_url(),
+            unauthenticated_url=self._build_repo_url(authenticated=False),
+        )
 
     # ------------------------------------------------------------------
     # Git primitives
@@ -302,9 +317,9 @@ class SandboxSupervisor:
         tool_dest = opencode_dir / "tool"
 
         # Legacy tool (inspect-plugin.js → create-pull-request.js)
-        legacy_tool = Path("/app/agent_coordinator_sandbox_runtime/plugins/inspect-plugin.js")
+        legacy_tool = _RUNTIME_DIR / "plugins" / "inspect-plugin.js"
         # New tools directory
-        tools_dir = Path("/app/agent_coordinator_sandbox_runtime/tools")
+        tools_dir = _RUNTIME_DIR / "tools"
 
         has_tools = legacy_tool.exists() or tools_dir.exists()
         if not has_tools:
@@ -325,7 +340,7 @@ class SandboxSupervisor:
         # from the image staging directory.  This gives OpenCode a lockfile
         # that matches the declared dependencies so Npm.install() finds
         # everything in sync and skips arborist reify() entirely.
-        deps_cache = Path("/app/opencode-deps")
+        deps_cache = _OPENCODE_DEPS_DIR
         for name in ("package.json", "package-lock.json"):
             src = deps_cache / name
             dest = opencode_dir / name
@@ -343,7 +358,7 @@ class SandboxSupervisor:
         NOT be placed in .opencode/tool/ — OpenCode would import() them during
         tool discovery, executing module-level code with the parent process argv.
         """
-        bin_dir = Path("/app/agent_coordinator_sandbox_runtime/bin")
+        bin_dir = _RUNTIME_DIR / "bin"
         if not bin_dir.is_dir():
             return
 
@@ -356,7 +371,7 @@ class SandboxSupervisor:
 
     def _install_skills(self, workdir: Path) -> None:
         """Copy bundled Skills into the .opencode/skills directory."""
-        skills_dir = Path("/app/agent_coordinator_sandbox_runtime/skills")
+        skills_dir = _RUNTIME_DIR / "skills"
         if not skills_dir.is_dir():
             return
 
@@ -595,7 +610,7 @@ class SandboxSupervisor:
         if not os.environ.get("TERMINAL_ENABLED"):
             return
 
-        cmd = ["bun", "run", "/app/agent_coordinator_sandbox_runtime/ttyd_proxy/server.ts"]
+        cmd = ["bun", "run", str(_RUNTIME_DIR / "ttyd_proxy" / "server.ts")]
 
         self.log.info("ttyd_proxy.starting", port=TTYD_PROXY_PORT)
 
@@ -706,9 +721,7 @@ class SandboxSupervisor:
             self._setup_openai_oauth()
 
             opencode_dir = workdir / ".opencode"
-            plugin_source = Path(
-                "/app/agent_coordinator_sandbox_runtime/plugins/codex-auth-plugin.js"
-            )
+            plugin_source = _RUNTIME_DIR / "plugins" / "codex-auth-plugin.js"
             if plugin_source.exists():
                 plugin_dir = opencode_dir / "plugins"
                 plugin_dir.mkdir(parents=True, exist_ok=True)
@@ -725,13 +738,26 @@ class SandboxSupervisor:
         write_auth_args = ["write-auth", "--cleanup"]
 
         try:
-            result = subprocess.run(
-                write_auth_args, capture_output=True, text=True, timeout=10,
+            process = await asyncio.create_subprocess_exec(
+                *write_auth_args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
-            if result.returncode == 0:
-                self.log.info("auth.rewritten", output=result.stdout.strip())
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(), timeout=10
+                )
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+                self.log.warn("auth.rewrite_timeout", timeout=10)
             else:
-                self.log.warn("auth.rewrite_error", stderr=result.stderr.strip())
+                stdout_str = stdout.decode(errors="replace").strip()
+                stderr_str = stderr.decode(errors="replace").strip()
+                if process.returncode == 0:
+                    self.log.info("auth.rewritten", output=stdout_str)
+                else:
+                    self.log.warn("auth.rewrite_error", stderr=stderr_str)
         except FileNotFoundError:
             self.log.info("auth.write_auth_not_found")
         except Exception as exc:
@@ -772,15 +798,20 @@ class SandboxSupervisor:
         self.log.info("opencode.ready")
 
     async def _forward_opencode_logs(self) -> None:
-        """Forward OpenCode stdout to supervisor stdout."""
+        """Forward OpenCode stdout through the structured logger.
+
+        Each child line is emitted as an `opencode.log` event so it stays in the
+        JSON aggregation pipeline (envelope: level/service/component/event/ts)
+        instead of going to bare stdout.
+        """
         if not self.opencode_process or not self.opencode_process.stdout:
             return
 
         try:
             async for line in self.opencode_process.stdout:
-                print(f"[opencode] {line.decode().rstrip()}")
-        except Exception as e:
-            print(f"[supervisor] Log forwarding error: {e}")
+                self.log.info("opencode.log", line=line.decode(errors="replace").rstrip())
+        except Exception as exc:
+            self.log.warn("opencode.log_forward_error", exc=exc)
 
     async def _wait_for_health(self) -> None:
         """Poll health endpoint until server is ready."""
@@ -862,16 +893,20 @@ class SandboxSupervisor:
                 )
 
     async def _forward_bridge_logs(self) -> None:
-        """Forward bridge stdout to supervisor stdout."""
+        """Forward bridge stdout through the structured logger.
+
+        The bridge already emits JSON log envelopes on its own stdout; each line
+        is re-emitted as a `bridge.log` event so it reaches the aggregation
+        pipeline instead of bare stdout.
+        """
         if not self.bridge_process or not self.bridge_process.stdout:
             return
 
         try:
             async for line in self.bridge_process.stdout:
-                # Bridge already prefixes its output with [bridge], don't double it
-                print(line.decode().rstrip())
-        except Exception as e:
-            print(f"[supervisor] Bridge log forwarding error: {e}")
+                self.log.info("bridge.log", line=line.decode(errors="replace").rstrip())
+        except Exception as exc:
+            self.log.warn("bridge.log_forward_error", exc=exc)
 
     async def monitor_processes(self) -> None:
         """Monitor child processes and restart on crash."""
