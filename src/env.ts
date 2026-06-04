@@ -44,6 +44,13 @@ export type Env = {
   // (best-effort durability, never blocks the run). Unset in prod/dev so runs
   // flush; set in the vitest pool so the suite never opens real pg connections.
   RUN_FLUSH_DISABLED?: string;
+  // Activation flag for the daily repo-image-build cron (0 2 * * *). "1" → run.
+  // Default (unset/"0") → the scheduled handler is a deliberate no-op: the cron's
+  // data layer (repo_images / session_snapshots / the session repo columns) is
+  // not yet provisioned in D1 or Postgres, so every query would silently no-op
+  // (errors swallowed by safeRead). Flip to "1" only once that data layer exists
+  // and is consumed. See src/cron/repo-image-build.ts.
+  REPO_IMAGE_CRON_ENABLED?: string;
   // LiteLLM gateway (T5). When set, doSpawn mints a run-scoped virtual key and
   // injects it (as OPENAI_API_KEY) + OPENAI_BASE_URL. Optional so deployments
   // not yet on the gateway keep the legacy path.

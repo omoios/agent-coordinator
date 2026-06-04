@@ -62,8 +62,13 @@
   //   BETTER_AUTH_SECRET, ENCRYPTION_KEY, GITHUB_APP_PRIVATE_KEY,
   //   GITHUB_CLIENT_SECRET, GITHUB_WEBHOOK_SECRET, MODAL_API_SECRET, RESEND_API_KEY
   //   (T5/LiteLLM will add LITELLM_MASTER_KEY). NEVER put any of these in `vars`.
-  // CORS: ALLOWED_ORIGINS below must list every deployed frontend origin — it is
-  //   localhost-only today; add the prod web/chat origin before a hosted demo.
+  // CORS: ALLOWED_ORIGINS below must list every deployed frontend origin. The
+  //   list is comma-separated and CUMULATIVE — dev (localhost) AND prod origins
+  //   both go here (this var serves all environments). Before a hosted demo,
+  //   APPEND the production web/chat origins, e.g.:
+  //     "http://localhost:5173,http://localhost:5174,https://<chat-host>,https://<web-host>"
+  //   Replace <chat-host>/<web-host> with the real deployed frontend hostnames
+  //   (a deploy-time `wrangler secret put ALLOWED_ORIGINS` can override per-env).
   "vars": {
     "BETTER_AUTH_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk",
@@ -83,6 +88,12 @@
     // plugin is NOT registered, so no /api/auth billing endpoints exist even if
     // the AUTUMN_SECRET_KEY secret is present. Flip to "1" only when launching
     // billing (also set the client-side VITE_BILLING_ENABLED to reveal the UI).
-    "BILLING_ENABLED": "0"
+    "BILLING_ENABLED": "0",
+    // Activation flag for the daily repo-image-build cron (0 2 * * *). "0"/unset
+    // = OFF: the scheduled handler fires but early-returns (cron.disabled). Its
+    // data layer (repo_images / session_snapshots / session repo columns) isn't
+    // provisioned in D1 or Postgres yet, so it would no-op anyway. Flip to "1"
+    // only once that data layer (Postgres, driven off agent_runs) exists.
+    "REPO_IMAGE_CRON_ENABLED": "0"
   }
 }

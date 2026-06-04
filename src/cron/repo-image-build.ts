@@ -74,6 +74,19 @@ export async function handleRepoImageCron(
   // propagated to Modal so the build can be followed across the stack.
   const traceId = crypto.randomUUID();
   const log = createLogger("repo-image-cron").child({ trace_id: traceId });
+
+  // Kill-switch. The repo-image data layer (repo_images / session_snapshots /
+  // the session repo columns) exists in NEITHER D1 nor Postgres yet, so every
+  // read here would no-op (its error swallowed by safeRead) and nothing would be
+  // built or cleaned. Keep the scheduled handler wired but gated OFF until that
+  // data layer is provisioned and consumed; flip REPO_IMAGE_CRON_ENABLED="1"
+  // (env.ts / wrangler.jsonc) to enable. Until then the daily run is a
+  // deliberate, visible no-op rather than a silent one.
+  if (env.REPO_IMAGE_CRON_ENABLED !== "1") {
+    log.info("cron.disabled", { cron: event.cron });
+    return;
+  }
+
   log.info("cron.start", { cron: event.cron });
 
   try {
