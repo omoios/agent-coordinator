@@ -64,6 +64,7 @@ export type {
 } from "./secrets.js";
 export { SecretsResource } from "./secrets.js";
 export { Session, SessionsResource } from "./sessions.js";
+export { eventRowToStreamEvent, eventRowsToStreamEvents } from "./history.js";
 export { UsageResource } from "./usage.js";
 
 export type {
@@ -73,6 +74,8 @@ export type {
 	EnvironmentProfile,
 	EnvironmentSecretStatus,
 	Me,
+	EventRow,
+	MessageHistory,
 	MessageRow,
 	PostMessageInput,
 	RepoSpec,
@@ -81,6 +84,7 @@ export type {
 	RunDetail,
 	RunEventRow,
 	RunRow,
+	SandboxEventData,
 	SecretSummary,
 	SessionRow,
 	StreamDoneEvent,

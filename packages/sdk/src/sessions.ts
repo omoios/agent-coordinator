@@ -2,6 +2,9 @@ import type { AgentCoordinator } from "./client.js";
 import { FilesResource } from "./files.js";
 import type {
   CreateSessionInput,
+  EventRow,
+  MessageHistory,
+  MessageRow,
   RepoSpec,
   SessionRow,
   StreamEvent,
@@ -146,5 +149,39 @@ export class Session {
   /** Cancel the currently-processing message, if any. */
   async stop(): Promise<void> {
     await this.client._call(`/api/sessions/${this.id}/stop`, { method: "POST" });
+  }
+
+  /**
+   * List the persisted inbound messages for this session, oldest first.
+   * Backs history rehydration when a session is re-entered without a live
+   * socket. `GET /api/sessions/:id/messages`.
+   */
+  async messages(): Promise<MessageRow[]> {
+    return this.client._call<MessageRow[]>(`/api/sessions/${this.id}/messages`);
+  }
+
+  /**
+   * The persisted agent event log for a single message, oldest first — the
+   * same token/reasoning/tool_call stream broadcast live, now replayable.
+   * `GET /api/sessions/:id/messages/:messageId/events`.
+   */
+  async messageEvents(messageId: string): Promise<EventRow[]> {
+    return this.client._call<EventRow[]>(
+      `/api/sessions/${this.id}/messages/${messageId}/events`,
+    );
+  }
+
+  /**
+   * Full conversation history: every inbound message paired with its persisted
+   * agent event log, in order. The event logs are fetched concurrently. Used to
+   * rehydrate a thread (user prompts + reconstructed assistant turns) on
+   * session re-entry.
+   */
+  async history(): Promise<MessageHistory[]> {
+    const messages = await this.messages();
+    const events = await Promise.all(
+      messages.map((m) => this.messageEvents(m.id)),
+    );
+    return messages.map((message, i) => ({ message, events: events[i] }));
   }
 }

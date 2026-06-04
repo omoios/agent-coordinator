@@ -7,30 +7,14 @@ import type { AgentCoordinator } from "./client.js";
 import { BridgeError, RunTimeout } from "./errors.js";
 import type {
   MessageRow,
+  SandboxEventData,
   StreamEvent,
   StreamToolCallEvent,
 } from "./types.js";
 
 interface SandboxEnvelope {
   type: "sandbox_event";
-  event: SandboxEventBody;
-}
-
-interface SandboxEventBody {
-  type: string;
-  messageId?: string;
-  content?: string;
-  text?: string;
-  callId?: string;
-  tool?: string;
-  args?: unknown;
-  status?: string;
-  output?: string;
-  error?: string;
-  success?: boolean;
-  cost?: number;
-  reason?: string;
-  [k: string]: unknown;
+  event: SandboxEventData;
 }
 
 type WireMessage =

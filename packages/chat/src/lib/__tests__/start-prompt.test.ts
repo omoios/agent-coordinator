@@ -36,6 +36,15 @@ vi.mock("../runtime.js", () => ({
     },
   }),
 }));
+
+// Stub the SDK so the history-rehydration effect (fires for an existing session
+// with no pendingPrompt) never opens a real socket. Empty history means it
+// populates nothing, leaving these auto-send assertions unaffected.
+vi.mock("../sdk.js", () => ({
+  getSdkClient: () => ({
+    sessions: { get: () => ({ history: () => Promise.resolve([]) }) },
+  }),
+}));
 async function freshModules() {
   vi.resetModules();
   const config = await import("../config.js");

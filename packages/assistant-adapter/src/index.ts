@@ -27,7 +27,7 @@ import type {
  * `type: "agentctl-tool"`. Keep these field names in sync with
  * `packages/chat/src/components/MessageRenderer.tsx` and the CLI renderer.
  */
-interface AgentctlToolPart {
+export interface AgentctlToolPart {
   type: "agentctl-tool";
   toolCallId: string;
   toolName: string;
@@ -37,7 +37,7 @@ interface AgentctlToolPart {
 }
 
 /** Every part the adapter can yield: stock assistant-ui parts plus our tool part. */
-type AdapterMessagePart = ThreadAssistantMessagePart | AgentctlToolPart;
+export type AdapterMessagePart = ThreadAssistantMessagePart | AgentctlToolPart;
 
 export interface AdapterOptions {
   /** Default repo "owner/name" for newly-created sessions. */
@@ -87,6 +87,99 @@ function extractTextFromMessageParts(parts: readonly unknown[]): string {
     .join("");
 }
 
+/**
+ * Folds a sequence of `StreamEvent`s into ordered assistant-ui content parts:
+ * reasoning first, then tool calls in first-seen order, then the accumulated
+ * text. Single source of truth for the StreamEvent→part mapping — used both
+ * incrementally by the live adapter (`createAdapter` below) and one-shot by
+ * `foldStreamEventsToParts` for history rehydration, so the two cannot drift.
+ * Token/reasoning `accumulated` is last-writer-wins; tool calls merge by callId.
+ */
+export class AssistantPartsBuilder {
+  private text = "";
+  private reasoning = "";
+  private readonly toolCalls = new Map<string, ToolCallState>();
+  private readonly toolCallOrder: string[] = [];
+
+  /**
+   * Apply one event. Returns true when it changed rendered state, so a live
+   * consumer knows to re-yield. `done` reconciles the final text; `step_*` and
+   * `error` events are not rendered as parts and return false.
+   */
+  apply(ev: StreamEvent): boolean {
+    switch (ev.type) {
+      case "token":
+        if (ev.accumulated === this.text) return false;
+        this.text = ev.accumulated;
+        return true;
+      case "reasoning":
+        if (ev.accumulated === this.reasoning) return false;
+        this.reasoning = ev.accumulated;
+        return true;
+      case "tool_call": {
+        const prev = this.toolCalls.get(ev.callId);
+        if (!prev) this.toolCallOrder.push(ev.callId);
+        this.toolCalls.set(ev.callId, {
+          callId: ev.callId,
+          tool: ev.tool || prev?.tool || "",
+          args: ev.args ?? prev?.args ?? {},
+          status: ev.status || prev?.status || "",
+          output: ev.output ?? prev?.output ?? "",
+        });
+        return true;
+      }
+      case "done":
+        if (ev.text && ev.text !== this.text) {
+          this.text = ev.text;
+          return true;
+        }
+        return false;
+      default:
+        return false;
+    }
+  }
+
+  /** True when nothing renderable has been accumulated yet. */
+  isEmpty(): boolean {
+    return !this.text && !this.reasoning && this.toolCallOrder.length === 0;
+  }
+
+  /** Ordered content parts. Always non-empty (falls back to an empty text part). */
+  parts(): AdapterMessagePart[] {
+    const parts: AdapterMessagePart[] = [];
+    if (this.reasoning) parts.push({ type: "reasoning", text: this.reasoning });
+    for (const id of this.toolCallOrder) {
+      const tc = this.toolCalls.get(id);
+      if (!tc) continue;
+      parts.push({
+        type: "agentctl-tool",
+        toolCallId: tc.callId,
+        toolName: tc.tool,
+        argsText:
+          typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args ?? {}),
+        result: tc.output || "",
+        status: tc.status,
+      });
+    }
+    if (this.text) parts.push({ type: "text", text: this.text });
+    if (!parts.length) parts.push({ type: "text", text: "" });
+    return parts;
+  }
+}
+
+/**
+ * One-shot fold of a full event sequence into content parts. Reconstructs a
+ * historical assistant turn from a persisted event log (mapped via the SDK's
+ * `eventRowsToStreamEvents`).
+ */
+export function foldStreamEventsToParts(
+  events: Iterable<StreamEvent>,
+): AdapterMessagePart[] {
+  const builder = new AssistantPartsBuilder();
+  for (const ev of events) builder.apply(ev);
+  return builder.parts();
+}
+
 export function createAdapter(
   client: AgentCoordinator,
   opts: AdapterOptions = {},
@@ -129,36 +222,13 @@ export function createAdapter(
       const prompt = extractTextFromMessageParts(last.content);
       if (!prompt) throw new Error("user message had no text content to send");
 
-      let accumulated = "";
-      let reasoning = "";
-      const toolCalls = new Map<string, ToolCallState>();
-      const toolCallOrder: string[] = [];
-
-      const yieldState = (): ChatModelRunResult => {
-        const parts: AdapterMessagePart[] = [];
-        if (reasoning) parts.push({ type: "reasoning", text: reasoning });
-        for (const id of toolCallOrder) {
-          const tc = toolCalls.get(id);
-          if (!tc) continue;
-          parts.push({
-            type: "agentctl-tool",
-            toolCallId: tc.callId,
-            toolName: tc.tool,
-            argsText:
-              typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args ?? {}),
-            result: tc.output || "",
-            status: tc.status,
-          });
-        }
-        if (accumulated) parts.push({ type: "text", text: accumulated });
-        if (!parts.length) parts.push({ type: "text", text: "" });
-        // `agentctl-tool` is a custom part outside the stock assistant-ui
-        // union, so a single widening cast is unavoidable at this boundary.
-        // Confined to one place (was `as never`, which erased all checking).
-        return {
-          content: parts as readonly ThreadAssistantMessagePart[],
-        };
-      };
+      const builder = new AssistantPartsBuilder();
+      // `agentctl-tool` is a custom part outside the stock assistant-ui union,
+      // so a single widening cast is unavoidable at this boundary. Confined to
+      // one place (was `as never`, which erased all checking).
+      const yieldState = (): ChatModelRunResult => ({
+        content: builder.parts() as readonly ThreadAssistantMessagePart[],
+      });
 
       // The SDK stream can throw raw transport/bridge errors out of the async
       // generator (e.g. BridgeError, WebSocket failures, timeouts). Wrap the
@@ -177,27 +247,10 @@ export function createAdapter(
 
       try {
         for await (const ev of stream) {
-          if (ev.type === "token") {
-            if (ev.accumulated !== accumulated) {
-              accumulated = ev.accumulated;
-              yield yieldState();
-            }
-          } else if (ev.type === "reasoning") {
-            if (ev.accumulated !== reasoning) {
-              reasoning = ev.accumulated;
-              yield yieldState();
-            }
+          if (ev.type === "token" || ev.type === "reasoning") {
+            if (builder.apply(ev)) yield yieldState();
           } else if (ev.type === "tool_call") {
-            const prev = toolCalls.get(ev.callId);
-            const next: ToolCallState = {
-              callId: ev.callId,
-              tool: ev.tool || prev?.tool || "",
-              args: ev.args ?? prev?.args ?? {},
-              status: ev.status || prev?.status || "",
-              output: ev.output ?? prev?.output ?? "",
-            };
-            if (!prev) toolCallOrder.push(ev.callId);
-            toolCalls.set(ev.callId, next);
+            builder.apply(ev);
             yield yieldState();
           } else if (ev.type === "error") {
             // Surface backend/bridge error events as a thrown error rather
@@ -206,10 +259,9 @@ export function createAdapter(
           } else if (ev.type === "done") {
             // Final reconciliation — `ev.text` may be authoritative even when
             // we already streamed the same content via tokens.
-            if (ev.text && ev.text !== accumulated) {
-              accumulated = ev.text;
+            if (builder.apply(ev)) {
               yield yieldState();
-            } else if (!accumulated && !reasoning && !toolCallOrder.length) {
+            } else if (builder.isEmpty()) {
               yield { content: [{ type: "text", text: "" }] };
             }
             return;

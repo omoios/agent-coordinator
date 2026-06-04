@@ -18,6 +18,8 @@ export type {
   UsageSummary,
 } from "./generated/contracts.js";
 
+import type { MessageRow } from "./generated/contracts.js";
+
 export type RepoSpec =
   | string
   | { owner: string; name: string; branch?: string };
@@ -107,4 +109,47 @@ export interface StreamDoneEvent {
   text: string;
   messageId: string;
   success: boolean;
+}
+
+// ── Persisted history ─────────────────────────────────────────────────
+
+/**
+ * Raw sandbox event body as broadcast live and persisted in the session DO's
+ * event log. This is the bridge wire shape — the same payload `runPromptCore`
+ * maps into typed StreamEvents for the live socket. Open-ended (`[k: string]`)
+ * because the bridge may carry extra fields the SDK does not model.
+ */
+export interface SandboxEventData {
+  type: string;
+  messageId?: string;
+  content?: string;
+  text?: string;
+  callId?: string;
+  tool?: string;
+  args?: unknown;
+  status?: string;
+  output?: string;
+  error?: string;
+  success?: boolean;
+  cost?: number;
+  reason?: string;
+  [k: string]: unknown;
+}
+
+/**
+ * A persisted agent event row from
+ * `GET /api/sessions/:id/messages/:messageId/events`. `data` is the original
+ * sandbox event body (or null for rows persisted without a payload).
+ */
+export interface EventRow {
+  id: string;
+  type: string;
+  data: SandboxEventData | null;
+  created_at: number;
+}
+
+/** A persisted inbound message paired with its agent event log, in order. */
+export interface MessageHistory {
+  message: MessageRow;
+  events: EventRow[];
 }
