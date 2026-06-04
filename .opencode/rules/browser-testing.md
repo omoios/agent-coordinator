@@ -29,9 +29,16 @@ project-agnostic — load it whenever the task touches browser testing.
 
 ## Reliability (these prevent most flakiness)
 
-- **Run E2E against a production build, not the dev server** (`build` +
-  `preview`). Dev servers add StrictMode double-mount, HMR, and per-route
-  cold-compile that race trusted input. Dev server is for local iteration only.
+- **SSR apps: wait for hydration before interacting.** Server-rendered HTML
+  (Void/Next/Remix) paints before the client bundle hydrates, so visibility
+  assertions pass while clicks/typing are silent no-ops — the target has no
+  React fiber/handler wired yet (the trusted event fires and bubbles, but no
+  handler runs). Gate interactions on hydration (wait for an interactive element
+  to carry a React fiber, or a framework "ready" signal), NOT just `toBeVisible`.
+  This — NOT a "trusted-event" incompatibility — is the usual cause of "the
+  click does nothing in a generated test."
+- **Prefer a production build for E2E** (`build` + `preview`) over the dev
+  server, which adds HMR + per-route cold-compile that widen the hydration race.
 - Use the **actions + auto-waiting assertions** pattern; NEVER `waitForTimeout`.
   Wait on a concrete signal: `expect(locator).toBeVisible()`, `waitForURL`,
   `waitForResponse`, `toHaveCount`.

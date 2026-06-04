@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
+import { waitForHydration } from "./hydration.js";
 
 /**
  * Flow: Settings — Secrets and Models (mock mode).
  *
- * The "Add secret" dialog opens on a trusted click; that interaction is marked
- * `test.fixme` for the same @playwright/test reason documented in
- * start.spec.ts. Lists and controls are verified at the render level.
+ * Render assertions pass on the SSR HTML; the "Add secret" click that opens the
+ * create Sheet needs hydration first (see hydration.ts).
  */
 test.describe("settings: secrets (mock mode)", () => {
 	test("lists demo secrets with an add action", async ({ page }) => {
@@ -17,8 +17,9 @@ test.describe("settings: secrets (mock mode)", () => {
 		).toBeVisible();
 	});
 
-	test.fixme("opens the add-secret dialog", async ({ page }) => {
+	test("opens the add-secret sheet", async ({ page }) => {
 		await page.goto("/settings/secrets");
+		await waitForHydration(page);
 		await page.getByRole("button", { name: "Add secret", exact: true }).click();
 		const dialog = page.getByRole("dialog");
 		await expect(dialog).toBeVisible();

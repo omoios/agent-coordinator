@@ -1,12 +1,11 @@
 import { expect, test } from "@playwright/test";
+import { waitForHydration } from "./hydration.js";
 
 /**
- * Flow: Run History ("/runs") list + Draft PR review route (mock mode).
+ * Flow: Run History ("/runs") list + run-detail drawer + Draft PR review route.
  *
- * The run-detail Sheet opens on a row click; that trusted-click interaction is
- * marked `test.fixme` for the same @playwright/test reason documented in
- * start.spec.ts. The list, filters, and the dedicated review route are all
- * render-level and verified normally.
+ * Render assertions pass on the SSR HTML; the row-click that opens the detail
+ * Sheet needs hydration first (see hydration.ts).
  */
 test.describe("run history (mock mode)", () => {
 	test.beforeEach(async ({ page }) => {
@@ -25,8 +24,9 @@ test.describe("run history (mock mode)", () => {
 		await expect(page.getByText("$1.42")).toBeVisible();
 	});
 
-	test.fixme("opens a run detail drawer", async ({ page }) => {
-		await page.getByRole("cell", { name: "Fix checkout tests" }).click();
+	test("opens a run detail drawer", async ({ page }) => {
+		await waitForHydration(page);
+		await page.getByRole("row", { name: /Fix checkout tests/ }).click();
 		await expect(
 			page.getByRole("heading", { name: "Run #1024" }),
 		).toBeVisible();
