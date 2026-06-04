@@ -169,6 +169,7 @@ Grounded in the code, prioritized. (See `.sisyphus/plans/server-modernization-pl
 
 ## Deeper references (load on demand)
 
+- **Scanning errors / debugging**: `docs/runbooks/scanning-errors.md` (how to find & review errors) + `docs/debugging.md` (trace_id correlation diagram + event catalog). Custom **trace_id correlation, NOT Sentry/OTel**, across **two log planes joined by trace_id**: control-plane Worker+DO via `npm run logs` (`scripts/cf-logs.ts`, needs `CLOUDFLARE_API_TOKEN`+`CLOUDFLARE_ACCOUNT_ID`) or `npx wrangler tail`; Modal sandbox/bridge via `modal app logs open-inspect`. Durable post-mortem: `audit_log`, `agent_runs`/`agent_run_events` (PG). **Gotcha**: a failed agent run logs at `info`/`warn` (`execution.complete` `success:false` + `prompt.provider_error`), **NOT** `error` — `--level error` alone misses it; chat-SPA errors hit no server log (browser DevTools only).
 - `docs/references/01-…05.md` — the "why" behind the DO, spawn flow, bridge protocol, event flow.
 - `docs/consumer-saas-example.md` — downstream consumer pattern.
 - `docs/design/background-agent-platform/` — target design pack; `docs/design/agent-architecture-review/` — as-built gap analysis.
