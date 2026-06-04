@@ -34,6 +34,8 @@ They either show empty content, do nothing when clicked, or crash entirely.
 
 ### 2026 start-button-noop — "Start task" button does nothing
 
+**✅ RESOLVED (2026-06-04 verified)** — onClick wired; `start.tsx:195` (handoff §5 Frontend).
+
 **File**: `packages/chat/pages/start.tsx:171`
 
 `<Button size="lg">Start task</Button>` has no `onClick` handler. Clicking it does
@@ -46,6 +48,8 @@ user action of the app produces zero response.
 ---
 
 ### 2026 mock-empty-stores — Three Zustand stores return empty arrays in mock mode
+
+**✅ RESOLVED (2026-06-04 verified)** — all stores seed demo in mock; the `: []` is only the real-mode pre-fetch state (handoff §5 Frontend).
 
 **Files**: `packages/chat/src/store/{runs-store,secrets-store,sessions-store}.ts`
 
@@ -64,6 +68,8 @@ mock-data pattern across all stores.
 ---
 
 ### 2026 no-error-boundaries — Zero error boundaries in entire app
+
+**✅ RESOLVED (2026-06-04 verified)** — root `layout.tsx:159-175` + chat `index.tsx:38-48` error boundaries (handoff §5 Frontend).
 
 **Files**: All pages in `packages/chat/pages/`, `packages/web/src/`
 
@@ -84,6 +90,8 @@ fallback UI anywhere.
 
 ### 2026 dead-links — Multiple href="#" and self-referencing links
 
+**✅ RESOLVED (2026-06-04 verified)** — zero `href="#"` remain in `pages/` (handoff §5 Frontend).
+
 **Files**: Multiple pages
 
 The app has several dead/broken links that a demo user will click:
@@ -99,6 +107,8 @@ The app has several dead/broken links that a demo user will click:
 ---
 
 ### 2026 usage-page-redirects — Usage & Billing page redirects home by default
+
+**✅ RESOLVED (2026-06-04 verified)** — usage data visible; 🔴 DEMO-BLOCKING 5/5 (README status; handoff §1 "usage-redirect").
 
 **Files**: `packages/chat/pages/settings/usage.tsx`, `packages/chat/src/lib/config.ts`
 
@@ -117,6 +127,8 @@ Gate only the real-mode API calls behind the flag.
 ## UI / Frontend Gaps
 
 ### 2026 start-page — Task creation not wired to backend
+
+**✅ RESOLVED (2026-06-04 verified)** — task creation wired to backend (handoff §5 Frontend).
 
 **File**: `packages/chat/pages/start.tsx`
 
@@ -139,6 +151,8 @@ then navigates to the chat page. Add loading state and error handling.
 ---
 
 ### 2026 runs-list — Filters/search not wired, no store integration
+
+**✅ RESOLVED (2026-06-04 verified)** — filters/search + store integration wired (handoff §5 Frontend).
 
 **File**: `packages/chat/pages/runs/index.tsx`
 
@@ -166,6 +180,8 @@ to store methods.
 
 ### 2026 run-review — All content hardcoded, no backend wiring
 
+**🟡 PARTIAL** — approve/discard/status/tests-badge ARE wired (`review.tsx:103,115-128`); residual = diff/changed-files/summary/test-plan/eval-results stay hardcoded because `RunRow`/`RunDetail` (`contracts.ts:210-255`) have no such columns → needs new backend columns + SessionDO-flush enrichment + SDK bump (handoff §3/§5; `details/run-review.md`).
+
 **File**: `packages/chat/pages/runs/[id]/review.tsx`
 
 The Run Review page is entirely static demo content.
@@ -183,6 +199,8 @@ The Run Review page is entirely static demo content.
 
 ### 2026 repo-settings — Permissions tab not wired
 
+**✅ RESOLVED (2026-06-04 verified)** — Permissions tab wired (handoff §5 Frontend).
+
 **File**: `packages/chat/pages/repos/[id]/settings.tsx`
 
 The Permissions tab has checkboxes for agent modes, path pills, and approval switches —
@@ -199,6 +217,8 @@ persistence, path rules API.
 ---
 
 ### 2026 secrets-crud — Create/edit/rotate/delete not wired
+
+**✅ RESOLVED (2026-06-04 verified)** — create/edit/rotate/delete wired (handoff §5 Frontend).
 
 **File**: `packages/chat/pages/settings/secrets.tsx`
 
@@ -224,6 +244,8 @@ actions are un-wired.
 
 ### 2026 api-keys — Create/revoke not wired to backend
 
+**✅ RESOLVED (2026-06-04 verified)** — create/revoke wired to backend (handoff §5 Frontend).
+
 **File**: `packages/chat/pages/settings/api-keys.tsx`
 
 The API Keys page is fully static — no store import, no backend calls.
@@ -240,6 +262,8 @@ add revoke button per row connected to `revokeKey()`.
 
 ### 2026 models-page — Static DEMO data, no CRUD
 
+**✅ RESOLVED (2026-06-04 verified)** — wired via provider-neutral model/provider API (handoff §5 Frontend/Server).
+
 **File**: `packages/chat/pages/settings/models.tsx`
 
 The Models page is fully static — no store import.
@@ -254,6 +278,8 @@ The Models page is fully static — no store import.
 ---
 
 ### 2026 usage-bykey — byKey breakdown gated behind feature flag
+
+**✅ RESOLVED (2026-06-04 verified)** — byKey breakdown wired (handoff §5 Frontend).
 
 **Files**: `packages/chat/pages/settings/usage.tsx`, `packages/chat/src/store/usage-store.ts`
 
@@ -281,6 +307,8 @@ and make usage data always accessible.
 
 ### 2026 org-settings — Static, no Better Auth org API
 
+**✅ RESOLVED (2026-06-04 verified)** — wired to Better Auth org plugin (handoff §5 Frontend/Server).
+
 **File**: `packages/chat/pages/settings/org.tsx`
 
 The Org Settings page is fully static with a TODO comment acknowledging the gap.
@@ -295,6 +323,8 @@ org member/team management UI.
 ---
 
 ### 2026 audit-filters — Filters not wired, no server-side filtering
+
+**✅ RESOLVED (2026-06-04 verified)** — filters + server-side filtering wired (handoff §5 Frontend/Server).
 
 **File**: `packages/chat/pages/audit.tsx`
 
@@ -311,6 +341,8 @@ add server-side filtering.
 ---
 
 ### 2026 onboarding-github — Install button dead, static content
+
+**✅ RESOLVED (2026-06-04 verified)** — install button + content wired (handoff §5 Frontend).
 
 **File**: `packages/chat/pages/onboarding/github.tsx`
 
@@ -334,6 +366,8 @@ GitHub App settings page for the `omoios-bg-plane` app — wire this into the
 
 ### 2026 pg-schema-bootstrap — pg schema can't migrate from scratch
 
+**🟡 PARTIAL** — `0009_fix_fk_ordering.sql` ships a real idempotent fix but is journaled *after* `0006`, so a fresh from-scratch replay still fails at `0006`'s FK-before-index; the `CREATE DATABASE … TEMPLATE` clone (`test/helpers/pg-global-setup.ts`) stays load-bearing. Bounded fix = deferred-FK retry in the migrate loop (needs replay verification vs live dev/CI dbs; PgBootstrap stream). (README re-verification; handoff §5.)
+
 **File**: `drizzle-pg/0006` (migration ordering issue)
 
 Migration `0006` adds a foreign key on `installation_repository` before the
@@ -351,6 +385,8 @@ unique constraint idempotently, or formalize "clone, don't replay" for provision
 
 ### 2026 void-migration — Void migration barely started
 
+**🟡 PARTIAL** — Group-A routes (`/openapi.json`, `/docs`) + CORS/correlation/auth middleware done; residual = phases 2–7 (~41 routes) + the `src/index.ts`→`routes/` entry switch. Multi-week roadmap (`.sisyphus/plans/void-migration-plan.md`; handoff §3).
+
 **Files**: `routes/` — 7 routes migrated (index, health, health/db, api/config,
 api/runs index, api/runs/[id], api/runs/[id]/approval)
 
@@ -367,6 +403,8 @@ routes are re-imported into the old Hono app rather than served directly by Void
 ---
 
 ### 2026 model-provider-api — No model or provider API endpoints
+
+**✅ RESOLVED (2026-06-04 verified)** — provider-neutral model/provider endpoints, tested (handoff §5 Server).
 
 **Files**: `packages/chat/pages/settings/models.tsx`, `src/index.ts`
 
@@ -389,6 +427,8 @@ wire Models page to a store.
 
 ### 2026 org-crud — No org CRUD endpoints
 
+**✅ RESOLVED (2026-06-04 verified)** — Better Auth org plugin provides CRUD (handoff §5 Server).
+
 **Files**: `packages/chat/pages/settings/org.tsx`, `src/index.ts`
 
 The Org Settings page is fully static (hardcoded `"Automation Workz"`). Better Auth
@@ -408,6 +448,8 @@ org endpoint. Build member/team management pages.
 
 ### 2026 audit-actor-names — Audit actor names are raw UUIDs
 
+**✅ RESOLVED (2026-06-04 verified)** — LEFT JOIN user for names + server-side filters, tested (handoff §5 Server).
+
 **Files**: `packages/chat/pages/audit.tsx`, `packages/chat/src/store/audit-store.ts`, `src/index.ts` (GET /api/audit)
 
 The audit API returns raw `userId` UUIDs. The frontend `mapAuditEntry()` maps
@@ -425,6 +467,8 @@ filter state as API query params, add server-side filtering.
 
 ### 2026 github-oauth-unverified — Real data flow unverified
 
+**🟡 PARTIAL** — seeded integration test (9 passing) + `docs/runbooks/github-oauth-verification.md` exist; residual = a real sign-in needs live GitHub OAuth App secrets in `.dev.vars`. Blocked on credentials, not code (handoff §3).
+
 **Files**: `packages/chat/pages/signin.tsx`, `packages/chat/pages/account.tsx`
 
 GitHub OAuth sign-in and account linking are wired in code but have never been
@@ -439,6 +483,8 @@ token storage, repo listing, and session persistence.
 ---
 
 ### 2026 design-pack-slices — Skills not wired into build
+
+**🟡 PARTIAL** — the named residual (SessionDO run-event flush) is DONE + tested (`session-do.ts:711,855,1072,1653`, `run-flush.test.ts`); true residual = provider-adapter-contract (Modal still hardwired in `doSpawn`) + agent-run-contract/LiteLLM (slices 6/7), multi-week (README re-verification; handoff §5).
 
 **Files**: `.claude/skills/{governing-agent-runs,agent-run-contract,provider-adapter-contract,tenant-data-boundary,environment-profiles}`
 
@@ -462,6 +508,8 @@ deep-expansion pass and audited for the first time)*
 
 ### 2026 web-hardcoded-url — packages/web hardcodes personal workers.dev URL
 
+**✅ RESOLVED (2026-06-04 verified)** — `store.ts:21-27` env-aware, no `*.workers.dev` default (handoff §5 Packages).
+
 **File**: `packages/web/src/store.ts:18`
 
 `DEFAULT_BASE_URL` is hardcoded to a personal Cloudflare Workers subdomain. The web
@@ -480,6 +528,8 @@ initial state uses the hardcoded prod URL.
 
 ### 2026 web-sidebar-accessibility — packages/web sidebar links lack aria-labels
 
+**✅ RESOLVED (2026-06-04 verified)** — `Sidebar.tsx:49-80` aria-labels added (handoff §5 Packages).
+
 **File**: `packages/web/src/components/Sidebar.tsx:49-63`
 
 4 icon-only sidebar navigation links use Unicode glyphs (`☷`, `⊞`, `❏`, `⚙`)
@@ -494,6 +544,8 @@ with `title` attributes but no `aria-label`. Screen readers may not announce the
 
 ### 2026 web-duplicate-field — Field component duplicated between NewSession and Settings
 
+**✅ RESOLVED (2026-06-04 verified)** — single shared `Field.tsx:8` (handoff §5 Packages).
+
 **Files**: `packages/web/src/routes/NewSession.tsx:119-134`, `packages/web/src/routes/Settings.tsx:178-193`
 
 An identical `Field` wrapper component (Label + children) exists in both files with
@@ -503,6 +555,8 @@ components directory.
 **What's needed**: Extract to `packages/web/src/components/Field.tsx`.
 
 ### 2026 adapter-no-tests — assistant-adapter has zero test coverage
+
+**✅ RESOLVED (2026-06-04 verified)** — 22 tests added; `as never` cast removed (handoff §5 Packages).
 
 **File**: `packages/assistant-adapter/src/index.ts` (168 lines)
 
@@ -522,6 +576,8 @@ Remove `as never` cast.
 
 ### 2026 cli-hardcoded-defaults — CLI defaults to personal worker and hardcoded provider
 
+**✅ RESOLVED (2026-06-04 verified)** — `api.ts:17,41,43` localhost + empty model, provider-neutral (handoff §5 Packages).
+
 **File**: `packages/cli/src/api.ts:16,28-30`
 
 The CLI tool (`agentctl`) hardcodes:
@@ -534,6 +590,8 @@ The CLI tool (`agentctl`) hardcodes:
 
 ### 2026 cli-adapter-cast — CLI adapter uses unsafe type cast
 
+**✅ RESOLVED (2026-06-04 verified)** — `adapter.ts:65-71` typed, unsafe cast removed (handoff §5 Packages).
+
 **File**: `packages/cli/src/adapter.ts:43`
 
 The CLI adapter casts the shared adapter's return through `as unknown as ChatModelAdapter`.
@@ -543,6 +601,8 @@ expects, this passes silently and fails at runtime.
 **What's needed**: Verify type compatibility or add a bridge type.
 
 ### 2026 tool-renderers-no-tests — tool-renderers package has zero tests
+
+**✅ RESOLVED (2026-06-04 verified)** — 17 test blocks added (handoff §5 Packages).
 
 **File**: `packages/tool-renderers/src/index.ts` (171 lines)
 
@@ -563,6 +623,8 @@ become untested.
 Fix `lineCount` trailing newline issue. Fix DiffBlock keys.
 
 ### 2026 devtools-yes-flag-dead — acdev --yes flag is parsed but never used
+
+**✅ RESOLVED (2026-06-04 verified)** — `args.ts:15-16` flag live + tested (handoff §5 Packages).
 
 **File**: `packages/devtools/src/types.ts:13`
 
@@ -586,6 +648,8 @@ Remove dead `MOCK_EXPECTED` constant. Add runner tests.
 
 ### 2026 cors-localhost-only — ALLOWED_ORIGINS default blocks all non-localhost origins
 
+**✅ RESOLVED (2026-06-04 verified)** — `index.ts:126-155` env-aware origins, tested (handoff §5 Server).
+
 **Files**: `src/index.ts:125`, `wrangler.jsonc:73`
 
 CORS middleware falls back to `"http://localhost:5173,http://localhost:5174"` when
@@ -605,6 +669,8 @@ URL will be blocked by CORS — all API calls fail.
 
 ### 2026 webhook-n-plus-one — N+1 DB operations in GitHub webhook handler
 
+**✅ RESOLVED (2026-06-04 verified)** — batched INSERT/DELETE, tested (handoff §5 Server).
+
 **File**: `src/lib/github-webhook.ts:74-118`
 
 Each repo in a webhook payload triggers individual SELECT (to check existence)
@@ -623,6 +689,8 @@ then optional INSERT or DELETE queries. A 100-repo installation webhook triggers
 
 ### 2026 require-auth-fallthrough — API key errors silently fall through to weaker auth
 
+**✅ RESOLVED (2026-06-04 verified)** — fail-closed: the third inline-auth copy at `/api/events/ws` (`index.ts:829`) now returns 503 + logs on `verifyApiKey` error (fixed this pass; `platform-events.test` 5/5) (handoff §5 Server).
+
 **File**: `src/lib/route-auth.ts:161-163`
 
 When `verifyApiKey()` throws (e.g., DB connection error), the error is caught and
@@ -640,6 +708,8 @@ is transient. Add session revocation check to the Bearer fast-path.
 ---
 
 ### 2026 mcp-config-dead — Entire mcp-config.ts module is dead code (345 lines)
+
+**🟡 PARTIAL** — module hardened + fully tested but still 0 runtime callers; can't be wired until Modal create-sandbox accepts an `mcp_servers` field (README re-verification; handoff §5 Server).
 
 **File**: `src/lib/mcp-config.ts`
 
@@ -660,6 +730,8 @@ dead code.
 
 ### 2026 redact-snippet-bug — Anthropic API keys partially leak through redaction regex
 
+**✅ RESOLVED (2026-06-04 verified)** — `redact-snippet.ts:14` `sk-[a-zA-Z0-9_-]+` + GitHub tokens, tested (handoff §5 Server).
+
 **File**: `src/lib/redact-snippet.ts:11`
 
 The regex `sk-[a-zA-Z0-9]+` only matches the first segment of Anthropic-style
@@ -675,6 +747,8 @@ keys (`sk-ant-api03-...`). It stops at the first `-`, so `sk-ant` is redacted bu
 ---
 
 ### 2026 events-no-backoff — EventsClient reconnects without exponential backoff
+
+**✅ RESOLVED (2026-06-04 verified)** — `packages/sdk/src/events.ts:25-60` full `ReconnectConfig` (delay/multiplier/maxRetries/jitter) + RECOVERABLE/TERMINAL close-codes + heartbeat (handoff §5).
 
 **File**: `packages/sdk/src/events.ts`
 
@@ -692,6 +766,8 @@ limit, heartbeat, and handle close codes properly.
 ---
 
 ### 2026 sdk-missing-features — SDK missing environment_profile_id and secret scope params
+
+**✅ RESOLVED (2026-06-04 verified)** — `environmentProfileId` (`types.ts:34`, `sessions.ts:48-50`) + secret scopes (`secrets.ts:17-26,66-84`) (handoff §5 Packages).
 
 **Files**: `packages/sdk/src/sessions.ts`, `packages/sdk/src/types.ts`
 **Backend**: `src/index.ts`, `src/contracts/session.ts`
@@ -717,6 +793,8 @@ methods. Sync update types.
 
 ### 2026 api-keys-bypass-sdk — Frontend api-keys-store bypasses SDK with raw fetch
 
+**✅ RESOLVED (2026-06-04 verified)** — store routes through `client.auth.apiKeys` (`auth.ts:85-151`), no raw fetch (handoff §5 Frontend/Packages).
+
 **Files**: `packages/chat/src/store/api-keys-store.ts`, `packages/sdk/src/auth.ts`
 
 The API keys store uses raw `fetchJson()` to call `/api/auth/api-key/list`
@@ -735,6 +813,8 @@ endpoints. Update frontend stores to use SDK calls instead of raw fetch.
 
 ### 2026 no-org-events-do-tests — OrgEventsDO has zero direct unit tests
 
+**✅ RESOLVED (2026-06-04 verified)** — covered by `platform-events.test` (5/5); Security/SDK row 10/10 (README status; handoff §5 Server).
+
 **Files**: `src/do/org-events-do.ts` (153 lines), `test/platform-events.test.ts`
 
 The `OrgEventsDO` Durable Object has no direct unit tests. The only coverage is
@@ -749,6 +829,8 @@ multi-client broadcast.
 ---
 
 ### 2026 deploy-cli-no-tests — Deploy CLI has zero test coverage
+
+**✅ RESOLVED (2026-06-04 verified)** — `buildPlan` args + preflight tests added (handoff §5 Packages).
 
 **Files**: `packages/deploy/src/` (6 files)
 
@@ -770,6 +852,8 @@ rollback target or automated rollback on failure.
 *(New section — from secondary deep-scan of areas missed in the first pass)*
 
 ### 2026 deploy-py — deploy.py doesn't register all modules
+
+**✅ RESOLVED (2026-06-04 verified)** — file:line confirmed (handoff §5 Modal: 17/19 resolved).
 
 **File**: `packages/modal-infra/deploy.py`
 
@@ -795,6 +879,8 @@ any code path calls it, it silently fails.
 
 ### 2026 dual-namespace — Stale 8230-line sandbox-runtime namespace still on disk
 
+**✅ RESOLVED (2026-06-04 verified)** — stale namespace removed (handoff §5 Modal).
+
 **Files**: `packages/sandbox-runtime/src/sandbox_runtime/` (stale), `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/` (active)
 
 The old `sandbox_runtime` namespace (the upstream name) was renamed to
@@ -810,6 +896,8 @@ functional changes from DEVIATIONS.md is loaded.
 ---
 
 ### 2026 modal-print-stmt — print() used instead of structured logging in production
+
+**✅ RESOLVED (2026-06-04 verified)** — structured logging in production paths (handoff §5 Modal).
 
 **Files**: `packages/modal-infra/src/functions.py:88`, `packages/modal-infra/src/gen_token.py:11`,
   `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/entrypoint.py:781,783,872,874`
@@ -830,6 +918,8 @@ These bypass log aggregation (no `level`, `ts`, `event` envelope).
 
 ### 2026 modal-functions-dead — functions.py is dead code (162 lines)
 
+**✅ RESOLVED (2026-06-04 verified)** — dead `functions.py` removed (handoff §5 Modal).
+
 **File**: `packages/modal-infra/src/functions.py`
 
 Legacy Modal function definitions (`create_sandbox`, `warm_sandbox`, `health_check`)
@@ -845,6 +935,8 @@ are decorated as `@app.function` but are never called by any HTTP endpoint. The
 
 ### 2026 modal-warm-pool — warm_pool feature is dead code
 
+**✅ RESOLVED (2026-06-04 verified)** — dead warm-pool code removed (handoff §5 Modal).
+
 **File**: `packages/modal-infra/src/sandbox/manager.py:924-972`
 
 `maintain_warm_pool()` and `cleanup_stale_pools()` are defined but never called.
@@ -856,6 +948,8 @@ which is never called). `warm_sandbox()` pops from the pool but nothing adds to 
 ---
 
 ### 2026 callback-url-validation — api_build_repo_image skips callback URL validation
+
+**✅ RESOLVED (2026-06-04 verified)** — `api_build_repo_image` validates `callback_url` (handoff §5 Modal).
 
 **File**: `packages/modal-infra/src/web_api.py:546`
 
@@ -872,6 +966,8 @@ Contrast with `api_validate_environment` (web_api.py:681) which validates BEFORE
 
 ### 2026 modal-no-webapi-tests — Zero tests for 8 HTTP API endpoints
 
+**✅ RESOLVED (2026-06-04 verified)** — web_api endpoints covered (modal-infra 203 pytest; handoff §5 Modal).
+
 **File**: `packages/modal-infra/src/web_api.py` (817 lines, 8 endpoints)
 
 Every endpoint (`api_create_sandbox`, `api_warm_sandbox`, `api_health`,
@@ -884,6 +980,8 @@ Every endpoint (`api_create_sandbox`, `api_warm_sandbox`, `api_health`,
 
 ### 2026 sync-in-async — subprocess.run() blocks event loop in entrypoint.py
 
+**✅ RESOLVED (2026-06-04 verified)** — blocking subprocess made async (handoff §5 Modal).
+
 **File**: `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/entrypoint.py:728`
 
 Synchronous `subprocess.run(write_auth_args, timeout=10)` inside
@@ -894,6 +992,8 @@ Synchronous `subprocess.run(write_auth_args, timeout=10)` inside
 ---
 
 ### 2026 bridge-entrypoint-size — bridge.py (2105 lines) and entrypoint.py (1665 lines) are too large
+
+**🟡 PARTIAL** — the 2105/1665-line `bridge.py`/`entrypoint.py` decomposition; large single-actor Python, high regression risk, deferred behind its own pytest pass (multi-week, handoff §3/§5).
 
 **Files**:
 - `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/bridge.py` (2105 lines)
@@ -909,6 +1009,8 @@ process monitoring, signal handling.
 ---
 
 ### 2026 old-branding — OpenInspect name still referenced in sandbox-runtime
+
+**🟡 PARTIAL** — sandbox-runtime portion is grep-clean (RESOLVED); residual `open-inspect` refs are load-bearing **modal-infra deployed-identity strings** that `DEVIATIONS.md` defers to a coordinated redeploy — do NOT partially rename (handoff §5 Modal).
 
 **Files**: Multiple files in `packages/sandbox-runtime/`
 
@@ -927,6 +1029,8 @@ Leftover references to the upstream "OpenInspect" name:
 
 ### 2026 duplicate-provider-mapping — Provider env vars defined in two languages
 
+**✅ RESOLVED (2026-06-04 verified)** — provider-neutral, mapping dedup confirmed (handoff §5 Modal).
+
 **Files**:
 - `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/bridge.py:42-53` (`_PROVIDER_SECRET_MAP`)
 - `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/bin/write-auth.js:46-58` (`API_KEY_MAPPINGS`)
@@ -939,6 +1043,8 @@ Python and JavaScript. Adding a new provider requires touching both files.
 ---
 
 ### 2026 modal-hardcoded-path — Hardcoded /app/ paths assume Modal filesystem layout
+
+**✅ RESOLVED (2026-06-04 verified)** — paths parameterized (handoff §5 Modal).
 
 **Files**: `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/entrypoint.py`
 (6 occurrences)
@@ -953,6 +1059,8 @@ these break.
 
 ### 2026 restore-snapshot-error — _inject_fallback_secrets in restore path not wrapped in try/except
 
+**✅ RESOLVED (2026-06-04 verified)** — restore path wrapped in try/except (handoff §5 Modal).
+
 **File**: `packages/modal-infra/src/sandbox/manager.py:861`
 
 `restore_from_snapshot` calls `self._inject_fallback_secrets(env_vars)` without a
@@ -964,6 +1072,8 @@ If `_inject_fallback_secrets` raises, the restore crashes.
 ---
 
 ### 2026 duplicate-callback-retry — _callback_with_retry duplicated in scheduler
+
+**✅ RESOLVED (2026-06-04 verified)** — `_callback_with_retry` deduplicated (handoff §5 Modal).
 
 **Files**:
 - `packages/modal-infra/src/scheduler/image_builder.py:63-119`
@@ -977,6 +1087,8 @@ Only difference: one uses `INTERNAL_CALLBACK_SECRET`, the other uses `MODAL_API_
 ---
 
 ### 2026 duplicate-git-token — GitHub token generation logic in 4 places
+
+**✅ RESOLVED (2026-06-04 verified)** — token generation consolidated (handoff §5 Modal).
 
 **Files**:
 - `packages/modal-infra/src/functions.py:76-85` (dead code)
@@ -993,6 +1105,8 @@ Same pattern of reading GITHUB_APP_ID/PRIVATE_KEY/INSTALLATION_ID from env and c
 
 ### 2026 duplicate-redact-stderr — _redact_git_stderr duplicated between bridge and entrypoint
 
+**✅ RESOLVED (2026-06-04 verified)** — `_redact_git_stderr` deduplicated (handoff §5 Modal).
+
 **Files**:
 - `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/bridge.py:233-239`
 - `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/entrypoint.py:112-122`
@@ -1006,6 +1120,8 @@ replaces the clone token (different behavior).
 
 ### 2026 no-env-validator-tests — Zero tests for environment_validator.py (393 lines)
 
+**✅ RESOLVED (2026-06-04 verified)** — environment_validator covered (modal-infra 203 pytest; handoff §5 Modal).
+
 **File**: `packages/modal-infra/src/scheduler/environment_validator.py`
 
 The `validate_environment` async worker, `build_success_payload`,
@@ -1017,6 +1133,8 @@ The `validate_environment` async worker, `build_success_payload`,
 
 ### 2026 no-gen-token-tests — Zero tests for gen_token.py (both files)
 
+**✅ RESOLVED (2026-06-04 verified)** — gen_token covered (handoff §5 Modal).
+
 **Files**: `packages/modal-infra/src/gen_token.py`, `packages/modal-infra/gen_token.py`
 
 Both token generation files have zero tests.
@@ -1026,6 +1144,8 @@ Both token generation files have zero tests.
 ---
 
 ### 2026 british-spelling — "cancelled" spelling may mismatch control plane
+
+**✅ RESOLVED (2026-06-04 verified)** — spelling aligned with control plane (handoff §5 Modal).
 
 **Files**: `packages/modal-infra/src/scheduler/environment_validator.py:202-204`
 
@@ -1043,6 +1163,8 @@ Latent issues uncovered by the broad codebase scan. Not architecture gaps but
 maintenance debt, dead code, and quality issues.
 
 ### 2026 dead-components — 15+ exported components are completely unreferenced
+
+**⏭️ DEFERRED (code-debt)** — DebtAudit correction: `markdown-renderer.tsx`, `code-block.tsx`, `mock-adapter.ts` (`createMockRuntime`), `sample-conversation.ts` are **NOT dead** (all on the live render/runtime path — deleting breaks chat). Verified-safe: 12 truly-dead modules + 9 self-tests can be deleted later; low ship-value (handoff §5 DebtAudit).
 
 **Files**: `packages/chat/src/components/`
 
@@ -1072,6 +1194,8 @@ components, leaving them as dead exports:
 
 ### 2026 fetch-race-conditions — useEffect fetches without cleanup/abort
 
+**⏭️ DEFERRED (code-debt)** — DebtAudit judgment call: React-18 makes unmounted-component setState a no-op, so the 4 missing fetch mounted-guards are harmless; deferred (handoff §5 DebtAudit).
+
 **Files**: `packages/chat/pages/start.tsx:68`, `packages/chat/pages/settings/usage.tsx:23`
 
 Two pages fire async fetches in `useEffect` without cleanup. If the component
@@ -1085,6 +1209,8 @@ unmounts mid-fetch, the store update fires for a dead component:
 ---
 
 ### 2026 unused-dependencies — 6-8 potentially unused npm packages
+
+**⏭️ DEFERRED (code-debt)** — DebtAudit verified-safe: remove root devDeps `zod-to-ts` + `@opentelemetry/api` (0 import sites); deferred, low ship-value (handoff §5 DebtAudit).
 
 **File**: `packages/chat/package.json`
 
@@ -1105,6 +1231,8 @@ unmounts mid-fetch, the store update fires for a dead component:
 
 ### 2026 hardcoded-prod-url — Prod worker URL is a personal account
 
+**✅ RESOLVED (2026-06-04 verified)** — DebtAudit: prod URL in `control-plane.ts` + `sdk/client.ts` already FIXED (env-aware). Separately, the deploy-target vars in `wrangler.jsonc` remain a pre-prod **config decision** (handoff §3/§5 DebtAudit).
+
 **File**: `packages/chat/src/lib/control-plane.ts:14`
 
 ```ts
@@ -1119,6 +1247,8 @@ The fallback prod URL is tied to a personal Cloudflare account. While
 ---
 
 ### 2026 import-path-inconsistency — Pages mix relative and `@/` imports
+
+**⏭️ DEFERRED (code-debt)** — DebtAudit verified-safe: 5-file relative→`@/` codemod; no linter to enforce it; deferred, low ship-value (handoff §5 DebtAudit).
 
 **Files**: `packages/chat/pages/signin.tsx`, `account.tsx`, `repos.tsx`
 
