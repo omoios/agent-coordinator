@@ -50,6 +50,14 @@ export default defineWorkersConfig(async () => {
               ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
               GITHUB_WEBHOOK_SECRET: 'test-webhook-secret',
               GITHUB_APP_ID: '3542682',
+              // Guard-only placeholder so GET /api/github/setup gets past its
+              // `GITHUB_APP_ID && GITHUB_APP_PRIVATE_KEY` check (audit-row-coverage
+              // mocks getInstallation, so the key is never used to sign). Non-PEM
+              // on purpose: if doSpawn's App-token resolver ever activates in a
+              // test, crypto.subtle.importKey throws BEFORE any network call and
+              // doSpawn swallows it (cloneToken stays undefined) — never reaches
+              // api.github.com.
+              GITHUB_APP_PRIVATE_KEY: 'test-app-private-key-placeholder-not-a-pem',
               // The pool inherits the Hyperdrive→pg0 binding from wrangler.jsonc;
               // disable the durable run flush so terminal transitions across the
               // suite don't open real pg connections (connection churn exhausts

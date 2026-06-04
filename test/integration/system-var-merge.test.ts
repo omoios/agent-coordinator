@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { RESERVED_SYSTEM_KEYS } from "../fixtures/expected-surface";
+import {
+  RESERVED_SYSTEM_KEYS as RESERVED_SYSTEM_KEYS_REAL,
+  mergeSandboxEnvVars,
+} from "../../src/do/session-do";
 
 /**
  * DoD GAP #1 — System-var merge (privilege-escalation closure).
@@ -44,6 +48,12 @@ describe("system-var merge — reserved-key taxonomy (the keys the merge protect
       ].sort(),
     );
   });
+
+  it("the fixture mirror matches the real exported RESERVED_SYSTEM_KEYS", () => {
+    // Ties the fixture taxonomy to the actual source const now that it is
+    // exported — if session-do.ts changes the reserved set, this flips RED.
+    expect([...RESERVED_SYSTEM_KEYS].sort()).toEqual([...RESERVED_SYSTEM_KEYS_REAL].sort());
+  });
 });
 
 describe("system-var merge — user secrets cannot shadow reserved system keys", () => {
@@ -68,25 +78,21 @@ describe("system-var merge — user secrets cannot shadow reserved system keys",
     PYTHONUNBUFFERED: "1",
   };
 
-  // needs export: SessionDO#buildSandboxEnvVars is private + RESERVED_SYSTEM_KEYS is
-  // module-private; cannot import the merge to unit-test it without a source change.
-  it.skip("every reserved key resolves to the SYSTEM value, never the user value — needs buildSandboxEnvVars + RESERVED_SYSTEM_KEYS exported (or a DO __init env-inspection action)", () => {
-    // Intended assertions once buildSandboxEnvVars is exported:
-    //   const merged = buildSandboxEnvVars(userSecrets, systemVars);
-    //   for (const key of RESERVED_SYSTEM_KEYS) {
-    //     expect(merged[key]).toBe(systemVars[key]);   // system wins
-    //     expect(merged[key]).not.toBe(userSecrets[key]); // user attempt rejected
-    //   }
-    void userSecrets;
-    void systemVars;
+  it("every reserved key resolves to the SYSTEM value, never the user value", () => {
+    const { envVars, overriddenKeys } = mergeSandboxEnvVars(userSecrets, systemVars);
+    // For every reserved key the system supplies, the system value wins and the
+    // user's escalation attempt is rejected.
+    for (const key of Object.keys(systemVars)) {
+      expect(envVars[key]).toBe(systemVars[key]);
+      expect(envVars[key]).not.toBe(userSecrets[key]);
+    }
+    // Every reserved key a user tried to set is dropped + reported (for logging).
+    const userReserved = Object.keys(userSecrets).filter((k) => RESERVED_SYSTEM_KEYS_REAL.has(k));
+    expect(overriddenKeys.sort()).toEqual(userReserved.sort());
   });
 
-  // needs export: same blocker as above.
-  it.skip("a non-reserved user secret (MY_SECRET) passes through unchanged — needs buildSandboxEnvVars exported", () => {
-    // Intended assertion once buildSandboxEnvVars is exported:
-    //   const merged = buildSandboxEnvVars(userSecrets, systemVars);
-    //   expect(merged.MY_SECRET).toBe("user");
-    void userSecrets;
-    void systemVars;
+  it("a non-reserved user secret (MY_SECRET) passes through unchanged", () => {
+    const { envVars } = mergeSandboxEnvVars(userSecrets, systemVars);
+    expect(envVars.MY_SECRET).toBe("user");
   });
 });

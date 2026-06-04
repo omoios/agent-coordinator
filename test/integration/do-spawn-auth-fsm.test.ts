@@ -190,13 +190,26 @@ describe("GAP #16 — sandbox FSM + connecting→failed watchdog", () => {
     expect(state.sandbox.status).toBe("ready");
   });
 
-  // The connecting→failed transition (CONNECTING_TIMEOUT_MS = 30s) needs the
-  // sandbox to be in status='connecting' with an old last_activity, then the
-  // alarm fired. No existing `__` action sets sandbox_state.status/last_activity
-  // (only __init forces 'ready', __set_processing_time touches messages). Wiring
-  // a `__set_sandbox_state` test action is a source change, so this is skipped.
-  it.skip("transitions connecting→failed after CONNECTING_TIMEOUT_MS — needs __set_sandbox_state action", () => {
-    // Would: set status='connecting' + last_activity = now - 60s, then
-    // POST ?action=__trigger_alarm, then assert state.sandbox.status === 'failed'.
+  // The connecting→failed transition (CONNECTING_TIMEOUT_MS = 30s): the sandbox
+  // is forced into status='connecting' with a stale last_activity via the
+  // __set_sandbox_state action, then the alarm is fired.
+  it("transitions connecting→failed after CONNECTING_TIMEOUT_MS", async () => {
+    const stub = stubFor("do-auth-fsm-connecting");
+    await initDo(stub, "connecting-token"); // status='ready'
+
+    // Force status='connecting' with last_activity 60s in the past (> 30s timeout).
+    const set = await stub.fetch("http://localhost/?action=__set_sandbox_state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "connecting", last_activity: Date.now() - 60_000 }),
+    });
+    expect(set.status).toBe(200);
+
+    await stub.fetch("http://localhost/?action=__trigger_alarm", { method: "POST" });
+
+    const state = await readState(stub);
+    // alarm() branch 2: status==='connecting' && now-last_activity > CONNECTING_TIMEOUT_MS
+    // → updateSandboxStatus('failed').
+    expect(state.sandbox.status).toBe("failed");
   });
 });

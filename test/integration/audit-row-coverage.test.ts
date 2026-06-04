@@ -1,6 +1,21 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import { TestKit, type TestUser, waitForAudit } from "../helpers/test-client";
 import { AuditActions } from "../../src/lib/audit";
+import { entitleRepo } from "../helpers/auth";
+
+// Mock the GitHub-App client so GET /api/github/setup reaches its audit writes
+// without the live GitHub API (the route otherwise calls getInstallation against
+// api.github.com). repositorySelection:"all" skips listInstallationRepositories.
+vi.mock("../../src/lib/github-app-client", () => ({
+  getInstallation: vi.fn(async (_creds: unknown, installationId: number) => ({
+    installationId,
+    accountLogin: "acme-mock",
+    accountType: "Organization",
+    repositorySelection: "all",
+    suspended: false,
+  })),
+  listInstallationRepositories: vi.fn(async () => []),
+}));
 
 /**
  * Audit-row coverage — pins the DoD gaps where a mutation/denial MUST leave a
@@ -98,11 +113,45 @@ describe("Key-restriction-denied audit row (DoD gap #9)", () => {
 });
 
 describe("GitHub-setup installation audit rows (DoD gap #11)", () => {
-  // GET /api/github/setup guards on GITHUB_APP_ID && GITHUB_APP_PRIVATE_KEY and
-  // then calls getInstallation() against the real GitHub API. The vitest pool
-  // binds GITHUB_APP_ID but NOT GITHUB_APP_PRIVATE_KEY (→ 500 "not configured"),
-  // and even with a key the live API call can't succeed for a test installation
-  // id — so neither audit row is reachable without mocking getInstallation.
-  it.skip("writes INSTALLATION_LINKED on first link — needs GITHUB_APP creds or a mocked getInstallation", () => {});
-  it.skip("writes INSTALLATION_RELINK_BLOCKED on cross-org relink — needs GITHUB_APP creds or a mocked getInstallation", () => {});
+  // getInstallation is mocked (top of file) and GITHUB_APP_PRIVATE_KEY is bound
+  // as a guard-only placeholder, so GET /api/github/setup now reaches both audit
+  // writes. installation ids are widely randomised to avoid colliding with the
+  // github_installation_installation_id_unique constraint on the persistent DB.
+  let owner: TestUser;
+  const rndInstallationId = () => Math.floor(1_000_000 + Math.random() * 2_000_000_000);
+
+  beforeAll(async () => {
+    await TestKit.setup();
+    owner = await TestKit.signup(`ghsetup-${SFX}`);
+  });
+
+  it("writes INSTALLATION_LINKED on first link", async () => {
+    const installationId = rndInstallationId();
+    // Cookie principal (human); the route redirects on success — assert the row.
+    await owner.call("GET", `/api/github/setup?installation_id=${installationId}`);
+    expect(
+      await waitForAudit(AuditActions.INSTALLATION_LINKED, String(installationId)),
+    ).toBe(true);
+  });
+
+  it("writes INSTALLATION_RELINK_BLOCKED on cross-org relink", async () => {
+    // Seed the installation bound to a DIFFERENT org (github_installation has no
+    // FK to org/user, so random ids suffice).
+    const installationId = rndInstallationId();
+    await entitleRepo(crypto.randomUUID(), crypto.randomUUID(), {
+      owner: "other-acme",
+      name: "repo",
+      selection: "all",
+      installationId,
+    });
+
+    const res = await owner.call<{ error: string }>(
+      "GET",
+      `/api/github/setup?installation_id=${installationId}`,
+    );
+    expect(res.status).toBe(409);
+    expect(
+      await waitForAudit(AuditActions.INSTALLATION_RELINK_BLOCKED, String(installationId)),
+    ).toBe(true);
+  });
 });

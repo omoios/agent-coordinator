@@ -47,7 +47,7 @@ const ROLE_STATEMENTS: Record<string, Record<string, readonly string[]>> = {
 };
 
 // Reserved system keys that cannot be overridden by user secrets
-const RESERVED_SYSTEM_KEYS = new Set([
+export const RESERVED_SYSTEM_KEYS = new Set([
   "SANDBOX_ID",
   "CONTROL_PLANE_URL",
   "SANDBOX_AUTH_TOKEN",
@@ -61,6 +61,33 @@ const RESERVED_SYSTEM_KEYS = new Set([
   "ENVIRONMENT_SETUP_COMMANDS",
   "ENVIRONMENT_BASE_IMAGE",
 ]);
+
+/**
+ * Pure system-var merge (privilege-escalation closure). User secrets are applied
+ * first, but any key in RESERVED_SYSTEM_KEYS is dropped from the user set so the
+ * system value ALWAYS wins — re-ordering this re-opens a privilege-escalation
+ * path (see .opencode/rules/multi-tenant-invariants.md). Returns the merged vars
+ * plus the reserved keys a user tried to set (for logging). Exported (with
+ * RESERVED_SYSTEM_KEYS) so the invariant can be unit-tested directly, off the DO.
+ */
+export function mergeSandboxEnvVars(
+  userSecrets: Record<string, string>,
+  systemVars: Record<string, string>,
+): { envVars: Record<string, string>; overriddenKeys: string[] } {
+  const envVars: Record<string, string> = {};
+  const overriddenKeys: string[] = [];
+  for (const [key, value] of Object.entries(userSecrets)) {
+    if (!RESERVED_SYSTEM_KEYS.has(key)) {
+      envVars[key] = value;
+    } else {
+      overriddenKeys.push(key);
+    }
+  }
+  for (const [key, value] of Object.entries(systemVars)) {
+    envVars[key] = value;
+  }
+  return { envVars, overriddenKeys };
+}
 
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -622,6 +649,27 @@ export class SessionDO implements DurableObject {
         break;
       }
 
+      case "push_complete": {
+        // A pushed PR is a durable, queryable artifact. push_complete is a
+        // critical event (the bridge re-sends until acked), so key the row on the
+        // deterministic ackId and INSERT OR IGNORE — a re-send collapses to the
+        // same row, mirroring the events_ack_id_uidx dedup.
+        const prUrl = typeof event.prUrl === "string" ? event.prUrl : "";
+        if (prUrl) {
+          const artifactId =
+            (event.ackId as string | undefined) ??
+            `push_complete:${String(event.messageId ?? crypto.randomUUID())}`;
+          this.sql.exec(
+            "INSERT OR IGNORE INTO artifacts (id, type, url, metadata) VALUES (?, ?, ?, ?)",
+            artifactId,
+            "pull_request",
+            prUrl,
+            event.branchName ? JSON.stringify({ branchName: event.branchName }) : null,
+          );
+        }
+        break;
+      }
+
       case "snapshot_ready":
         // Store snapshot info
         this.sql.exec(
@@ -838,6 +886,9 @@ export class SessionDO implements DurableObject {
           if (segments.length === 3 && segments[0] === "messages" && segments[2] === "events") {
             return this.getMessageEvents(segments[1]);
           }
+          if (segments.length === 1 && segments[0] === "artifacts") {
+            return this.listArtifacts();
+          }
           if (action === "state") {
             return this.getSandboxStateJson();
           }
@@ -899,6 +950,55 @@ export class SessionDO implements DurableObject {
             return new Response(JSON.stringify({ success: true }), {
               headers: { "Content-Type": "application/json" },
             });
+          }
+          if (action === "__set_sandbox_state") {
+            // Dev/test-only (hard-gated to local). Sets the sandbox lifecycle
+            // status AND last_activity together. The connecting→failed watchdog
+            // branch (alarm: status==='connecting' && now-last_activity >
+            // CONNECTING_TIMEOUT_MS) needs a stale last_activity, which
+            // __set_sandbox_status alone cannot produce.
+            const body = await request
+              .json<{ status?: string; last_activity?: number }>()
+              .catch(() => ({}) as { status?: string; last_activity?: number });
+            if (typeof body.status === "string") {
+              this.sql.exec(
+                "UPDATE sandbox_state SET status = ? WHERE id = 'default'",
+                body.status,
+              );
+            }
+            if (typeof body.last_activity === "number") {
+              this.sql.exec(
+                "UPDATE sandbox_state SET last_activity = ? WHERE id = 'default'",
+                body.last_activity,
+              );
+            }
+            return new Response(JSON.stringify({ success: true }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (action === "__litellm_key") {
+            // Dev/test-only (hard-gated to local). Seeds (when `key` is given) and
+            // reads back the run-scoped LiteLLM virtual key column, so a test can
+            // prove revokeModelKey() clears it on teardown without exposing the
+            // secret through any client-facing surface.
+            const body = await request
+              .json<{ key?: string }>()
+              .catch(() => ({}) as { key?: string });
+            if (typeof body.key === "string") {
+              this.sql.exec(
+                "UPDATE sandbox_state SET litellm_virtual_key = ? WHERE id = 'default'",
+                body.key,
+              );
+            }
+            const keyRow = [
+              ...this.sql.exec(
+                "SELECT litellm_virtual_key FROM sandbox_state WHERE id = 'default'",
+              ),
+            ][0];
+            return new Response(
+              JSON.stringify({ litellm_virtual_key: keyRow?.litellm_virtual_key ?? null }),
+              { headers: { "Content-Type": "application/json" } },
+            );
           }
           if (action === "__flush_preview") {
             // Dev/test-only (hard-gated to local by the check at the top of this
@@ -1002,6 +1102,17 @@ export class SessionDO implements DurableObject {
       "SELECT id, author_id, content, status, started_at, error_message, created_at FROM messages ORDER BY created_at ASC",
     );
     const rows = [...stmt];
+    return new Response(JSON.stringify(rows), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  private async listArtifacts(): Promise<Response> {
+    const rows = [
+      ...this.sql.exec(
+        "SELECT id, type, url, metadata, created_at FROM artifacts ORDER BY created_at ASC",
+      ),
+    ];
     return new Response(JSON.stringify(rows), {
       headers: { "Content-Type": "application/json" },
     });
@@ -1676,27 +1787,13 @@ export class SessionDO implements DurableObject {
     userSecrets: Record<string, string>,
     systemVars: Record<string, string>,
   ): Record<string, string> {
-    const envVars: Record<string, string> = {};
-    const overriddenKeys: string[] = [];
-    for (const [key, value] of Object.entries(userSecrets)) {
-      if (!RESERVED_SYSTEM_KEYS.has(key)) {
-        envVars[key] = value;
-      } else {
-        overriddenKeys.push(key);
-      }
-    }
-
+    const { envVars, overriddenKeys } = mergeSandboxEnvVars(userSecrets, systemVars);
     if (overriddenKeys.length > 0) {
       this.log.info("secrets.repo_override", {
         keys: overriddenKeys,
         count: overriddenKeys.length,
       });
     }
-
-    for (const [key, value] of Object.entries(systemVars)) {
-      envVars[key] = value;
-    }
-
     return envVars;
   }
 

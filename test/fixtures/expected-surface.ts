@@ -218,9 +218,4 @@ export const CAVEATS: readonly Caveat[] = [
     summary: "API-key policy (restrictions/limits) lives in Postgres (api_key_policy), loaded lazily at session-create and enforced there via enforceKeyPolicy (repo + environment allowlists). No per-request/runtime enforcement; limits_json (perRunBudget/concurrency) is stored but NOT gate-enforced — concurrency is inert until agent_runs holds in-flight rows. Self-mint fail-closes (503) if PG is unreachable.",
     evidence: "enforceKeyPolicy at session-create in src/index.ts; policy read/write via createApiKeyPolicyRepo (src/lib/api-key-policy-repo.ts); table in src/db/pg/schema.ts.",
   },
-  {
-    id: "push-complete-no-artifacts-row",
-    summary: "push_complete events do NOT write an artifacts row. Only the `artifact` event type inserts into artifacts (session-do.ts:587); push_complete is merely persisted + acked. There is also no DO read route for the artifacts table. The PR URL travels on the event stream, not via a queryable artifact.",
-    evidence: "src/do/session-do.ts:383 (push_complete only in CRITICAL_EVENT_TYPES), :587 artifacts INSERT lives in the `artifact` case; grep shows no push_complete write and no GET /artifacts.",
-  },
 ];
