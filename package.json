@@ -31,6 +31,7 @@
     "typecheck": "void prepare && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage.enabled --coverage.provider=istanbul --coverage.include='src/**' --coverage.exclude='**/*.config.*' --coverage.exclude='**/*.d.ts' --coverage.exclude='test/**' --coverage.exclude='packages/**' --coverage.exclude='drizzle/**' --coverage.reporter=text-summary --coverage.reporter=html --coverage.reporter=json-summary --coverage.reportsDirectory=./coverage",
     "smoke:gateway": "tsx test/e2e/gateway-smoke.ts",
     "logs": "node scripts/cf-logs.ts",
     "generate:sdk": "tsx scripts/generate-sdk-contracts.ts"
@@ -50,6 +51,7 @@
     "@cloudflare/vitest-pool-workers": "^0.8.13",
     "@opentelemetry/api": "^1.9.1",
     "@types/pg": "^8.11.10",
+    "@vitest/coverage-istanbul": "^3.2.4",
     "drizzle-kit": "^0.31.10",
     "typescript": "^5.8.3",
     "vite": "^8.0.16",
