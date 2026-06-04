@@ -1,5 +1,5 @@
 """
-Modal function definitions for Open-Inspect API.
+Modal function definitions for agent-coordinator API.
 
 The production HTTP surface lives in ``web_api.py`` (auth + URL validation +
 structured logging). This module retains only the ``health_check`` Modal

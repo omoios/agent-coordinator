@@ -1,5 +1,5 @@
 """
-Web API endpoints for Open-Inspect Modal functions.
+Web API endpoints for agent-coordinator Modal functions.
 
 These endpoints expose Modal functions as HTTP APIs that can be called
 from the control plane (Cloudflare Workers).

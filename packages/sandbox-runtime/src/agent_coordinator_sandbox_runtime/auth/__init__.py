@@ -1,4 +1,4 @@
-"""Authentication utilities for Open-Inspect sandbox runtime."""
+"""Authentication utilities for agent-coordinator sandbox runtime."""
 
 from .github_app import generate_installation_token
 from .internal import (

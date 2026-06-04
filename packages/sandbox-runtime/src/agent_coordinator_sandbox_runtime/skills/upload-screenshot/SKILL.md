@@ -1,12 +1,12 @@
 ---
 name: upload-screenshot
-description: Upload an existing screenshot file to the Open-Inspect session
+description: Upload an existing screenshot file to the agent-coordinator session
 ---
 
 # upload-screenshot
 
 Use this skill when you already have a screenshot file on disk and need to upload it to the
-Open-Inspect session. The screenshot may have been captured by any source: Playwright MCP,
+agent-coordinator session. The screenshot may have been captured by any source: Playwright MCP,
 `agent-browser`, a manual file, or any other tool.
 
 For the full browser-open + capture + upload workflow, use `visual-verification` instead.

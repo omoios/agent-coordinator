@@ -21,7 +21,7 @@ Prefer `--json` when you need machine-readable output such as a saved path.
 
 ## Uploading Screenshots
 
-Screenshots only appear in the Open-Inspect session after upload.
+Screenshots only appear in the agent-coordinator session after upload.
 
 ```bash
 upload-media /tmp/current.png --caption "Dashboard after fix"

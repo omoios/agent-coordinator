@@ -6,7 +6,7 @@ description: Verify application UI changes with uploaded screenshot artifacts
 # visual-verification
 
 Use this skill when the goal is to verify UI changes inside the application and return visual
-evidence in the Open-Inspect session.
+evidence in the agent-coordinator session.
 
 `agent-browser` remains the low-level browser tool. This skill defines the workflow contract for
 using it reliably.

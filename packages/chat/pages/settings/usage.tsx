@@ -14,19 +14,23 @@ import { DEMO_USAGE } from "@/lib/demo-data";
 import { useUsageStore } from "@/store/usage-store";
 
 export default function UsagePage() {
-	// Billing/usage surface is hidden until billing launches. The nav entry is
-	// removed (app-shell), and direct navigation here bounces home so the page
-	// is genuinely unreachable, not just undiscoverable.
+	// Two distinct concerns: the billing feature flag (real-mode launch gate) and
+	// mock/demo display. In mock/demo mode we always show DEMO_USAGE regardless of
+	// the billing flag — the redirect/null-return only applies in real mode.
 	const billingEnabled = isBillingEnabled();
+	const isReal = import.meta.env.VITE_CHAT_MODE === "real";
 	const { summary, fetchUsage } = useUsageStore();
 
 	useEffect(() => {
+		// Mock/demo mode: always render DEMO_USAGE, no redirect, no API call.
+		if (!isReal) return;
+		// Real mode: billing is hidden until launch — bounce direct visitors home.
 		if (!billingEnabled) {
 			window.location.replace("/");
 			return;
 		}
 		fetchUsage();
-	}, [billingEnabled, fetchUsage]);
+	}, [billingEnabled, isReal, fetchUsage]);
 
 	const display = useMemo(() => {
 		const isReal = import.meta.env.VITE_CHAT_MODE === "real";
@@ -67,8 +71,9 @@ export default function UsagePage() {
 	}, [summary]);
 
 	// Hooks above always run (stable order); render nothing while the redirect
-	// effect bounces a direct visitor home.
-	if (!billingEnabled) return null;
+	// effect bounces a direct visitor home. Only real mode without billing is
+	// gated — mock/demo always renders DEMO_USAGE (incl. the byKey breakdown).
+	if (!billingEnabled && isReal) return null;
 
 	return (
 		<AppShell active="usage" title="Usage">

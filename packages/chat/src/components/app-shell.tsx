@@ -88,8 +88,10 @@ const NAV: { group: string; items: NavItem[] }[] = [
     group: "Organization",
     items: [
       { key: "audit", label: "Audit Logs", href: "/audit", icon: ScrollText },
-      // Usage/billing surface is hidden until billing launches (VITE_BILLING_ENABLED).
-      ...(isBillingEnabled()
+      // Usage/billing surface is hidden in real mode until billing launches
+      // (VITE_BILLING_ENABLED). In mock/demo mode it's always reachable so the
+      // page (DEMO_USAGE, incl. byKey breakdown) is discoverable for demos.
+      ...(isBillingEnabled() || import.meta.env.VITE_CHAT_MODE !== "real"
         ? [{ key: "usage" as const, label: "Usage & Billing", href: "/settings/usage", icon: CreditCard }]
         : []),
       { key: "org", label: "Settings", href: "/settings/org", icon: Settings },

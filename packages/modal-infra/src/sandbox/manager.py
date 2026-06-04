@@ -1,5 +1,5 @@
 """
-Sandbox lifecycle management for Open-Inspect.
+Sandbox lifecycle management for agent-coordinator.
 
 This module handles:
 - Creating sandboxes from filesystem snapshots
@@ -107,7 +107,7 @@ class SandboxHandle:
 
 class SandboxManager:
     """
-    Manages sandbox lifecycle for Open-Inspect sessions.
+    Manages sandbox lifecycle for agent-coordinator sessions.
 
     Responsibilities:
     - Create sandboxes from snapshots or fresh images

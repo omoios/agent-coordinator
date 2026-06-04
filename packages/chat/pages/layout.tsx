@@ -8,10 +8,36 @@ import {
 import { MotionConfig } from "motion/react";
 import { ThemeProvider } from "next-themes";
 import { type ReactNode, useEffect } from "react";
+import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
+import { Button } from "../src/components/ui/button.js";
 import { Toaster } from "../src/components/ui/sonner.js";
 import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { initCrossTabSync } from "../src/lib/cross-tab-sync.js";
 import "../src/styles.css";
+
+function RootErrorFallback({ error }: FallbackProps) {
+	const message = error instanceof Error ? error.message : String(error);
+	return (
+		<div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-background p-8">
+			<h1 className="text-xl font-semibold text-foreground">
+				Something went wrong
+			</h1>
+			<p className="max-w-md text-center text-sm text-muted-foreground">
+				The application encountered an unrecoverable error.
+			</p>
+			<pre className="max-w-lg truncate rounded bg-muted p-2 text-xs text-muted-foreground">
+				{message}
+			</pre>
+			<Button
+				variant="outline"
+				size="sm"
+				onClick={() => window.location.reload()}
+			>
+				Reload
+			</Button>
+		</div>
+	);
+}
 
 export default function RootLayout({ children }: { children: ReactNode }) {
 	useEffect(() => {
@@ -126,20 +152,22 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 	}, []);
 
 	return (
-		<MotionConfig
-			reducedMotion="user"
-			transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-		>
-			<ThemeProvider
-				attribute="class"
-				defaultTheme="dark"
-				disableTransitionOnChange
+		<ErrorBoundary FallbackComponent={RootErrorFallback}>
+			<MotionConfig
+				reducedMotion="user"
+				transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
 			>
-				<TooltipProvider>
-					{children}
-					<Toaster />
-				</TooltipProvider>
-			</ThemeProvider>
-		</MotionConfig>
+				<ThemeProvider
+					attribute="class"
+					defaultTheme="dark"
+					disableTransitionOnChange
+				>
+					<TooltipProvider>
+						{children}
+						<Toaster />
+					</TooltipProvider>
+				</ThemeProvider>
+			</MotionConfig>
+		</ErrorBoundary>
 	);
 }

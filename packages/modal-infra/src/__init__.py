@@ -1,4 +1,4 @@
-"""Open-Inspect Modal sandbox infrastructure."""
+"""agent-coordinator Modal sandbox infrastructure."""
 
 # Import modules to register functions with the app
 # (all use lazy imports internally to avoid pydantic dependency at load time)

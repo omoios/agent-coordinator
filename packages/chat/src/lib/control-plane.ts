@@ -184,3 +184,134 @@ export function createRepo(input: {
 }): Promise<{ repo: UserRepo }> {
   return api("/api/me/github/repos", { method: "POST", body: JSON.stringify(input) });
 }
+
+// ── GitHub App install ─────────────────────────────────────────────────────────
+
+/** Org-level install/settings page for the platform GitHub App. Opening this in
+ *  a new tab lets a user install (or re-configure) the app on their org. After
+ *  install, GitHub redirects back to `{baseUrl}/api/github/setup?installation_id=…`
+ *  which binds the installation to the user's org. */
+export const GITHUB_APP_INSTALL_URL =
+  "https://github.com/organizations/omoios/settings/apps/omoios-bg-plane";
+
+// ── Organization ───────────────────────────────────────────────────────────────
+// Better Auth's `organization` plugin auto-mounts REST endpoints under
+// `/api/auth/organization/*`. They use POST (even for reads) and accept a body.
+
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  slug: string;
+  logo: string | null;
+  createdAt: string;
+  metadata?: Record<string, string> | null;
+}
+
+export interface MemberSummary {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  image: string | null;
+  role: string;
+  createdAt: string;
+}
+
+export interface TeamSummary {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface OrgDetail {
+  organization: OrganizationSummary;
+  members: MemberSummary[];
+  teams: TeamSummary[];
+}
+
+// Better Auth's get-full-organization returns the org fields at the top level
+// with `members`/`teams`/`invitations` appended. Members carry name/email/image
+// inside a nested `user` object, not flat on the member row.
+interface FullOrganizationResponse extends OrganizationSummary {
+  members?: Array<{
+    id: string;
+    userId: string;
+    role: string;
+    createdAt: string;
+    user?: { id: string; name?: string; email?: string; image?: string | null };
+  }>;
+  teams?: Array<{ id: string; name: string; createdAt: string }>;
+}
+
+// Better Auth parses `metadata` to an object for us, but older/edge cases may
+// still return a JSON string. Normalize so callers read `plan`/`region`
+// uniformly. Never throws — malformed metadata degrades to null.
+function normalizeOrgMetadata(value: unknown): Record<string, string> | null {
+  if (!value) return null;
+  if (typeof value === "object") return value as Record<string, string>;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function normalizeOrg(org: OrganizationSummary): OrganizationSummary {
+  return { ...org, metadata: normalizeOrgMetadata(org.metadata) };
+}
+
+/** Full details of the session's active org (org + members + teams). */
+export async function getOrg(): Promise<OrgDetail> {
+  // get-full-organization is a GET; the active org is taken from the session.
+  const full = await api<FullOrganizationResponse | null>(
+    "/api/auth/organization/get-full-organization",
+  );
+  if (!full) throw new ApiError("No active organization for this session.", 404);
+
+  const members: MemberSummary[] = (full.members ?? []).map((member) => ({
+    id: member.id,
+    userId: member.userId,
+    name: member.user?.name ?? member.user?.email ?? "Member",
+    email: member.user?.email ?? "",
+    image: member.user?.image ?? null,
+    role: member.role,
+    createdAt: member.createdAt,
+  }));
+  const teams: TeamSummary[] = (full.teams ?? []).map((team) => ({
+    id: team.id,
+    name: team.name,
+    createdAt: team.createdAt,
+  }));
+
+  return {
+    organization: normalizeOrg({
+      id: full.id,
+      name: full.name,
+      slug: full.slug,
+      logo: full.logo ?? null,
+      createdAt: full.createdAt,
+      metadata: full.metadata,
+    }),
+    members,
+    teams,
+  };
+}
+
+/** Update the active org's name/logo/metadata. Returns the updated org. */
+export async function updateOrg(input: {
+  name?: string;
+  logo?: string;
+  metadata?: Record<string, string>;
+}): Promise<{ organization: OrganizationSummary }> {
+  // Better Auth's update endpoint takes the patch on `data` and returns the
+  // updated org flat (metadata already parsed to an object).
+  const org = await api<OrganizationSummary>("/api/auth/organization/update", {
+    method: "POST",
+    body: JSON.stringify({ data: input }),
+  });
+  return { organization: normalizeOrg(org) };
+}

@@ -36,7 +36,7 @@ configure_logging()
 
 # Fallback git identity when prompt author has no SCM name/email configured.
 # Matches the co-author trailer used in generateCommitMessage (shared/git.ts).
-FALLBACK_GIT_USER = GitUser(name="OpenInspect", email="open-inspect@noreply.github.com")
+FALLBACK_GIT_USER = GitUser(name="agent-coordinator", email="agent-coordinator@noreply.github.com")
 
 # Provider name → expected env var / secret name mapping (single source of
 # truth: provider_secret_map.json, shared with bin/write-auth.js). Used in
@@ -2075,7 +2075,7 @@ class AgentBridge:
 
 async def main() -> None:
     """Entry point for bridge process."""
-    parser = argparse.ArgumentParser(description="Open-Inspect Agent Bridge")
+    parser = argparse.ArgumentParser(description="agent-coordinator Sandbox Bridge")
     parser.add_argument("--sandbox-id", required=True, help="Sandbox ID")
     parser.add_argument("--session-id", required=True, help="Session ID for WebSocket connection")
     parser.add_argument("--control-plane", required=True, help="Control plane URL")

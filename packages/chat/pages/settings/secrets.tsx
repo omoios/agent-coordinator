@@ -1,10 +1,22 @@
 import { AlertTriangle, Check, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { AppShell, PageBody } from "@/components/app-shell";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
 	Select,
 	SelectContent,
@@ -65,47 +77,137 @@ const USED_BY_DETAIL = [
 ];
 
 export default function SecretsPage() {
-	const { secrets: storeSecrets, fetchSecrets } = useSecretsStore();
+	const {
+		secrets: storeSecrets,
+		loading,
+		error,
+		fetchSecrets,
+		setSecret,
+		deleteSecret,
+	} = useSecretsStore();
 	const [selected, setSelected] = useState<DemoSecret | null>(null);
+	const [scopeFilter, setScopeFilter] = useState<string>("all");
+	const [searchQuery, setSearchQuery] = useState("");
+	const [createOpen, setCreateOpen] = useState(false);
+	const [createKey, setCreateKey] = useState("");
+	const [createValue, setCreateValue] = useState("");
+	const [createRepo, setCreateRepo] = useState("");
+	const [editing, setEditing] = useState(false);
+	const [editValue, setEditValue] = useState("");
+	const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
 	useEffect(() => {
 		fetchSecrets();
 	}, [fetchSecrets]);
 
-	const displaySecrets = useMemo(() => {
+	const allSecrets = useMemo(() => {
 		const isReal = import.meta.env.VITE_CHAT_MODE === "real";
 		if (!isReal) return DEMO_SECRETS;
-		if (storeSecrets.length === 0) return [];
 
 		return storeSecrets.map(
 			(secret) =>
 				({
 					name: secret.key,
-					scope: "org" as SecretScope,
+					scope: secret.repoName ? "repo" : ("org" as SecretScope),
 					status: "active" as SecretStatus,
-					lastUsed: secret.createdAt ?? "never",
+					lastUsed: secret.createdAt || "never",
 					usedBy: "-",
 				}) satisfies DemoSecret,
 		);
 	}, [storeSecrets]);
 
+	const displaySecrets = useMemo(() => {
+		let results = allSecrets;
+		if (scopeFilter !== "all") {
+			results = results.filter((s) => s.scope === scopeFilter);
+		}
+		if (searchQuery) {
+			const q = searchQuery.toLowerCase();
+			results = results.filter((s) => s.name.toLowerCase().includes(q));
+		}
+		return results;
+	}, [allSecrets, scopeFilter, searchQuery]);
+
 	const missing = displaySecrets.find((s) => s.status === "missing");
+
+	function openCreate() {
+		setCreateKey("");
+		setCreateValue("");
+		setCreateRepo("");
+		setCreateOpen(true);
+	}
+
+	async function handleCreate() {
+		if (!createKey.trim() || !createValue.trim()) {
+			toast.error("Key and value are required");
+			return;
+		}
+		try {
+			await setSecret(
+				createKey.trim(),
+				createValue,
+				createRepo.trim() ? { repo: createRepo.trim() } : undefined,
+			);
+			toast.success(`Secret ${createKey.trim()} saved`);
+			setCreateOpen(false);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : "Failed to save secret");
+		}
+	}
+
+	async function handleUpdate() {
+		if (!selected) return;
+		if (!editValue.trim()) {
+			toast.error("A new value is required");
+			return;
+		}
+		try {
+			await setSecret(selected.name, editValue);
+			toast.success(`Secret ${selected.name} updated`);
+			setEditing(false);
+			setEditValue("");
+		} catch (err) {
+			toast.error(
+				err instanceof Error ? err.message : "Failed to update secret",
+			);
+		}
+	}
+
+	async function handleDelete() {
+		if (!confirmDelete) return;
+		try {
+			await deleteSecret(confirmDelete);
+			toast.success(`Secret ${confirmDelete} deleted`);
+			setConfirmDelete(null);
+			setSelected(null);
+		} catch (err) {
+			toast.error(
+				err instanceof Error ? err.message : "Failed to delete secret",
+			);
+		}
+	}
 
 	const actions = (
 		<div className="flex flex-wrap items-center gap-2">
-			<Select defaultValue="org">
+			<Select value={scopeFilter} onValueChange={setScopeFilter}>
 				<SelectTrigger className="w-[160px]">
 					<SelectValue placeholder="Scope" />
 				</SelectTrigger>
 				<SelectContent>
+					<SelectItem value="all">All scopes</SelectItem>
 					<SelectItem value="org">Organization</SelectItem>
 					<SelectItem value="team">Team</SelectItem>
 					<SelectItem value="repo">Repo</SelectItem>
 					<SelectItem value="environment">Environment</SelectItem>
 				</SelectContent>
 			</Select>
-			<Input placeholder="Search secrets..." className="w-[180px]" />
-			<Button>
+			<Input
+				placeholder="Search secrets..."
+				value={searchQuery}
+				onChange={(e) => setSearchQuery(e.target.value)}
+				className="w-[180px]"
+			/>
+			<Button onClick={openCreate}>
 				<Plus className="size-4" />
 				Add
 			</Button>
@@ -115,6 +217,12 @@ export default function SecretsPage() {
 	return (
 		<AppShell active="secrets" title="Secrets" actions={actions}>
 			<PageBody className="space-y-6">
+				{error ? (
+					<div className="rounded-md bg-destructive/10 p-4 text-sm text-destructive">
+						{error}
+					</div>
+				) : null}
+
 				{missing ? (
 					<Alert>
 						<AlertTriangle className="size-4" />
@@ -129,7 +237,9 @@ export default function SecretsPage() {
 								until this secret is provided.
 							</span>
 							<div className="mt-3 flex flex-wrap gap-2">
-								<Button size="sm">Add secret</Button>
+								<Button size="sm" onClick={openCreate}>
+									Add secret
+								</Button>
 								<Button size="sm" variant="outline">
 									Use mock for this run
 								</Button>
@@ -183,7 +293,13 @@ export default function SecretsPage() {
 
 			<Sheet
 				open={selected !== null}
-				onOpenChange={(open) => !open && setSelected(null)}
+				onOpenChange={(open) => {
+					if (!open) {
+						setSelected(null);
+						setEditing(false);
+						setEditValue("");
+					}
+				}}
 			>
 				<SheetContent
 					side="right"
@@ -241,32 +357,105 @@ export default function SecretsPage() {
 
 								<Separator />
 
-								<section className="space-y-1">
+								<section className="space-y-2">
 									<h3 className="text-sm font-medium">Raw value</h3>
-									<p className="text-sm text-muted-foreground italic">
-										hidden after creation
-									</p>
+									{editing ? (
+										<div className="space-y-2">
+											<Input
+												type="password"
+												placeholder="New value"
+												value={editValue}
+												onChange={(e) => setEditValue(e.target.value)}
+											/>
+											<div className="flex gap-2">
+												<Button
+													size="sm"
+													onClick={handleUpdate}
+													disabled={loading}
+												>
+													Save
+												</Button>
+												<Button
+													size="sm"
+													variant="outline"
+													onClick={() => {
+														setEditing(false);
+														setEditValue("");
+													}}
+												>
+													Cancel
+												</Button>
+											</div>
+										</div>
+									) : (
+										<p className="text-sm text-muted-foreground italic">
+											hidden after creation
+										</p>
+									)}
 								</section>
 							</div>
 
 							<SheetFooter>
 								<div className="grid grid-cols-2 gap-2">
-									<Button variant="outline" size="sm">
+									<Button
+										variant="outline"
+										size="sm"
+										onClick={() => {
+											setEditValue("");
+											setEditing(true);
+										}}
+									>
 										Update value
 									</Button>
-									<Button variant="outline" size="sm">
+									{/* Rotate is identical to update — the backend bumps the
+									    version on every write — so it opens the same value form. */}
+									<Button
+										variant="outline"
+										size="sm"
+										onClick={() => {
+											setEditValue("");
+											setEditing(true);
+										}}
+									>
 										Rotate
 									</Button>
-									<Button variant="outline" size="sm">
+									{/* TODO(secrets-crud): Disable needs PATCH /api/secrets/:key/status
+									    (backend secretRepo.setStatus exists, but no route/SDK method). */}
+									<Button
+										variant="outline"
+										size="sm"
+										onClick={() =>
+											toast.info("Disable — endpoint not yet available.")
+										}
+									>
 										Disable
 									</Button>
-									<Button variant="destructive" size="sm">
+									<Button
+										variant="destructive"
+										size="sm"
+										disabled={loading}
+										onClick={() => setConfirmDelete(selected.name)}
+									>
 										Delete
 									</Button>
-									<Button variant="outline" size="sm">
+									{/* TODO(secrets-crud): Test connection has no backend probe. */}
+									<Button
+										variant="outline"
+										size="sm"
+										onClick={() =>
+											toast.info("Test connection — not yet available.")
+										}
+									>
 										Test connection
 									</Button>
-									<Button variant="outline" size="sm">
+									{/* TODO(secrets-crud): View usage has no per-secret usage backend. */}
+									<Button
+										variant="outline"
+										size="sm"
+										onClick={() =>
+											toast.info("View usage — not yet available.")
+										}
+									>
 										View usage
 									</Button>
 								</div>
@@ -275,6 +464,83 @@ export default function SecretsPage() {
 					) : null}
 				</SheetContent>
 			</Sheet>
+
+			{/* Create secret sheet */}
+			<Sheet open={createOpen} onOpenChange={setCreateOpen}>
+				<SheetContent
+					side="right"
+					className="w-full overflow-y-auto sm:max-w-md"
+				>
+					<SheetHeader>
+						<SheetTitle>Add secret</SheetTitle>
+						<SheetDescription>
+							Stored encrypted per-tenant. The value is hidden after creation.
+						</SheetDescription>
+					</SheetHeader>
+
+					<div className="space-y-4 px-4">
+						<div className="space-y-1.5">
+							<Label htmlFor="secret-key">Key</Label>
+							<Input
+								id="secret-key"
+								placeholder="OPENAI_API_KEY"
+								value={createKey}
+								onChange={(e) => setCreateKey(e.target.value)}
+							/>
+						</div>
+						<div className="space-y-1.5">
+							<Label htmlFor="secret-value">Value</Label>
+							<Input
+								id="secret-value"
+								type="password"
+								placeholder="sk-…"
+								value={createValue}
+								onChange={(e) => setCreateValue(e.target.value)}
+							/>
+						</div>
+						<div className="space-y-1.5">
+							<Label htmlFor="secret-repo">Repo (optional)</Label>
+							<Input
+								id="secret-repo"
+								placeholder="owner/name — leave blank for org scope"
+								value={createRepo}
+								onChange={(e) => setCreateRepo(e.target.value)}
+							/>
+						</div>
+					</div>
+
+					<SheetFooter>
+						<div className="flex gap-2">
+							<Button onClick={handleCreate} disabled={loading}>
+								Save secret
+							</Button>
+							<Button variant="outline" onClick={() => setCreateOpen(false)}>
+								Cancel
+							</Button>
+						</div>
+					</SheetFooter>
+				</SheetContent>
+			</Sheet>
+
+			{/* Delete confirmation */}
+			<AlertDialog
+				open={confirmDelete !== null}
+				onOpenChange={(open) => !open && setConfirmDelete(null)}
+			>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>Delete secret {confirmDelete}?</AlertDialogTitle>
+						<AlertDialogDescription>
+							This permanently removes the secret. Sandboxes using it will fail
+							to start until it is replaced.
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter>
+						<AlertDialogCancel>Cancel</AlertDialogCancel>
+						<AlertDialogAction onClick={handleDelete}>Delete</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</AppShell>
 	);
 }

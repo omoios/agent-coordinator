@@ -1,5 +1,5 @@
 """
-Main Modal application definition for Open-Inspect.
+Main Modal application definition for agent-coordinator.
 
 This module defines the Modal app and shared resources used across
 all sandbox operations.
@@ -78,7 +78,7 @@ def _get_allowed_hosts() -> set[str]:
     The ALLOWED_CONTROL_PLANE_HOSTS environment variable should contain
     a comma-separated list of allowed hostnames (with optional ports).
 
-    Example: "open-inspect-control-plane-prod.myaccount.workers.dev,localhost:8787"
+    Example: "agent-coordinator-control-plane-prod.myaccount.workers.dev,localhost:8787"
 
     Returns:
         Set of allowed host strings (lowercase)
@@ -102,7 +102,7 @@ def validate_control_plane_url(url: str | None) -> bool:
     during deployment.
 
     Example ALLOWED_CONTROL_PLANE_HOSTS:
-        "open-inspect-control-plane-prod.myaccount.workers.dev,localhost:8787"
+        "agent-coordinator-control-plane-prod.myaccount.workers.dev,localhost:8787"
 
     Args:
         url: The control plane URL to validate

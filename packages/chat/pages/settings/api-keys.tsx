@@ -83,13 +83,15 @@ function StatusBadge({ status }: { status: ApiKeyEntry["status"] }) {
 }
 
 export default function ApiKeysPage() {
-  const { keys, loading, error, fetchKeys, createKey, clearError } =
+  const { keys, loading, error, fetchKeys, createKey, revokeKey, clearError } =
     useApiKeysStore();
 
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<"form" | "created">("form");
   const [submitting, setSubmitting] = useState(false);
   const [createdKey, setCreatedKey] = useState("");
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
 
   // Form state.
   const [purpose, setPurpose] = useState("draft-pr");
@@ -123,6 +125,22 @@ export default function ApiKeysPage() {
       .writeText(createdKey)
       .then(() => toast.success("API key copied to clipboard"))
       .catch(() => toast.error("Could not copy the key"));
+  }
+
+  async function handleRevoke(id: string) {
+    setRevokingId(id);
+    try {
+      await revokeKey(id);
+      // revokeKey swallows failures into the store's `error` (no throw), so the
+      // toast is shown by the error effect above. Only confirm success when the
+      // store did not record an error during this call.
+      if (!useApiKeysStore.getState().error) {
+        toast.success("API key revoked");
+      }
+    } finally {
+      setRevokingId(null);
+      setConfirmRevoke(null);
+    }
   }
 
   async function submit() {
@@ -171,18 +189,19 @@ export default function ApiKeysPage() {
                 <TableHead>Scope</TableHead>
                 <TableHead>Last Used</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading && keys.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-muted-foreground">
+                  <TableCell colSpan={5} className="text-muted-foreground">
                     Loading API keys…
                   </TableCell>
                 </TableRow>
               ) : keys.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-muted-foreground">
+                  <TableCell colSpan={5} className="text-muted-foreground">
                     No API keys yet. Create one to call the platform API.
                   </TableCell>
                 </TableRow>
@@ -198,6 +217,18 @@ export default function ApiKeysPage() {
                     </TableCell>
                     <TableCell>
                       <StatusBadge status={key.status} />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {key.status === "active" && (
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={() => setConfirmRevoke(key.id)}
+                          disabled={revokingId === key.id}
+                        >
+                          {revokingId === key.id ? "Revoking…" : "Revoke"}
+                        </Button>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))
@@ -405,6 +436,41 @@ export default function ApiKeysPage() {
               </DialogFooter>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={confirmRevoke !== null}
+        onOpenChange={(o) => {
+          if (!o) setConfirmRevoke(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Revoke API Key</DialogTitle>
+            <DialogDescription>
+              This permanently revokes the key. Agents using it lose access
+              immediately. This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setConfirmRevoke(null)}
+              disabled={revokingId !== null}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (confirmRevoke) void handleRevoke(confirmRevoke);
+              }}
+              disabled={revokingId !== null}
+            >
+              {revokingId !== null ? "Revoking…" : "Revoke"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </AppShell>

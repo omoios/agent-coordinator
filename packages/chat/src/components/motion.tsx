@@ -13,10 +13,9 @@ export {
   motion,
 } from "motion/react";
 
-import { type ReactNode, Children, type ReactElement } from "react";
+import { type ReactNode } from "react";
 import { motion } from "motion/react";
 import { durSlow, easeOut } from "../lib/motion.js";
-import { cn } from "../lib/utils.js";
 
 // ── Stagger container ──────────────────────────────────────────────────────
 

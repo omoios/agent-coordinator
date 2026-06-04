@@ -1,1 +1,1 @@
-"""Tests for Open-Inspect Modal infrastructure."""
+"""Tests for agent-coordinator Modal infrastructure."""

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "@void/react";
 import { toast } from "sonner";
 import { Check, FileText } from "lucide-react";
@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { useRunsStore } from "@/store/runs-store";
 import {
   Card,
   CardContent,
@@ -33,6 +34,13 @@ import {
 } from "@/components/ui/dialog";
 import { findRun } from "@/lib/demo-data";
 
+// TODO(run-review PARTIAL): the diff, changed-files, agent summary, test plan,
+// eval results, and risk text below are hardcoded demo content. RunRow/RunDetail
+// in the SDK contracts have no columns for these yet (they need new backend
+// columns + a DO flush enrichment — see docs/gaps-and-issues/details/run-review.md
+// Phase 0). Until those land, this stays static. The header status/tests badges,
+// the approve/request-changes/discard actions, and the changed-file scroll anchor
+// ARE wired to real data via the runs-store below.
 const CHANGED_FILES = ["checkout/session.ts", "checkout.test.ts", "package.json"];
 
 const AGENT_SUMMARY =
@@ -61,8 +69,63 @@ function CheckRow({ label }: { label: string }) {
 
 export default function RunReviewPage() {
   const { id } = useParams<{ id: string }>();
-  const run = findRun(id);
+  const { items, approveRun, fetchRun } = useRunsStore();
+  const demoRun = findRun(id);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [feedback, setFeedback] = useState(
+    "Add a regression test for expired sessions too.",
+  );
+  const [submitting, setSubmitting] = useState(false);
+
+  const isReal = import.meta.env.VITE_CHAT_MODE === "real";
+  // Real-mode header data comes from the run record (status + tests). Demo mode
+  // falls back to the static demo run. The run is found if either source has it.
+  const runRow = items[id];
+
+  useEffect(() => {
+    if (isReal) {
+      void fetchRun(id);
+    }
+  }, [isReal, id, fetchRun]);
+
+  // The page renders if we have *any* run reference: a demo run (mock mode) or a
+  // fetched run record (real mode). In real mode the record may still be loading,
+  // so we don't hard-fail on a missing record until both sources are empty.
+  const run = demoRun ?? (runRow ? { id: runRow.runId } : undefined);
+
+  async function recordDecision(
+    decision: "approved" | "changes_requested" | "discarded",
+    successMessage: string,
+    comment?: string,
+  ) {
+    setSubmitting(true);
+    try {
+      await approveRun(id, { decision, ...(comment ? { comment } : {}) });
+      toast.success(successMessage);
+      if (isReal) void fetchRun(id);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to record decision",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const statusLabel = (() => {
+    if (!runRow) return "Awaiting approval";
+    switch (runRow.status) {
+      case "approved":
+        return "Approved";
+      case "changes_requested":
+        return "Changes requested";
+      case "discarded":
+        return "Discarded";
+      default:
+        return "Awaiting approval";
+    }
+  })();
+  const testsPassed = !runRow || runRow.testsStatus !== "failing";
 
   if (!run) {
     return (
@@ -89,10 +152,20 @@ export default function RunReviewPage() {
     );
   }
 
-  function sendToAgent() {
+  async function sendToAgent() {
+    await recordDecision(
+      "changes_requested",
+      "Changes requested. Agent will revise.",
+      feedback,
+    );
     setDialogOpen(false);
-    toast.success("Sent to agent.");
   }
+
+  const repoLabel = demoRun
+    ? demoRun.repo
+    : runRow
+      ? `${runRow.repoOwner ?? "unknown"}/${runRow.repoName ?? "repo"}`
+      : "";
 
   return (
     <AppShell active="runs" title="Draft PR review">
@@ -102,23 +175,28 @@ export default function RunReviewPage() {
           <CardHeader>
             <CardTitle>Draft PR: Fix checkout session expiry</CardTitle>
             <CardDescription>
-              Run #{run.id} · {run.repo}
+              Run #{run.id}
+              {repoLabel ? ` · ${repoLabel}` : ""}
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
               <span className="flex items-center gap-2">
                 <span className="text-muted-foreground">Status</span>
-                <Badge variant="outline">Awaiting approval</Badge>
+                <Badge variant="outline">{statusLabel}</Badge>
               </span>
               <span className="flex items-center gap-2">
                 <span className="text-muted-foreground">Tests</span>
-                <Badge variant="secondary" className="text-emerald-500">
-                  Passed
+                <Badge
+                  variant="secondary"
+                  className={testsPassed ? "text-emerald-500" : "text-destructive"}
+                >
+                  {testsPassed ? "Passed" : "Failed"}
                 </Badge>
               </span>
               <span className="flex items-center gap-2">
                 <span className="text-muted-foreground">Evals</span>
+                {/* TODO(run-review PARTIAL): no evalsStatus column on RunRow yet. */}
                 <Badge variant="secondary" className="text-emerald-500">
                   Passed
                 </Badge>
@@ -137,7 +215,13 @@ export default function RunReviewPage() {
               {CHANGED_FILES.map((f) => (
                 <a
                   key={f}
-                  href="#"
+                  href="#diff"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    document
+                      .getElementById("diff")
+                      ?.scrollIntoView({ behavior: "smooth" });
+                  }}
                   className="rounded-md px-2 py-1.5 font-mono text-xs hover:bg-accent"
                 >
                   {f}
@@ -146,7 +230,7 @@ export default function RunReviewPage() {
             </CardContent>
           </Card>
 
-          <Card>
+          <Card id="diff">
             <CardHeader>
               <CardTitle className="text-base">Split Diff</CardTitle>
               <CardDescription className="font-mono text-xs">
@@ -225,12 +309,37 @@ export default function RunReviewPage() {
 
         {/* Action bar */}
         <div className="sticky bottom-0 mt-6 flex flex-wrap gap-2 border-t bg-background/95 py-4 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-          <Button>Approve Draft PR</Button>
-          <Button variant="outline" onClick={() => setDialogOpen(true)}>
+          <Button
+            disabled={submitting}
+            onClick={() =>
+              recordDecision("approved", "Draft PR approved")
+            }
+          >
+            Approve Draft PR
+          </Button>
+          <Button
+            variant="outline"
+            disabled={submitting}
+            onClick={() => setDialogOpen(true)}
+          >
             Request Changes
           </Button>
-          <Button variant="outline">Discard</Button>
-          <Button variant="outline">Rerun Tests</Button>
+          <Button
+            variant="outline"
+            disabled={submitting}
+            onClick={() => recordDecision("discarded", "Run discarded")}
+          >
+            Discard
+          </Button>
+          {/* TODO(run-review PARTIAL): no rerun endpoint exists yet. */}
+          <Button
+            variant="outline"
+            onClick={() =>
+              toast.info("Rerun Tests — endpoint not yet available.")
+            }
+          >
+            Rerun Tests
+          </Button>
         </div>
       </PageBody>
 
@@ -248,7 +357,8 @@ export default function RunReviewPage() {
             <Label htmlFor="request-changes">Feedback</Label>
             <Textarea
               id="request-changes"
-              defaultValue="Add a regression test for expired sessions too."
+              value={feedback}
+              onChange={(e) => setFeedback(e.target.value)}
               rows={4}
             />
           </div>
@@ -256,7 +366,9 @@ export default function RunReviewPage() {
             <DialogClose asChild>
               <Button variant="outline">Cancel</Button>
             </DialogClose>
-            <Button onClick={sendToAgent}>Send to Agent</Button>
+            <Button onClick={sendToAgent} disabled={submitting}>
+              Send to Agent
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
