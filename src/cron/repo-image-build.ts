@@ -21,6 +21,26 @@ async function generateModalToken(env: Env): Promise<string> {
   return `Bearer ${timestamp}.${hex}`;
 }
 
+/**
+ * Run a read query whose table/columns may not exist in the current D1 schema.
+ * The repo-image data layer (session repo columns, `repo_images`,
+ * `session_snapshots`) is carried over from upstream and not yet provisioned in
+ * this control plane's D1, so a "no such table/column" error must degrade to
+ * "nothing to do" rather than crashing the whole scheduled run.
+ */
+async function safeRead<T>(
+  label: string,
+  log: Logger,
+  read: () => Promise<T[]>,
+): Promise<T[]> {
+  try {
+    return await read();
+  } catch (error) {
+    log.warn("cron.read.skip", { query: label, error });
+    return [];
+  }
+}
+
 // ── Constants ────────────────────────────────────────────────────────────────
 const RETENTION_DAYS = 7;
 const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -73,7 +93,7 @@ function cronModalHeaders(traceId: string): Record<string, string> {
 
 // ── Repo Image Building ──────────────────────────────────────────────────────
 async function buildRepoImages(env: Env, log: Logger, traceId: string): Promise<void> {
-  const repos = await getActiveRepositories(env);
+  const repos = await getActiveRepositories(env, log);
   log.info("repo_image.scan", { active_repos: repos.length });
 
   for (const repo of repos) {
@@ -107,27 +127,30 @@ async function buildRepoImages(env: Env, log: Logger, traceId: string): Promise<
 
 async function getActiveRepositories(
   env: Env,
+  log: Logger,
 ): Promise<Array<{ repo_owner: string; repo_name: string; branch: string; current_sha: string }>> {
   const db = env.DB;
 
   // Get unique repositories from sessions that have been active in the last 24 hours
-  const stmt = db.prepare(`
-    SELECT DISTINCT repo_owner, repo_name, base_branch as branch, current_sha
-    FROM session
-    WHERE repo_owner IS NOT NULL
-      AND repo_name IS NOT NULL
-      AND updated_at > (unixepoch('subsecond') - 86400)
-    ORDER BY repo_owner, repo_name, base_branch
-  `);
+  return safeRead("active_repositories", log, async () => {
+    const stmt = db.prepare(`
+      SELECT DISTINCT repo_owner, repo_name, base_branch as branch, current_sha
+      FROM session
+      WHERE repo_owner IS NOT NULL
+        AND repo_name IS NOT NULL
+        AND updated_at > (unixepoch('subsecond') - 86400)
+      ORDER BY repo_owner, repo_name, base_branch
+    `);
 
-  const results = await stmt.all<{
-    repo_owner: string;
-    repo_name: string;
-    branch: string;
-    current_sha: string;
-  }>();
+    const results = await stmt.all<{
+      repo_owner: string;
+      repo_name: string;
+      branch: string;
+      current_sha: string;
+    }>();
 
-  return results.results || [];
+    return results.results || [];
+  });
 }
 
 async function getLatestRepoImage(
@@ -241,7 +264,7 @@ async function cleanupStaleArtifacts(env: Env, log: Logger): Promise<void> {
   const cutoffSeconds = Math.floor(cutoffTime / 1000);
 
   // Get list of active sessions to protect their artifacts
-  const activeSessions = await getActiveSessions(env);
+  const activeSessions = await getActiveSessions(env, log);
   const protectedSnapshotIds = new Set(
     activeSessions.map((s) => s.snapshot_id).filter(Boolean) as string[],
   );
@@ -258,19 +281,21 @@ async function cleanupStaleArtifacts(env: Env, log: Logger): Promise<void> {
   await cleanupOldRepoImages(env, cutoffSeconds, protectedRepoImageIds, log);
 }
 
-async function getActiveSessions(env: Env): Promise<ActiveSession[]> {
+async function getActiveSessions(env: Env, log: Logger): Promise<ActiveSession[]> {
   const db = env.DB;
 
   // Get sessions with active sandboxes (not stopped/failed)
-  const stmt = db.prepare(`
-    SELECT s.id as session_id, sb.snapshot_id, sb.snapshot_image_id as repo_image_id
-    FROM session s
-    JOIN sandbox_state sb ON sb.id = 'default'
-    WHERE s.status NOT IN ('stopped', 'failed', 'archived')
-  `);
+  return safeRead("active_sessions", log, async () => {
+    const stmt = db.prepare(`
+      SELECT s.id as session_id, sb.snapshot_id, sb.snapshot_image_id as repo_image_id
+      FROM session s
+      JOIN sandbox_state sb ON sb.id = 'default'
+      WHERE s.status NOT IN ('stopped', 'failed', 'archived')
+    `);
 
-  const results = await stmt.all<ActiveSession>();
-  return results.results || [];
+    const results = await stmt.all<ActiveSession>();
+    return results.results || [];
+  });
 }
 
 async function cleanupOldSnapshots(
@@ -282,14 +307,16 @@ async function cleanupOldSnapshots(
   const db = env.DB;
 
   // Find old snapshots that are not protected
-  const stmt = db.prepare(`
-    SELECT id, provider_image_id
-    FROM session_snapshots
-    WHERE created_at < ?
-  `);
+  const snapshots = await safeRead("old_snapshots", log, async () => {
+    const stmt = db.prepare(`
+      SELECT id, provider_image_id
+      FROM session_snapshots
+      WHERE created_at < ?
+    `);
 
-  const results = await stmt.bind(cutoffSeconds).all<{ id: string; provider_image_id: string }>();
-  const snapshots = results.results || [];
+    const results = await stmt.bind(cutoffSeconds).all<{ id: string; provider_image_id: string }>();
+    return results.results || [];
+  });
 
   let deletedCount = 0;
   let protectedCount = 0;
@@ -326,15 +353,17 @@ async function cleanupOldRepoImages(
   const db = env.DB;
 
   // Find old repo images that are not protected
-  const stmt = db.prepare(`
-    SELECT id, provider_image_id
-    FROM repo_images
-    WHERE created_at < ?
-      AND status = 'ready'
-  `);
+  const images = await safeRead("old_repo_images", log, async () => {
+    const stmt = db.prepare(`
+      SELECT id, provider_image_id
+      FROM repo_images
+      WHERE created_at < ?
+        AND status = 'ready'
+    `);
 
-  const results = await stmt.bind(cutoffSeconds).all<{ id: string; provider_image_id: string | null }>();
-  const images = results.results || [];
+    const results = await stmt.bind(cutoffSeconds).all<{ id: string; provider_image_id: string | null }>();
+    return results.results || [];
+  });
 
   let deletedCount = 0;
   let protectedCount = 0;

@@ -78,6 +78,11 @@
     // secret; together they make isGatewayConfigured()=true so doSpawn mints a
     // run-scoped virtual key + routes the sandbox's OPENAI_BASE_URL here. Raw BYOK
     // is still injected unless LITELLM_STRIP_BYOK="1" (left unset = safe rollout).
-    "LITELLM_BASE_URL": "https://litellm.omoios.dev"
+    "LITELLM_BASE_URL": "https://litellm.omoios.dev",
+    // Billing kill-switch (Autumn). "0"/unset = OFF: the Autumn Better Auth
+    // plugin is NOT registered, so no /api/auth billing endpoints exist even if
+    // the AUTUMN_SECRET_KEY secret is present. Flip to "1" only when launching
+    // billing (also set the client-side VITE_BILLING_ENABLED to reveal the UI).
+    "BILLING_ENABLED": "0"
   }
 }

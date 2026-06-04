@@ -2,6 +2,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin, organization } from "better-auth/plugins";
 import { apiKey } from "@better-auth/api-key";
+import { autumn } from "autumn-js/better-auth";
 import { getPgDb } from "../db/pg/pool";
 import * as authSchema from "../db/pg/auth-schema";
 import { Resend } from "resend";
@@ -21,6 +22,15 @@ export function createAuth(env: {
   /** Comma-separated browser origins (the web/chat frontends). Trusted for the
    *  OAuth `callbackURL` redirect so social sign-in can return to the SPA. */
   ALLOWED_ORIGINS?: string;
+  /** Autumn (Stripe-proxy) billing secret. When billing is enabled AND this is
+   *  set, the Autumn plugin mounts its checkout/customer/track endpoints under
+   *  `/api/auth/*`, scoped to the caller's user + active organization. */
+  AUTUMN_SECRET_KEY?: string;
+  /** Billing feature flag ("1" = on). Off by default — billing is intentionally
+   *  hidden until launch, so the Autumn plugin stays unregistered even if the
+   *  secret is present. A single deliberate switch, decoupled from secret
+   *  presence. */
+  BILLING_ENABLED?: string;
 }) {
   const db = getPgDb(env.HYPERDRIVE.connectionString);
 
@@ -36,6 +46,15 @@ export function createAuth(env: {
       .map((s) => s.trim())
       .filter(Boolean),
   ];
+
+  // Billing is OFF unless explicitly flagged on AND a secret is configured.
+  // A flag set without a secret is a misconfiguration (billing stays off).
+  const billingEnabled = env.BILLING_ENABLED === "1" && !!env.AUTUMN_SECRET_KEY;
+  if (env.BILLING_ENABLED === "1" && !env.AUTUMN_SECRET_KEY) {
+    log.warn("billing.flag.without.secret", {
+      msg: "BILLING_ENABLED=1 but AUTUMN_SECRET_KEY is unset — billing left off",
+    });
+  }
 
   auth = betterAuth({
     secret: env.BETTER_AUTH_SECRET,
@@ -84,6 +103,25 @@ export function createAuth(env: {
           maxRequests: 1000,
         },
       }),
+      // Autumn billing (Stripe proxy). Gated behind the explicit BILLING_ENABLED
+      // flag (off by default) AND the secret being present — so billing stays
+      // hidden until launch even if the secret is pre-provisioned, and
+      // billing-less envs (tests, bare local) are unaffected.
+      // `user_and_organization` scope keys the Autumn customer off the active
+      // org when one is set, falling back to the user — matching our
+      // (userId, organizationId) tenancy. The plugin adds endpoints only (no
+      // tables), so it needs no schema migration and is intentionally NOT
+      // mirrored into the `auth.ts` CLI stub (that stub exists to derive the
+      // DB schema). secretKey is passed explicitly because Workers has no
+      // `process.env` for the plugin's default lookup.
+      ...(billingEnabled
+        ? [
+            autumn({
+              secretKey: env.AUTUMN_SECRET_KEY!,
+              customerScope: "user_and_organization",
+            }),
+          ]
+        : []),
     ],
     emailAndPassword: {
       enabled: true,

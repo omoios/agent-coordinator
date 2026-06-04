@@ -93,3 +93,13 @@ export function getChatMode(): ChatMode {
 export function getDemoMode(): boolean {
   return getChatMode() === "demo";
 }
+
+/**
+ * Billing feature flag (Autumn). Off by default — billing is intentionally
+ * hidden until launch. Mirrors the server-side BILLING_ENABLED gate; set
+ * VITE_BILLING_ENABLED="1" to reveal the billing/usage surface (nav entry +
+ * the /settings/usage page, which is otherwise removed and unreachable).
+ */
+export function isBillingEnabled(): boolean {
+  return import.meta.env.VITE_BILLING_ENABLED === "1";
+}

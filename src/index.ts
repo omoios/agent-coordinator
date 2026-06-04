@@ -203,6 +203,8 @@ app.all("/api/auth/*", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 
   return auth.handler(c.req.raw);
@@ -342,6 +344,8 @@ app.post("/api/me/api-key", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 
   try {
@@ -444,6 +448,8 @@ function buildAuth(c: Context<{ Bindings: Bindings; Variables: Variables }>) {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 }
 
@@ -746,6 +752,8 @@ app.get("/api/events/ws", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 
   let resolvedOrgId: string | undefined;
@@ -885,6 +893,8 @@ app.get("/api/sessions/:id/ws", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 
   let resolvedUserId: string | undefined;
@@ -2234,6 +2244,8 @@ app.get("/accept-invitation/:id", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 
   const id = c.req.param("id");

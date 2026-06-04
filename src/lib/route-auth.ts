@@ -45,6 +45,12 @@ export type Bindings = {
   GITHUB_WEBHOOK_SECRET?: string;
   /** Shadow ("log-only") vs hard "enforce" for repo entitlement. Default shadow. */
   ENTITLEMENT_ENFORCE?: string;
+  /** Autumn (Stripe-proxy) billing secret. Optional — when unset the Autumn
+   *  Better Auth plugin is not registered (billing endpoints off). */
+  AUTUMN_SECRET_KEY?: string;
+  /** Billing feature flag. "1" = on. Anything else (incl. unset) keeps the
+   *  Autumn billing plugin OFF even if AUTUMN_SECRET_KEY is present. */
+  BILLING_ENABLED?: string;
 };
 
 export type Variables = {
@@ -87,6 +93,8 @@ export async function requireAuth(c: RouteContext): Promise<Response | undefined
         GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
         ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
         ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+        AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+        BILLING_ENABLED: c.env.BILLING_ENABLED,
       });
       const verify = (auth.api as unknown as {
         verifyApiKey(p: { body: { key: string } }): Promise<{
@@ -192,6 +200,8 @@ export async function requireAuth(c: RouteContext): Promise<Response | undefined
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
   type AuthSessionData = {
     user: { id: string };

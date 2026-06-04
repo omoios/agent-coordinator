@@ -9,15 +9,24 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
+import { isBillingEnabled } from "@/lib/config";
 import { DEMO_USAGE } from "@/lib/demo-data";
 import { useUsageStore } from "@/store/usage-store";
 
 export default function UsagePage() {
+	// Billing/usage surface is hidden until billing launches. The nav entry is
+	// removed (app-shell), and direct navigation here bounces home so the page
+	// is genuinely unreachable, not just undiscoverable.
+	const billingEnabled = isBillingEnabled();
 	const { summary, fetchUsage } = useUsageStore();
 
 	useEffect(() => {
+		if (!billingEnabled) {
+			window.location.replace("/");
+			return;
+		}
 		fetchUsage();
-	}, [fetchUsage]);
+	}, [billingEnabled, fetchUsage]);
 
 	const display = useMemo(() => {
 		const isReal = import.meta.env.VITE_CHAT_MODE === "real";
@@ -56,6 +65,10 @@ export default function UsagePage() {
 			})),
 		};
 	}, [summary]);
+
+	// Hooks above always run (stable order); render nothing while the redirect
+	// effect bounces a direct visitor home.
+	if (!billingEnabled) return null;
 
 	return (
 		<AppShell active="usage" title="Usage">

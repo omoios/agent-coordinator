@@ -12,6 +12,7 @@ import {
 	UsersRound,
 } from "lucide-react";
 import { AppShell, PageBody } from "@/components/app-shell";
+import { isBillingEnabled } from "@/lib/config";
 import { GithubIcon } from "@/components/github-icon";
 import {
 	Card,
@@ -44,7 +45,10 @@ const SECTIONS: SectionRow[] = [
 	{ label: "API Keys", href: "/settings/api-keys", icon: KeyRound },
 	{ label: "Secrets", href: "/settings/secrets", icon: Lock },
 	{ label: "Models", href: "/settings/models", icon: Cpu },
-	{ label: "Usage & Billing", href: "/settings/usage", icon: CreditCard },
+	// Usage/billing hidden until billing launches (VITE_BILLING_ENABLED).
+	...(isBillingEnabled()
+		? [{ label: "Usage & Billing", href: "/settings/usage", icon: CreditCard }]
+		: []),
 	{ label: "Audit Logs", href: "/audit", icon: ScrollText },
 	{ label: "Retention Policy", href: "#", icon: Archive },
 	{ label: "Security", href: "#", icon: ShieldCheck },

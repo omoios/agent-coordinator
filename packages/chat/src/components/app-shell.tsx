@@ -24,6 +24,7 @@ import {
   Menu,
 } from "lucide-react";
 import { GithubIcon } from "./github-icon.js";
+import { isBillingEnabled } from "../lib/config.js";
 import {
   Sheet,
   SheetContent,
@@ -87,7 +88,10 @@ const NAV: { group: string; items: NavItem[] }[] = [
     group: "Organization",
     items: [
       { key: "audit", label: "Audit Logs", href: "/audit", icon: ScrollText },
-      { key: "usage", label: "Usage & Billing", href: "/settings/usage", icon: CreditCard },
+      // Usage/billing surface is hidden until billing launches (VITE_BILLING_ENABLED).
+      ...(isBillingEnabled()
+        ? [{ key: "usage" as const, label: "Usage & Billing", href: "/settings/usage", icon: CreditCard }]
+        : []),
       { key: "org", label: "Settings", href: "/settings/org", icon: Settings },
       { key: "account", label: "Account", href: "/account", icon: User },
     ],
