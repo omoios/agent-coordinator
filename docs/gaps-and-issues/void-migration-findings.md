@@ -65,9 +65,11 @@ The spike's `dist/` has been deleted, so nothing is exposed on disk now. Implica
 Void-based deploy: (1) the app never reads a `DATABASE_URL` var (data plane uses
 `HYPERDRIVE.connectionString`), so it should not be a `var` at all — scrub `vars` and supply real
 secrets via `wrangler secret put` / `void secret`; (2) keep prod `DATABASE_URL` OUT of the local
-auto-loaded `.env` (the documented footgun — AGENTS.md gotcha 2); (3) the value sat briefly in the
-now-deleted `dist/` on local disk only (never committed), so rotation is optional caution, not
-required. Combine with the `wrangler.jsonc:73/76/77` personal-account-URL decision before any deploy.
+auto-loaded `.env` (the documented footgun — AGENTS.md gotcha 2); (3) the live Neon credential was
+written to a build artifact (`dist/ssr/wrangler.json`, since deleted; never committed/pushed, `.env`
+is gitignored), so **rotating that Neon password is recommended as a precaution** even though the
+exposure was local-disk-only. Combine with the `wrangler.jsonc:73/76/77` personal-account-URL
+decision before any deploy.
 
 ## Net
 
