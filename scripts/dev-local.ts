@@ -48,6 +48,19 @@ const flags = {
 const log = (m: string): void => void process.stdout.write(`\u25b6 ${m}\n`);
 const err = (m: string): void => void process.stderr.write(`\u2716 ${m}\n`);
 
+/** Hostname of `value` when it is set AND not a loopback host, else null. */
+function nonLocalHost(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const host = new URL(value).hostname.replace(/^\[|\]$/g, "");
+    const local =
+      host === "localhost" || host === "127.0.0.1" || host === "::1";
+    return local ? null : host;
+  } catch {
+    return null;
+  }
+}
+
 function printHelp(): void {
   process.stdout.write(
     [
@@ -291,9 +304,32 @@ async function main(): Promise<number> {
 
   // ── Chat ───────────────────────────────────────────────────────────────
   if (!flags.cpOnly) {
-    const env: Record<string, string> = flags.real
-      ? { VITE_CHAT_MODE: "real" }
-      : {};
+    const env: Record<string, string> = {};
+    if (flags.real) {
+      env.VITE_CHAT_MODE = "real";
+      // Local-safe by default (mirrors db:reset:local ignoring ambient
+      // DATABASE_URL): pin the chat's control-plane base URL to the LOCAL
+      // worker, ignoring any ambient VITE_BASE_URL. Without this a stray prod
+      // VITE_BASE_URL in the shell would make dev:real silently send local
+      // traffic (secret reads/writes, run approvals, live events) to PROD.
+      const remote = nonLocalHost(process.env.VITE_BASE_URL);
+      if (remote) {
+        err(
+          `ignoring ambient VITE_BASE_URL (non-local: ${remote}) — dev:real pins chat to http://localhost:${CP_PORT}`,
+        );
+      }
+      env.VITE_BASE_URL = `http://localhost:${CP_PORT}`;
+      // SDK-backed pages + live events still need an API key.
+      if (!process.env.VITE_API_KEY) {
+        err("real mode without VITE_API_KEY:");
+        err(
+          "  SDK pages (runs/secrets/api-keys/usage/models/environments) will be empty; live events disabled.",
+        );
+        err(
+          `  Fix: sign in at http://localhost:${CHAT_PORT}, mint a key (POST /api/me/api-key), export VITE_API_KEY, restart.`,
+        );
+      }
+    }
     log(
       `starting chat \u2192 http://localhost:${CHAT_PORT}` +
         (flags.real ? " (real mode)" : " (mock mode)"),

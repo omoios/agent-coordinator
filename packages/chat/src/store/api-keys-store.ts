@@ -1,5 +1,5 @@
 import type { ApiKeyListEntry } from "@agent-coordinator/sdk";
-import { AgentCoordinator } from "@agent-coordinator/sdk";
+import { getSdkClient } from "../lib/sdk.js";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { DEMO_API_KEYS } from "../lib/demo-data.js";
@@ -35,18 +35,6 @@ export interface ApiKeysStoreState {
 }
 
 const DEMO_CREATED_KEY = "aw_live_demo_0000000000000000000000000000";
-
-/**
- * Build an SDK client from the chat app's configured api key. Returns null
- * when no key is available — callers fall back to the demo path or surface an
- * error. Mirrors the pattern in usage-store / sessions-store / secrets-store.
- */
-function getSdkClient(): AgentCoordinator | null {
-  const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
-  const url = (import.meta.env.VITE_BASE_URL as string | undefined) || undefined;
-  if (!apiKey) return null;
-  return new AgentCoordinator({ apiKey, url });
-}
 
 function demoKeyId(name: string, index: number): string {
   return `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${index}`;

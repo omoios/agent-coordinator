@@ -20,7 +20,10 @@ describeIfKey("agent-coordinator SDK e2e", () => {
   beforeAll(() => {
     client = new AgentCoordinator({
       apiKey: AC_API_KEY!,
-      ...(AC_URL ? { url: AC_URL } : {}),
+      // This suite is explicitly "against production": when AC_URL is unset we
+      // target the deployed worker. The prod URL lives here, in the opt-in prod
+      // smoke test — NOT as a global SDK default every consumer silently inherits.
+      url: AC_URL ?? "https://agent-coordinator.kevin-c73.workers.dev",
     });
   });
 

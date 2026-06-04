@@ -13,6 +13,7 @@ import { Button } from "../src/components/ui/button.js";
 import { Toaster } from "../src/components/ui/sonner.js";
 import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { initCrossTabSync } from "../src/lib/cross-tab-sync.js";
+import { controlPlaneUrl } from "../src/lib/control-plane.js";
 import "../src/styles.css";
 
 function RootErrorFallback({ error }: FallbackProps) {
@@ -48,12 +49,15 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		const events = new EventsClient();
 		const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
-		const baseUrl =
-			(import.meta.env.VITE_BASE_URL as string | undefined) ??
-			"http://localhost:8789";
+		const baseUrl = controlPlaneUrl();
 		const isRealMode = import.meta.env.VITE_CHAT_MODE === "real";
 
 		if (!apiKey || !isRealMode) {
+			if (isRealMode && !apiKey) {
+				console.warn(
+					"[chat] VITE_CHAT_MODE=real but VITE_API_KEY is unset — live events disabled, using the mock event stream. Mint a key (POST /api/me/api-key) and set VITE_API_KEY.",
+				);
+			}
 			events.enterMockMode();
 			return () => events.disconnect();
 		}

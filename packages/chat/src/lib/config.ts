@@ -16,7 +16,11 @@ export interface DemoModeConfig {
 export interface RealModeConfig {
   /** API key for @agent-coordinator/sdk. Required in real mode. */
   apiKey: string;
-  /** Base URL of the control-plane worker. Defaults to the SDK default. */
+  /**
+   * Base URL of the control-plane worker. When unset, the SDK stores resolve it
+   * via `controlPlaneUrl()` (http://localhost:8789 in dev, the deployed worker
+   * in prod). The SDK itself has no default — a URL is always passed explicitly.
+   */
   baseUrl?: string;
   /** Repo "owner/name" passed to the adapter. */
   repo?: string;

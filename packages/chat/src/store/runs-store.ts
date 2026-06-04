@@ -1,5 +1,5 @@
 import type { ApproveRunInput, RunRow } from "@agent-coordinator/sdk";
-import { AgentCoordinator } from "@agent-coordinator/sdk";
+import { getSdkClient } from "../lib/sdk.js";
 import { create } from "zustand";
 import { persist, subscribeWithSelector } from "zustand/middleware";
 import { DEMO_RUNS } from "../lib/demo-data.js";
@@ -54,14 +54,6 @@ function mapDemoRuns(): RunRow[] {
 		createdAt: new Date().toISOString(),
 		updatedAt: new Date().toISOString(),
 	}));
-}
-
-function getSdkClient(): AgentCoordinator | null {
-	const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
-	const url =
-		(import.meta.env.VITE_BASE_URL as string | undefined) || undefined;
-	if (!apiKey) return null;
-	return new AgentCoordinator({ apiKey, url });
 }
 
 function upsertRun(runs: RunRow[], run: RunRow): RunRow[] {

@@ -10,13 +10,17 @@ import { AuditResource } from "./audit.js";
 import { GithubResource } from "./github.js";
 import { ModelsResource } from "./models.js";
 
-const DEFAULT_URL = "https://agent-coordinator.kevin-c73.workers.dev";
-
 export interface ClientOptions {
   /** x-api-key minted via /api/auth/api-key/create. Required. */
   apiKey: string;
-  /** Base URL — defaults to the deployed worker. */
-  url?: string;
+  /**
+   * Control-plane base URL — REQUIRED. There is no default deployment: the
+   * caller must say which control plane to talk to (e.g. http://localhost:8789
+   * for local dev, or your own deployed worker). Forcing this prevents a
+   * misconfigured client from silently sending traffic to the wrong
+   * environment (e.g. a local dev session talking to production).
+   */
+  url: string;
   /** Custom fetch implementation (useful for tests / non-standard runtimes). */
   fetch?: typeof fetch;
 }
@@ -70,7 +74,13 @@ export class AgentCoordinator {
       );
     }
     this.apiKey = opts.apiKey;
-    this.url = (opts.url ?? DEFAULT_URL).replace(/\/+$/, "");
+    if (!opts.url) {
+      throw new Error(
+        "AgentCoordinator: url is required — pass the control-plane base URL " +
+          "(e.g. http://localhost:8789 for local dev, or your deployed worker).",
+      );
+    }
+    this.url = opts.url.replace(/\/+$/, "");
     this._fetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
     this._runPrompt = opts._runPrompt;
 

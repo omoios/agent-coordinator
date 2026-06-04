@@ -1,5 +1,5 @@
 import type { UsageSummary } from "@agent-coordinator/sdk";
-import { AgentCoordinator } from "@agent-coordinator/sdk";
+import { getSdkClient } from "../lib/sdk.js";
 import { create } from "zustand";
 
 export interface UsageStoreState {
@@ -12,14 +12,6 @@ export interface UsageStoreState {
 
 function isRealMode(): boolean {
 	return import.meta.env.VITE_CHAT_MODE === "real";
-}
-
-function getSdkClient(): AgentCoordinator | null {
-	const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
-	const url =
-		(import.meta.env.VITE_BASE_URL as string | undefined) || undefined;
-	if (!apiKey) return null;
-	return new AgentCoordinator({ apiKey, url });
 }
 
 export const useUsageStore = create<UsageStoreState>((set) => ({

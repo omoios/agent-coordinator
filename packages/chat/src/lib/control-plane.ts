@@ -9,9 +9,13 @@
 export function controlPlaneUrl(): string {
   const fromEnv = import.meta.env.VITE_BASE_URL as string | undefined;
   if (fromEnv) return fromEnv.replace(/\/+$/, "");
-  return import.meta.env.DEV
-    ? "http://localhost:8789"
-    : "https://agent-coordinator.kevin-c73.workers.dev";
+  if (import.meta.env.DEV) return "http://localhost:8789";
+  // Production builds MUST set VITE_BASE_URL at build time. There is no default
+  // deployment — falling back to a hardcoded worker would silently send every
+  // request to the wrong environment. Fail loudly instead of guessing.
+  throw new Error(
+    "VITE_BASE_URL is required for non-dev builds — set it to your control-plane origin at build time.",
+  );
 }
 
 export class ApiError extends Error {

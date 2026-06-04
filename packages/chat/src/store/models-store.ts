@@ -6,8 +6,7 @@ import type {
 } from "@agent-coordinator/sdk";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { getChatConfig } from "../lib/config.js";
-import { controlPlaneUrl } from "../lib/control-plane.js";
+import { requireSdkClient } from "../lib/sdk.js";
 import { DEMO_MODEL_DEFAULTS, DEMO_PROVIDER_KEYS } from "../lib/demo-data.js";
 
 const DEMO_MODE = import.meta.env.VITE_CHAT_MODE !== "real";
@@ -47,14 +46,7 @@ function getDemoDefaults(): ModelDefaults {
 }
 
 function getSdkClient(): AgentCoordinator {
-  const { real } = getChatConfig();
-  if (!real.apiKey) {
-    throw new Error("Real mode requires VITE_API_KEY to load model settings");
-  }
-  return new AgentCoordinator({
-    apiKey: real.apiKey,
-    url: real.baseUrl ?? controlPlaneUrl(),
-  });
+  return requireSdkClient("load model settings");
 }
 
 export const useModelsStore = create<ModelsStoreState>()(

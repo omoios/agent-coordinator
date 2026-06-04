@@ -1,5 +1,5 @@
 import type { SecretSummary } from "@agent-coordinator/sdk";
-import { AgentCoordinator } from "@agent-coordinator/sdk";
+import { getSdkClient } from "../lib/sdk.js";
 import { create } from "zustand";
 import { persist, subscribeWithSelector } from "zustand/middleware";
 import { DEMO_SECRETS } from "../lib/demo-data.js";
@@ -31,14 +31,6 @@ function mapDemoSecrets(): SecretSummary[] {
 		repoName: null,
 		excludedRepos: null,
 	}));
-}
-
-function getSdkClient(): AgentCoordinator | null {
-	const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
-	const url =
-		(import.meta.env.VITE_BASE_URL as string | undefined) || undefined;
-	if (!apiKey) return null;
-	return new AgentCoordinator({ apiKey, url });
 }
 
 function upsertSecret(
