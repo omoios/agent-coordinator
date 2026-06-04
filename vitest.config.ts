@@ -13,7 +13,7 @@ export default defineWorkersConfig(async () => {
 
   return {
     test: {
-      exclude: [...configDefaults.exclude, 'packages/**', '.sisyphus/**'],
+      exclude: [...configDefaults.exclude, 'packages/**', '.sisyphus/**', 'tools/**'],
       // Ensures the PG schema exists once before the suite (idempotent no-op
       // against an already-migrated DB). Runs in Node, not the worker isolate.
       globalSetup: ['./test/helpers/pg-global-setup.ts'],
