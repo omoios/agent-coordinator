@@ -159,13 +159,15 @@ CLI: `void init | deploy | db generate|push|migrate | secret put | mcp`. Env: de
 Grounded in the code, prioritized. (See `.sisyphus/plans/server-modernization-plan.md` + `docs/design/agent-architecture-review/`.)
 
 - **pg schema can't migrate from scratch** (Local development gotcha 3) — blocks fresh-machine `pg:migrate:local` and new CI Neon-branch provisioning. Fix path: a NEW forward migration that reorders/adds the `github_installation` unique constraint idempotently (never edit applied files), or formalize "clone, don't replay" for provisioning.
-- **Platform events backend missing** — `packages/chat` ships an `EventsClient` for `GET /api/events/ws`, but there is no `OrgEventsDO` and no route (`src/do/` has only `session-do.ts`). Real-time / cross-tab updates are inert until built (Modernization Phase 3).
+- **Platform events backend EXISTS** (previously listed missing) — `OrgEventsDO` (`src/do/org-events-do.ts`) is implemented, exported (`src/index.ts`), and bound as `ORG_EVENTS` (wrangler.jsonc v2 migration); `GET /api/events/ws` is live. Real-time / cross-tab updates work with an API key.
 - **Cron is wired but gated off** — fires `0 2 * * *` via `export default { fetch, scheduled: handleRepoImageCron }`, but no-ops unless `REPO_IMAGE_CRON_ENABLED="1"` (its `repo_images`/`session_snapshots` data layer isn't provisioned in D1 or PG yet).
-- **Usage/billing backend missing** — no `/api/usage`; `settings/models` + `settings/usage` are empty in real mode (Modernization Phase 5).
+- **`/api/usage` EXISTS** (previously listed missing) — `agent_runs` roll-up served from `src/index.ts`; `settings/usage` + `settings/models` show real data with an API key.
 - **OpenAPI/SDK not schema-first** — routes are hand-written Hono; `src/openapi.ts` (699 lines) is dead/unserved; no Zod→OpenAPI generation (Modernization Phases 1–2).
 - **Void migration barely started** — only `routes/{index,health,api/config,health/db}.ts`; the 2700-line `src/index.ts` Hono app is still the entry (`wrangler main`). Phases 2–7 of the Void plan unstarted.
 - **GitHub OAuth real-data flow** — unblocked by the pg pool fix but unverified; needs a real sign-in at `http://localhost:5174`. Until then `/account` + `/repos` have no live data locally.
 - **Design-pack slices** (`.claude/skills/`: governing-agent-runs, agent-run-contract, provider-adapter-contract, tenant-data-boundary, environment-profiles) are checklists + starter artifacts, **not wired into the build**.
+- **E2E / browser-test harness is in place.** `packages/chat` has Playwright E2E (`packages/chat/e2e/`, mock mode, `npm run test:e2e`), Vitest-4 browser mode + visual regression (`npm run test:browser`), and a generated-spec tool at `tools/test-gen/` (`npm run test-gen -- smoke|capture|gen ...`; `npm run test-gen:setup` to install). **GOTCHA:** the app is Void-SSR'd, so a Playwright test must wait for hydration before interacting (`packages/chat/e2e/hydration.ts`) — a click/type before hydration is a silent no-op (NOT a trusted-event incompatibility).
+- **dev:real prod-leak footguns fixed** — the SDK requires an explicit `url` (no hardcoded prod default), chat stores resolve via `controlPlaneUrl()`, and `dev:local --real` pins/​warns on `VITE_BASE_URL`/`VITE_API_KEY` (see `.opencode/rules/browser-testing.md`).
 
 ## Deeper references (load on demand)
 
