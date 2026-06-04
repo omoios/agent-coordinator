@@ -10,7 +10,10 @@
     "dev:real": "VITE_CHAT_MODE=real vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run --project unit",
+    "test:browser": "vitest run --project browser",
+    "test:visual:update": "vitest run --project browser --update",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@agent-coordinator/assistant-adapter": "file:../assistant-adapter",
@@ -54,16 +57,21 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
+    "@playwright/test": "^1.60.0",
     "@tailwindcss/vite": "^4.3.0",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.2",
+    "@vitest/browser-playwright": "^4.1.8",
     "happy-dom": "^20.9.0",
+    "playwright": "^1.60.0",
     "tailwindcss": "^4.3.0",
     "typescript": "^5.5.3",
     "vite": "^8.0.0",
-    "vitest": "^3.1.3"
+    "vitest": "^4.1.8",
+    "vitest-browser-react": "^2.2.0"
   }
 }
