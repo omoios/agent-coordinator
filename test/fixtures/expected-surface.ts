@@ -165,6 +165,9 @@ export const RESERVED_SYSTEM_KEYS = [
   "PYTHONUNBUFFERED",
   "ENVIRONMENT_SETUP_COMMANDS",
   "ENVIRONMENT_BASE_IMAGE",
+  // Internal control-plane preference (org default model), persisted as a
+  // tenant_secret but dropped from sandbox env so it never leaks as a literal var.
+  "__MODEL_DEFAULT__",
 ] as const;
 
 /**

@@ -60,6 +60,12 @@ export const RESERVED_SYSTEM_KEYS = new Set([
   // rather than smuggling code-executing setup commands into the sandbox.
   "ENVIRONMENT_SETUP_COMMANDS",
   "ENVIRONMENT_BASE_IMAGE",
+  // Internal control-plane preference, not a secret and not a sandbox env var.
+  // Persisted as an org-scoped tenant_secret by PUT /api/models/defaults (see
+  // MODEL_DEFAULT_SECRET_KEY in src/index.ts). Reserve it so the org-scope row is
+  // DROPPED here rather than leaking a literal __MODEL_DEFAULT__ var into every
+  // sandbox the org spawns. (No system var supplies it, so it's simply removed.)
+  "__MODEL_DEFAULT__",
 ]);
 
 /**

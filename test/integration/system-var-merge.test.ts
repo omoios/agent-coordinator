@@ -45,6 +45,9 @@ describe("system-var merge — reserved-key taxonomy (the keys the merge protect
         // gate — never user secrets.
         "ENVIRONMENT_SETUP_COMMANDS",
         "ENVIRONMENT_BASE_IMAGE",
+        // Internal control-plane preference (org default model) — dropped from
+        // sandbox env so it never leaks as a literal var.
+        "__MODEL_DEFAULT__",
       ].sort(),
     );
   });

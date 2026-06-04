@@ -147,7 +147,11 @@ app.use("*", async (c, next) => {
     preflight.headers.append("Vary", "Origin");
     return preflight;
   }
-  c.header("Vary", "Origin", { append: true });
+  // Don't mutate a WebSocket-upgrade (101) response — c.header() re-creates the
+  // Response, which can drop the upgrade. Mirror the trace-id middleware guard.
+  if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
+    c.header("Vary", "Origin", { append: true });
+  }
 });
 
 app.get("/", (c) => {
@@ -1653,6 +1657,9 @@ app.put("/api/models/defaults", async (c) => {
     return c.json({ error: "defaultModel is required and must be a non-empty string" }, 400);
   }
   const defaultModel = body.defaultModel.trim();
+  if (defaultModel.length > 256) {
+    return c.json({ error: "defaultModel must be at most 256 characters" }, 400);
+  }
 
   const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const secretRepo = createSecretRepo(db);
@@ -1714,6 +1721,9 @@ app.post("/api/provider-keys", async (c) => {
   }
   if (typeof body.apiKey !== "string" || body.apiKey.length === 0) {
     return c.json({ error: "apiKey is required and must be a string" }, 400);
+  }
+  if (body.apiKey.length > 8192) {
+    return c.json({ error: "apiKey must be at most 8192 characters" }, 400);
   }
   const provider = body.provider.trim().toLowerCase();
   const keyName = PROVIDER_KEY_NAMES[provider];
@@ -1796,7 +1806,9 @@ app.get("/api/secrets", async (c) => {
       },
       listOptions,
     );
-    return c.json(secrets);
+    // Hide internal control-plane preference keys (e.g. __MODEL_DEFAULT__) — they
+    // are config, not user secrets, and are managed via their own endpoints.
+    return c.json(secrets.filter((s) => s.key !== MODEL_DEFAULT_SECRET_KEY));
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return c.json({ error: msg }, 500);
@@ -1810,6 +1822,12 @@ app.put("/api/secrets/:key", async (c) => {
   if (scopeError) return scopeError;
   const roleError = await requireCapability(c, "secret", "create");
   if (roleError) return roleError;
+
+  // Internal control-plane config keys can only be set via their own endpoint
+  // (e.g. PUT /api/models/defaults), never the generic user-secret path.
+  if (c.req.param("key") === MODEL_DEFAULT_SECRET_KEY) {
+    return c.json({ error: "Reserved key. Use PUT /api/models/defaults." }, 400);
+  }
 
   let body: { value: string; excluded_repos?: string[] };
   try {
