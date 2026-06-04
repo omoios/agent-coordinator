@@ -26,12 +26,14 @@ Commits: `58f4931` (additive-mount prep + WS streaming guard), `9c7a4bb` (securi
 The app FUNCTIONS; these are real remaining gaps. None is a core-flow bug — they are
 backend/data-plane/product/deploy scope.
 
-### Bounded (frontend-ish, doable next)
-- **Message rehydration on session re-entry.** Re-opening an existing session (e.g. a run from the
-  Runs list → `/?sessionId=`) shows a BLANK thread — the SPA never calls `GET /api/sessions/:id/messages`
-  and `ensureSession` wipes on id change. Fix: on entry, fetch prior messages + render them instead of
-  wiping. Needs an SDK "list messages" surface + a history→assistant-ui-parts mapper. (`pages/index.tsx`,
-  the runtime, `packages/sdk`.)
+### Bounded frontend ✅ DONE
+- ~~Message rehydration on session re-entry.~~ **DONE (`42f7ec9`).** Re-opening an existing real-mode
+  session now reconstructs the full prior conversation from the persisted DO event log: SDK
+  `Session.messages()/messageEvents()/history()` + a drift-free `eventRow→StreamEvent` mapper reusing
+  the adapter's `AssistantPartsBuilder`; `reconstructThreadMessages` builds user+assistant turns
+  (events-less message → user turn only, never fabricated); rehydrate effect is mutually exclusive
+  with auto-send. 5 unit tests. **No bounded frontend items remain** — everything below is
+  backend/data-plane/product/deploy scope.
 
 ### Backend / data-plane (multi-week or blocked)
 - **Run review diff / summary / test-plan / eval-results.** Honest empty states today because
