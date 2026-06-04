@@ -1,0 +1,1 @@
+../../.opencode/rules/browser-testing.md

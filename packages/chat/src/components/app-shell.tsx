@@ -266,7 +266,10 @@ export function AppShell({ active, title, actions, fullHeight, children }: AppSh
           {actions && <div className="ml-auto flex items-center gap-2">{actions}</div>}
         </header>
 
-        <main className={cn("min-w-0 flex-1", fullHeight && "min-h-0 overflow-hidden")}>
+        <main
+          data-testid={active ? `page-${active}` : undefined}
+          className={cn("min-w-0 flex-1", fullHeight && "min-h-0 overflow-hidden")}
+        >
           {children}
         </main>
       </SidebarInset>

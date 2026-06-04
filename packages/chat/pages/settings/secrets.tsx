@@ -470,6 +470,7 @@ export default function SecretsPage() {
 				<SheetContent
 					side="right"
 					className="w-full overflow-y-auto sm:max-w-md"
+					data-testid="add-secret-sheet"
 				>
 					<SheetHeader>
 						<SheetTitle>Add secret</SheetTitle>
