@@ -30,6 +30,23 @@ import { isProductionBlockedDebugAction } from "../lib/debug-action-gate";
 import { pushOrgEvent } from "../lib/push-org-event";
 import { EventTypes } from "../schemas/platform-event";
 
+import { DoAgentController } from "../lib/controller/controller-impl";
+import type { DoAgentControllerDeps } from "../lib/controller/controller-impl";
+import { DoEventBroadcaster } from "../lib/controller/do-broadcast-sink";
+import { FakeProvider } from "../lib/sandbox/fake-provider";
+import { EchoCodingAgent } from "../lib/agent/echo-coding-agent";
+import {
+  DisruptingProvider,
+  DisruptingCodingAgent,
+  DisruptingEventSink,
+} from "../lib/ports/disruptor";
+import type { AgentEvent } from "../lib/agent/coding-agent";
+import type { EventSink } from "../lib/controller/event-sink";
+import type { SandboxProvider } from "../lib/sandbox/provider";
+import type { CodingAgent } from "../lib/agent/coding-agent";
+import { parseRunContract } from "../contracts/agent-run-contract";
+import type { AgentRunContract } from "../contracts/agent-run-contract";
+
 
 // ── Constants ────────────────────────────────────────────────────────────────
 const EXECUTION_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
@@ -128,6 +145,13 @@ export class SessionDO implements DurableObject {
   // durable flush. Resets on DO restart; never authoritative — pure diagnostics.
   private flushAttempts = 0;
   private lastFlushStatus: string | null = null;
+
+  // ── Controller-mode runtime ──────────────────────────────────────────────
+  // When SANDBOX_RUNTIME === "controller", the message loop routes through a
+  // DoAgentController with in-memory fakes instead of a real Modal sandbox.
+  // Prod path is untouched (the flag is absent in production).
+  private controllerRuntime: DoAgentController | null = null;
+  private disruptionSeams: Set<string> = new Set();
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -323,6 +347,19 @@ export class SessionDO implements DurableObject {
       INSERT OR IGNORE INTO sandbox_state (id, status, last_heartbeat, last_activity)
       VALUES ('default', 'pending', 0, 0)
     `);
+  }
+
+  // ── Controller-mode gate ─────────────────────────────────────────────────
+
+
+  // Controller-mode override (test-only; set via __set_runtime_mode).
+  // When true, controller branches activate even without the env flag,
+  // so a single test can drive controller mode without affecting the
+  // whole vitest pool.
+  #forceControllerMode = false;
+
+  private isControllerMode(): boolean {
+    return this.env.SANDBOX_RUNTIME === "controller" || this.#forceControllerMode;
   }
 
   // ── Keepalive (hibernation-safe) ──────────────────────────────────────────
@@ -1088,6 +1125,38 @@ export class SessionDO implements DurableObject {
               headers: { "Content-Type": "application/json" },
             });
           }
+          if (action === "__set_disruption") {
+            // Dev/test-only (hard-gated to local). Records which seams
+            // the controller-mode factory should wrap with Disrupting*
+            // wrappers. Parse a JSON body like:
+            //   { seams: ["provider.create", "sink.append"] }
+            const body = await request
+              .json<{ seams?: string[] }>()
+              .catch(() => ({}) as { seams?: string[] });
+            if (Array.isArray(body.seams)) {
+              this.disruptionSeams = new Set(body.seams);
+            } else {
+              this.disruptionSeams = new Set();
+            }
+            return new Response(JSON.stringify({ success: true, seams: [...this.disruptionSeams] }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (action === "__set_runtime_mode") {
+            // Dev/test-only (hard-gated to local). Toggles controller mode
+            // at the DO level so a single test can drive the controller
+            // path without setting SANDBOX_RUNTIME globally in vitest bindings.
+            const body = await request
+              .json<{ mode?: string }>()
+              .catch(() => ({}) as { mode?: string });
+            this.#forceControllerMode = body.mode === "controller";
+            return new Response(JSON.stringify({
+              success: true,
+              mode: this.#forceControllerMode ? "controller" : "modal",
+            }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
           // Standard POST routes (only if no action param matched above)
           if (segments.length === 1 && segments[0] === "messages") {
             const body = await request.json<{
@@ -1568,6 +1637,170 @@ export class SessionDO implements DurableObject {
     this.processMessageQueue();
   }
 
+
+  // ── Controller-mode runtime ──────────────────────────────────────────────
+
+  /**
+   * Build a DoAgentController wired to in-memory fakes, optionally wrapped
+   * with Disrupting* wrappers for the seams recorded via __set_disruption.
+   */
+  /**
+   * Build the AgentRunContract for controller-mode runs from the session row.
+   * Single source for #ensureControllerRun's startRun (the contract must be
+   * built identically wherever the controller needs one).
+   */
+  #buildContract(session: SessionInfo): AgentRunContract {
+    return parseRunContract({
+      tenantId: session.organization_id || "local",
+      workspaceId: `${session.repo_owner || "local"}/${session.repo_name || "workspace"}`,
+      runId: session.id,
+      repo: {
+        id: `${session.repo_owner}/${session.repo_name}`,
+        fullName: `${session.repo_owner}/${session.repo_name}`,
+        baseBranch: session.base_branch || "main",
+        workingBranch: `agent/${session.id}`,
+      },
+      environment: {
+        id: session.environment_profile_id || "local-env",
+        name: "local",
+        profileId: session.environment_profile_id || "local-profile",
+      },
+      model: {
+        gateway: "litellm" as const,
+        baseUrl: "http://localhost:4000",
+        defaultRoute: session.model || "openai/gpt-4o",
+        allowedRoutes: [session.model || "openai/gpt-4o"],
+      },
+      policy: {
+        maxRuntimeSeconds: 3600,
+        maxSpendCents: null,
+      },
+      observability: {
+        traceId: this.correlation?.trace_id ?? `local-${session.id}`,
+      },
+    });
+  }
+
+  #buildController(): DoAgentController {
+    const session = this.getSession();
+    if (!session) throw new Error("no session — cannot build controller");
+
+    // Bind persistEvent + broadcastToClients so controller events land on the
+    // frontend broadcast path (same channel processSandboxEvent uses for sandbox
+    // events). Wrapping with DisruptingEventSink lets a test force a sink.append
+    // failure and observe fail-closed behavior.
+    let sink: EventSink = new DoEventBroadcaster(
+      (e) => this.persistEvent(e),
+      (m) => this.broadcastToClients(m),
+    );
+    if (this.disruptionSeams.has("sink.append")) {
+      sink = new DisruptingEventSink(sink, { failAppend: true });
+    }
+
+    let provider: SandboxProvider = new FakeProvider();
+    if (this.disruptionSeams.has("provider.create")) {
+      provider = new DisruptingProvider(provider, ["create"]);
+    }
+
+    let agent: CodingAgent = new EchoCodingAgent();
+    if (this.disruptionSeams.has("agent.error")) {
+      // throwMidStream (not errorMidStream): an ungraceful agent failure must
+      // surface fail-closed at the DO — the prompt pump rejects, the message is
+      // marked failed, and execution_complete{success:false} is broadcast. A
+      // graceful errorMidStream would stream an `error` event and still complete
+      // the success path, which is NOT what the agent.error seam asserts.
+      agent = new DisruptingCodingAgent(agent, { throwMidStream: true });
+    }
+
+    return new DoAgentController({ provider, agent, sink });
+  }
+
+  /**
+   * Idempotent run-init for the controller. Survives hibernation: if the
+   * controller was lost (in-memory #runs empty), rebuild it and re-run
+   * startRun — the FakeProvider is idempotent and the new handle replaces
+   * the old one. The event sink is fresh each time (not persisted), so a
+   * true eviction loses the event log; in practice miniflare never evicts
+   * (tested at the constructor level), so this is a defense against a
+   * production edge case that would require a snapshot-restore relay anyway.
+   */
+  async #ensureControllerRun(): Promise<DoAgentController> {
+    if (!this.controllerRuntime) {
+      this.controllerRuntime = this.#buildController();
+      const session = this.getSession();
+      if (!session) throw new Error("no session for run start");
+      const contract = this.#buildContract(session);
+      await this.controllerRuntime.startRun(contract);
+    }
+    return this.controllerRuntime;
+  }
+
+  /**
+   * Async prompt drain for controller mode. Pumps a pending message through
+   * the controller's agent → sink → broadcast pipeline.
+   *
+   * Launched via ctx.waitUntil from the sync processMessageQueue guard;
+   * the isProcessing() single-flight guard prevents concurrent drains.
+   */
+  async #drainControllerPrompt(
+    messageId: string,
+    content: string,
+    session: SessionInfo,
+  ): Promise<void> {
+    try {
+      const ctrl = await this.#ensureControllerRun();
+      this.log.info("controller.prompt.start", {
+        message_id: messageId,
+        model: session.model ?? null,
+      });
+
+      // controller.prompt() streams AgentEvents into the sink, which the
+      // DoEventBroadcaster relays onto the DO's persist+broadcast path.
+      // The for-await drains the entire stream before returning.
+      await ctrl.prompt(session.id, content, session.model ?? null);
+
+      this.log.info("controller.prompt.complete", { message_id: messageId });
+      this.clearProcessingMessage();
+      this.reconcileSessionStatusAfterExecution(true);
+      this.broadcastToClients({
+        type: "processing_status",
+        isProcessing: false,
+        messageId,
+      });
+      // Durable run snapshot + platform event (mirrors processSandboxEvent
+      // execution_complete path). Best-effort; waitUntil keeps the DO alive
+      // until the flush settles, never blocks the event stream.
+      this.ctx.waitUntil(this.flushRunToPostgres("completed"));
+      this.ctx.waitUntil(this.pushRunStatusChanged("completed", {
+        messageId,
+      }));
+    } catch (err) {
+      this.log.error("controller.prompt.failed", {
+        message_id: messageId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      this.markMessageFailed(messageId,
+        err instanceof Error ? err.message : "controller prompt failed");
+      this.broadcastToClients({
+        type: "execution_complete",
+        success: false,
+        reason: "error",
+        messageId,
+      });
+      this.broadcastToClients({
+        type: "processing_status",
+        isProcessing: false,
+        messageId,
+      });
+      // Durable run snapshot on failure too (mirrors the execution_complete
+      // branch in processSandboxEvent).
+      this.ctx.waitUntil(this.flushRunToPostgres("failed"));
+      this.ctx.waitUntil(this.pushRunStatusChanged("failed", {
+        messageId,
+      }));
+      this.processMessageQueue();
+    }
+  }
   // ── FIFO Message Queue ──────────────────────────────────────────────────
 
   /**
@@ -1581,10 +1814,14 @@ export class SessionDO implements DurableObject {
       return;
     }
 
-    // Skip if no sandbox socket connected
-    const sandboxSockets = this.ctx.getWebSockets("sandbox");
-    if (sandboxSockets.length === 0) {
-      return;
+    // Skip if no sandbox socket connected — unless in controller mode,
+    // where the controller IS the sandbox and no WS is expected.
+    let sandboxSockets: WebSocket[] = [];
+    if (!this.isControllerMode()) {
+      sandboxSockets = this.ctx.getWebSockets("sandbox");
+      if (sandboxSockets.length === 0) {
+        return;
+      }
     }
 
     // Get the oldest pending message (FIFO — ORDER BY created_at ASC LIMIT 1)
@@ -1622,9 +1859,25 @@ export class SessionDO implements DurableObject {
       messageId,
     });
 
-    // Send prompt to sandbox bridge
+    // Get the session for model info (both controller + sandbox paths need it)
     const session = this.getSession();
 
+    // ── Controller-mode dispatch ──────────────────────────────────────
+    // Route through DoAgentController with fakes instead of the sandbox WS.
+    // waitUntil keeps the DO alive until the async prompt drain completes;
+    // the isProcessing() guard prevents a second concurrent drain.
+    if (this.isControllerMode() && session) {
+      this.log.info("controller.dispatch", {
+        message_id: messageId,
+        author_id: authorId,
+      });
+      this.ctx.waitUntil(
+        this.#drainControllerPrompt(messageId, content, session),
+      );
+      return;
+    }
+
+    // ── Sandbox-mode dispatch (production path) ────────────────────────
     this.log.info("prompt.start", {
       message_id: messageId,
       author_id: authorId,
@@ -2127,6 +2380,30 @@ export class SessionDO implements DurableObject {
     try {
       const session = this.getSession();
       if (!session) {
+        return;
+      }
+
+      // ── Controller-mode spawn ────────────────────────────────────────
+      // When SANDBOX_RUNTIME === "controller", skip Modal entirely and
+      // use the in-process DoAgentController with fakes. No network, no
+      // sandbox, no credentials — pure local feedback loop.
+      if (this.isControllerMode()) {
+        this.sql.exec(
+          "UPDATE sandbox_state SET status = 'spawning', created_at = unixepoch('subsecond') WHERE id = 'default'",
+        );
+        this.broadcastToClients({ type: "sandbox_status", status: "spawning" });
+
+        await this.#ensureControllerRun();
+
+        this.sql.exec(
+          "UPDATE sandbox_state SET status = 'ready' WHERE id = 'default'",
+        );
+        this.broadcastToClients({ type: "sandbox_status", status: "ready" });
+
+        this.log.info("sandbox.spawn.controller_ready", {
+          session_id: session.id,
+        });
+        this.processMessageQueue();
         return;
       }
 

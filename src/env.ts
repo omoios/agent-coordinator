@@ -71,4 +71,8 @@ export type Env = {
   // (/api/governance/*, /api/providers/*). Used only when MODEL_GATEWAY=bifrost.
   BIFROST_BASE_URL?: string;
   BIFROST_API_KEY?: string;
+  // "controller" → routes spawn + message loop through the decoupled port
+  // layer (DoAgentController with fakes) instead of the real Modal sandbox
+  // path. Dev/test only; absent in production.
+  SANDBOX_RUNTIME?: string;
 };
