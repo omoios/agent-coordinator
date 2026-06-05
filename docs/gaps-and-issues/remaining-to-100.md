@@ -45,14 +45,17 @@ backend/data-plane/product/deploy scope.
 - **Start "Env" + "Mode" selectors are cosmetic.** Selecting "read-only" does NOT constrain the agent.
   Real wiring = the **agent-run-contract `policy` block** (Slice 6) threaded into the run (data-plane
   + a product decision on enforcement). Until then, hide or wire the contract.
-- **Remaining "coming soon" CTAs — need NEW backends (+ product decisions on behavior):** Runs
-  "Export report" / "Fork run", Run review "Rerun Tests", Secret "Test connection" / "View usage",
-  Repo "Auto-detect setup" (the environment-profiles autodiscovery slice), Org settings rows. None
-  has an existing backend method to wire (unlike Secret enable/disable, now shipped — see below); each
-  is a feature + a product call.
-- **Secret enable/disable: ✅ DONE (`e5d413e`).** Was a "coming soon" toast; now a real
-  `PUT /api/secrets/:key/status` route + SDK `setStatus`/`disable`/`enable` + UI toggle + status badge,
-  route test 6/6. ("Test connection"/"View usage" stay honest — no backend exists.)
+- **Runs "Export report" + "Fork run": ✅ DONE (`1474e90`).** Export downloads a real markdown report
+  (RunRow overview + summary/changed-files/edit-content via `deriveRunActivity`, honest-empty where no
+  data); Fork creates a new session with the run's repo + original task and re-runs it (reuses the
+  pendingPrompt mechanism; honest `/start?repo=` fallback). New `run-report.ts` + 8 tests.
+- **Secret enable/disable: ✅ DONE (`e5d413e`).** Real `PUT /api/secrets/:key/status` route + SDK
+  `setStatus`/`disable`/`enable` + UI toggle + status badge, route test 6/6.
+- **Remaining "coming soon" CTAs — genuinely need NEW backends + product specs (no existing method to
+  wire):** Run review "Rerun Tests" (live Modal re-run), Secret "Test connection" (provider probe),
+  Secret "View usage" (per-secret usage tracking), Repo "Auto-detect setup" (environment-profiles
+  autodiscovery slice), Org "Retention Policy" / "Security". Each is a feature + a product call; some
+  need the data plane.
 
 ### Product / deploy decisions (need the user)
 - **Single-tenant `VITE_API_KEY` model.** Build-time baked key; sign-in is cookie-based with no runtime
@@ -63,10 +66,12 @@ backend/data-plane/product/deploy scope.
 
 ## Bottom line
 
-Chat is **functioning + streaming + honest + regression-guarded**, and the dominant "feels incomplete"
-surfaces (run-review empty panels, session re-entry blank thread, secret-disable toast) are now closed
-with **real data**. Every **bounded, unblocked, verifiable** item is done. Literal "100%" now requires
-only: the sandbox agent emitting structured test/eval data + the agent-run-contract policy (data-plane),
-the remaining feature backends (Export/Fork/Rerun/Test-connection/View-usage/auto-detect/org — each a
-feature + product call), and the deploy/multi-tenant decisions. None is autonomously completable from
-the control plane; they need the live data plane or your prioritization.
+Chat is **functioning + streaming + honest + regression-guarded**, and every **bounded, unblocked,
+verifiable** item is now done with **real data** — run-review real activity + correct diffs, session
+re-entry rehydration, secret enable/disable, run Export + Fork. Full gate green (sdk 51, adapter 23,
+chat 155, root 72/771, typecheck + mock e2e clean) on `integration/known-gaps-7` (HEAD `1474e90`).
+Literal "100%" now requires ONLY work that is not autonomously completable from the control plane:
+the sandbox agent emitting structured test/eval data + the agent-run-contract policy (data-plane,
+needs a Modal run to verify); the remaining feature backends (Rerun/Test-connection/View-usage/
+auto-detect/Retention/Security — each a feature + product spec); and the deploy/multi-tenant decisions.
+These need the live data plane or your prioritization.
