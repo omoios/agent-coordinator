@@ -36,6 +36,7 @@ const CONTRACT_FILES = [
   "secret.ts",
   "environment.ts",
   "run.ts",
+  "usage.ts",
 ];
 
 interface FieldDef {

@@ -1,7 +1,8 @@
 import type { RunRow } from "@agent-coordinator/sdk";
-import { useEffect, useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell, PageBody } from "@/components/app-shell";
-import { Badge } from "@/components/ui/badge";
+import { RunStatusBadge, mapRunStatus } from "@/components/run-status-badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -19,43 +20,18 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { setChatMode } from "@/lib/config";
 import {
   DEMO_REPOS,
   DEMO_RUNS,
   DEMO_SUGGESTED_TASKS,
-  type RunStatus,
 } from "@/lib/demo-data";
 import { useReposStore } from "@/store/repos-store";
 import { useRunsStore } from "@/store/runs-store";
+import { useSessionsStore } from "@/store/sessions-store";
 
 const ENVS = ["dev", "staging", "production"];
 const MODES = ["read-only", "suggest patch", "draft PR"];
-
-function statusBadge(status: RunStatus) {
-  switch (status) {
-    case "failed":
-      return <Badge variant="destructive">{status}</Badge>;
-    case "running":
-    case "awaiting approval":
-      return <Badge variant="outline">{status}</Badge>;
-    default:
-      return (
-        <Badge variant="secondary" className="text-emerald-500">
-          {status}
-        </Badge>
-      );
-  }
-}
-
-function mapRunStatus(status: string): RunStatus {
-  if (status === "awaiting_approval") return "awaiting approval";
-  if (status === "pr_opened" || status === "pr_created") return "PR opened";
-  if (status === "running") return "running";
-  if (status === "passed") return "passed";
-  if (status === "completed") return "completed";
-  if (status === "failed") return "failed";
-  return "completed";
-}
 
 export default function StartPage() {
   const { runs: storeRuns, fetchRuns } = useRunsStore();
@@ -64,11 +40,67 @@ export default function StartPage() {
   const [repo, setRepo] = useState("");
   const [env, setEnv] = useState("staging");
   const [mode, setMode] = useState("draft PR");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
+    const abort = new AbortController();
     fetchRuns();
     fetchRepos();
+    return () => {
+      abort.abort();
+    };
   }, [fetchRuns, fetchRepos]);
+
+  // Honest fork fallback: when a run can't be re-run inline (its original task
+  // couldn't be recovered) the Runs page sends the user here with `?repo=` so
+  // the repo is preselected and they only need to (re)type the task.
+  useEffect(() => {
+    const preselect = new URLSearchParams(window.location.search).get("repo");
+    if (preselect) setRepo(preselect);
+  }, []);
+
+  const handleStart = useCallback(async () => {
+    if (!task.trim()) {
+      setSubmitError("Please describe what the agent should do");
+      return;
+    }
+    setSubmitting(true);
+    setSubmitError(null);
+
+    try {
+      const isReal = import.meta.env.VITE_CHAT_MODE === "real";
+      const titleSuffix = mode !== "draft PR" ? ` [${mode}]` : "";
+      const envSuffix = env !== "staging" ? ` (${env})` : "";
+      const fullTitle = `${task}${envSuffix}${titleSuffix}`;
+
+      if (isReal) {
+        if (!repo) {
+          setSubmitError("Please select a repository");
+          setSubmitting(false);
+          return;
+        }
+        const session = await useSessionsStore
+          .getState()
+          .createSession({ title: fullTitle, repo });
+        await session.start();
+        // Hand the typed task to the chat across the full-page navigation. The
+        // chat reads + clears this on mount and auto-sends it as the first turn.
+        window.sessionStorage.setItem(`ac:start-prompt:${session.id}`, task.trim());
+        setChatMode("real", { sessionId: session.id, title: fullTitle, repo });
+        window.location.href = `/?sessionId=${session.id}`;
+      } else {
+        const session = await useSessionsStore
+          .getState()
+          .createSession({ title: fullTitle });
+        window.location.href = `/?sessionId=${session.id}`;
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed to start task";
+      setSubmitError(message);
+      setSubmitting(false);
+    }
+  }, [task, repo, env, mode]);
 
   const displayRepos = useMemo(() => {
     const isReal = import.meta.env.VITE_CHAT_MODE === "real";
@@ -83,6 +115,13 @@ export default function StartPage() {
       lastTask: undefined,
     }));
   }, [storeRepos]);
+
+  // Real mode with no connected repos: the repo select would be an empty,
+  // dead-end dropdown that fails submit. Surface a path to onboarding instead.
+  const noRepos = useMemo(
+    () => import.meta.env.VITE_CHAT_MODE === "real" && displayRepos.length === 0,
+    [displayRepos],
+  );
 
   const displayRuns = useMemo(() => {
     const isReal = import.meta.env.VITE_CHAT_MODE === "real";
@@ -119,57 +158,87 @@ export default function StartPage() {
             className="min-h-32 text-base"
           />
 
-          <div className="flex flex-wrap items-end justify-center gap-4 text-left">
-            <div className="grid gap-1.5">
-              <Label className="text-xs text-muted-foreground">Repo</Label>
-              <Select value={repo} onValueChange={setRepo}>
-                <SelectTrigger className="w-56">
-                  <SelectValue placeholder="Select a repo" />
-                </SelectTrigger>
-                <SelectContent>
-                  {displayRepos.map((r) => (
-                    <SelectItem key={r.id} value={r.fullName}>
-                      {r.fullName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          {noRepos ? (
+            <div className="rounded-md border border-border/60 bg-muted/30 p-6 text-left">
+              <p className="text-sm font-medium">No connected repositories</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Connect a GitHub repository before the agent can start working.
+              </p>
+              <Button asChild className="mt-4">
+                <a href="/onboarding/github">Connect GitHub</a>
+              </Button>
             </div>
+          ) : (
+            <div className="flex flex-wrap items-end justify-center gap-4 text-left">
+              <div className="grid gap-1.5">
+                <Label className="text-xs text-muted-foreground">Repo</Label>
+                <Select value={repo} onValueChange={setRepo}>
+                  <SelectTrigger className="w-56">
+                    <SelectValue placeholder="Select a repo" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {displayRepos.map((r) => (
+                      <SelectItem key={r.id} value={r.fullName}>
+                        {r.fullName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
-            <div className="grid gap-1.5">
-              <Label className="text-xs text-muted-foreground">Env</Label>
-              <Select value={env} onValueChange={setEnv}>
-                <SelectTrigger className="w-40">
-                  <SelectValue placeholder="Select env" />
-                </SelectTrigger>
-                <SelectContent>
-                  {ENVS.map((e) => (
-                    <SelectItem key={e} value={e}>
-                      {e}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <div className="grid gap-1.5">
+                <Label className="text-xs text-muted-foreground">Env</Label>
+                <Select value={env} onValueChange={setEnv}>
+                  <SelectTrigger className="w-40">
+                    <SelectValue placeholder="Select env" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ENVS.map((e) => (
+                      <SelectItem key={e} value={e}>
+                        {e}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid gap-1.5">
+                <Label className="text-xs text-muted-foreground">Mode</Label>
+                <Select value={mode} onValueChange={setMode}>
+                  <SelectTrigger className="w-44">
+                    <SelectValue placeholder="Select mode" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {MODES.map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {m}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="flex flex-col items-center gap-2">
+                <Button
+                  size="lg"
+                  onClick={handleStart}
+                  disabled={submitting || !task.trim()}
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Starting…
+                    </>
+                  ) : (
+                    "Start task"
+                  )}
+                </Button>
+                {submitError && (
+                  <p className="text-sm text-destructive">{submitError}</p>
+                )}
+              </div>
             </div>
-
-            <div className="grid gap-1.5">
-              <Label className="text-xs text-muted-foreground">Mode</Label>
-              <Select value={mode} onValueChange={setMode}>
-                <SelectTrigger className="w-44">
-                  <SelectValue placeholder="Select mode" />
-                </SelectTrigger>
-                <SelectContent>
-                  {MODES.map((m) => (
-                    <SelectItem key={m} value={m}>
-                      {m}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <Button size="lg">Start task</Button>
-          </div>
+          )}
         </section>
 
         <section className="space-y-3">
@@ -220,7 +289,9 @@ export default function StartPage() {
                 >
                   <span className="w-24 shrink-0 text-muted-foreground">{run.time}</span>
                   <span className="flex-1 truncate font-medium">{run.task}</span>
-                  <span className="shrink-0">{statusBadge(run.status)}</span>
+                  <span className="shrink-0">
+                    <RunStatusBadge status={run.status} />
+                  </span>
                   <span className="w-16 shrink-0 text-right tabular-nums text-muted-foreground">
                     {run.cost}
                   </span>

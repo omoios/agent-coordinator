@@ -4,7 +4,7 @@ How to ship every part of this repo, and the `acdeploy` CLI that orchestrates it
 
 For the **first-time** Modal ⇄ control-plane handshake and the hard-won Modal
 gotchas (WSS callbacks, `ALLOWED_CONTROL_PLANE_HOSTS`, model availability), read
-[`deployment-guide.md`](./deployment-guide.md) — this doc is the day-to-day
+[`getting-started.md`](./getting-started.md) — this doc is the day-to-day
 "push it up" runbook and assumes that one-time setup is done.
 
 ## The deployable units
@@ -62,7 +62,7 @@ acdeploy <control-plane | modal | chat | all> [flags]
 surfaces in seconds, and the **billable Modal image build runs last** so a typo
 in an earlier target never triggers it. For *redeploys* there is no hard artifact
 dependency between units — the control-plane ⇄ Modal handshake is one-time
-secret/config (see `deployment-guide.md`).
+secret/config (see `getting-started.md`).
 
 ### Preflight
 
@@ -100,7 +100,7 @@ login deep inside a 10-minute Modal build:
 ### modal (data plane)
 
 1. `pip install modal && modal setup`
-2. Create secrets (see `packages/modal-infra/README.md` and `deployment-guide.md`):
+2. Create secrets (see `packages/modal-infra/README.md` and `getting-started.md`):
    ```bash
    modal secret create internal-api \
      MODAL_API_SECRET=<same as the Worker's> \

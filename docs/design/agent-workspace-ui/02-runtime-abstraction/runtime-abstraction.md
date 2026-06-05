@@ -1,5 +1,7 @@
 # Runtime Abstraction
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 ## What it is
 
 The runtime abstraction is the **seam between the UI and the backend**. The UI

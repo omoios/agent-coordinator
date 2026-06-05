@@ -1,6 +1,8 @@
 # Agent notes: 4-security — security-review (Agent 4): API keys, secrets/BYOK, auth, sandbox trust, redaction, audit
 
-# Security Review — agent-coordinator vs design pack (Agent 4)
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
+## Security Review — agent-coordinator vs design pack (Agent 4)
 
 ## 1. Credential principle (pack 03-api-keys/api-key-system-design.md, api-key-spawn-flow.md "platform API key must not enter the sandbox"; 04-secrets-byok-litellm/byok-and-litellm.md)
 

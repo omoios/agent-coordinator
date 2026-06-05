@@ -9,20 +9,33 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
+import { isBillingEnabled } from "@/lib/config";
 import { DEMO_USAGE } from "@/lib/demo-data";
-import { useRunsStore } from "@/store/runs-store";
+import { useUsageStore } from "@/store/usage-store";
 
 export default function UsagePage() {
-	const { runs: storeRuns, fetchRuns } = useRunsStore();
+	// Two distinct concerns: the billing feature flag (real-mode launch gate) and
+	// mock/demo display. In mock/demo mode we always show DEMO_USAGE regardless of
+	// the billing flag — the redirect/null-return only applies in real mode.
+	const billingEnabled = isBillingEnabled();
+	const isReal = import.meta.env.VITE_CHAT_MODE === "real";
+	const { summary, fetchUsage } = useUsageStore();
 
 	useEffect(() => {
-		fetchRuns();
-	}, [fetchRuns]);
+		// Mock/demo mode: always render DEMO_USAGE, no redirect, no API call.
+		if (!isReal) return;
+		// Real mode: billing is hidden until launch — bounce direct visitors home.
+		if (!billingEnabled) {
+			window.location.replace("/");
+			return;
+		}
+		fetchUsage();
+	}, [billingEnabled, isReal, fetchUsage]);
 
 	const display = useMemo(() => {
 		const isReal = import.meta.env.VITE_CHAT_MODE === "real";
 		if (!isReal) return DEMO_USAGE;
-		if (storeRuns.length === 0) {
+		if (!summary) {
 			return {
 				month: "Current month",
 				totals: [],
@@ -30,32 +43,37 @@ export default function UsagePage() {
 				byKey: [],
 			};
 		}
-		
-		const totalSpend = storeRuns.reduce((s, r) => s + r.modelSpendUsd, 0);
-		const totalRuntime = storeRuns.reduce((s, r) => s + (r.runtimeMs ?? 0), 0);
-		const repoMap = new Map<string, { spend: number; runs: number }>();
-		for (const r of storeRuns) {
-			const repo = `${r.repoOwner}/${r.repoName}`;
-			const entry = repoMap.get(repo) ?? { spend: 0, runs: 0 };
-			entry.spend += r.modelSpendUsd;
-			entry.runs += 1;
-			repoMap.set(repo, entry);
-		}
+
 		return {
 			month: "Current month",
 			totals: [
-				{ label: "Agent runs", value: String(storeRuns.length) },
-				{ label: "Sandbox runtime", value: `${Math.round(totalRuntime / 60000)}m` },
-				{ label: "Estimated model spend", value: `$${totalSpend.toFixed(2)}` },
+				{ label: "Agent runs", value: String(summary.totals.runs) },
+				{
+					label: "Sandbox runtime",
+					value: `${Math.round(summary.totals.runtimeMs / 60000)}m`,
+				},
+				{
+					label: "Estimated model spend",
+					value: `$${summary.totals.modelSpendUsd.toFixed(2)}`,
+				},
 			],
-			byRepo: Array.from(repoMap.entries()).map(([name, v]) => ({
-				name,
-				spend: `$${v.spend.toFixed(2)}`,
-				runs: v.runs,
+			byRepo: summary.byRepo.map((row) => ({
+				name: row.repo,
+				spend: `$${row.modelSpendUsd.toFixed(2)}`,
+				runs: row.runs,
 			})),
-			byKey: [],
+			byKey: summary.byKey.map((row) => ({
+				name: row.name ?? (row.apiKeyId ? row.apiKeyId : "Human (no key)"),
+				spend: `$${row.modelSpendUsd.toFixed(2)}`,
+				runs: row.runs,
+			})),
 		};
-	}, [storeRuns]);
+	}, [summary]);
+
+	// Hooks above always run (stable order); render nothing while the redirect
+	// effect bounces a direct visitor home. Only real mode without billing is
+	// gated — mock/demo always renders DEMO_USAGE (incl. the byKey breakdown).
+	if (!billingEnabled && isReal) return null;
 
 	return (
 		<AppShell active="usage" title="Usage">

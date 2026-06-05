@@ -31,7 +31,7 @@ function toHex(buf: ArrayBuffer): string {
 }
 
 /** Build a `Bearer <ts>.<hmac>` token for an outbound call to Modal. */
-export async function generateModalToken(secret: string): Promise<string> {
+export async function generateModalToken(secret: string | undefined): Promise<string> {
   if (!secret) throw new Error("MODAL_API_SECRET not configured");
   const timestamp = String(Date.now());
   const key = await importKey(secret);

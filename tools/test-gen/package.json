@@ -1,0 +1,27 @@
+{
+  "name": "ab-pw-testgen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "capture": "tsx scripts/orchestrate.ts capture",
+    "gen": "tsx scripts/orchestrate.ts gen",
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "heal": "tsx scripts/orchestrate.ts heal",
+    "report": "playwright show-report",
+    "codegen": "playwright codegen",
+    "smoke": "tsx scripts/orchestrate.ts smoke",
+    "signals": "tsx scripts/orchestrate.ts signals",
+    "gate": "tsx scripts/orchestrate.ts gate",
+    "setup": "bash scripts/setup.sh"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.60.0",
+    "typescript": "^5.6.0",
+    "tsx": "^4.19.0"
+  }
+}

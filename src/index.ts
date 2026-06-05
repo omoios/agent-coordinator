@@ -1,21 +1,37 @@
 import { Hono } from "hono";
-import type { Context } from "hono";
+import type { Context, Handler } from "hono";
 import { cors } from "hono/cors";
-import { eq, and, desc, asc, sql } from "drizzle-orm";
+import { eq, and, desc, sql, gte, lte, ilike, or } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
-import { resolveContext } from "./lib/resolve-context";
+import { resolveContext, resolveSessionAndDo } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
-import { createAuditLogger, AuditActions, buildApprovalGrantedAudit } from "./lib/audit";
+import { createAuditLogger, AuditActions } from "./lib/audit";
 import { isLocalDevEnvironment } from "./lib/debug-action-gate";
 import { withPgDb } from "./db/pg/client";
 import { getPgDb } from "./db/pg/pool";
-import { agentRuns, agentRunEvents, agentRunApprovals, environmentProfile } from "./db/pg/schema";
+import { environmentProfile, agentRuns } from "./db/pg/schema";
 import { user, organization, member, team, session as sessionTable, invitation, account, apikey } from "./db/pg/auth-schema";
 import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
-import { auditLog, githubInstallation, installationRepository } from "./db/pg/app-schema";
+import { auditLog, githubInstallation, installationRepository, providerUsage } from "./db/pg/app-schema";
 import { SessionDO } from "./do/session-do";
+import { handleRepoImageCron } from "./cron/repo-image-build";
+import type { Env as CronEnv } from "./env";
+import { OrgEventsDO } from "./do/org-events-do";
+import { pushOrgEvent } from "./lib/push-org-event";
+import { EventTypes } from "./schemas/platform-event";
 import { createSecretRepo, parseRepoSlug, parseExcludedRepos, type ScopeType } from "./lib/secret-repo";
-import { owner as ownerRole, admin as adminRole, member as memberRole } from "./lib/permissions";
+import {
+  requireAuth,
+  requireCapability,
+  callerRoleGrants,
+  type Bindings,
+  type Variables,
+} from "./lib/route-auth";
+// Migrated /api/runs handlers (Void file-routes). Bodies live in routes/api/runs/*;
+// mounted onto the Hono app below since wrangler's entry is still this file.
+import { GET as runsList } from "../routes/api/runs/index";
+import { GET as runGet } from "../routes/api/runs/[id]";
+import { POST as runApproval } from "../routes/api/runs/[id]/approval";
 import {
   createEnvironmentRepo,
   EnvironmentConflictError,
@@ -27,6 +43,7 @@ import type { ValidationReport } from "./lib/environment-confidence";
 import { generateModalToken, verifyModalToken } from "./lib/modal-auth";
 import { modalEndpointUrl } from "./lib/modal";
 import { isRepoEntitled } from "./lib/repo-entitlement";
+import { listOrgInstallations } from "./lib/installation-repos";
 import { getInstallation, listInstallationRepositories } from "./lib/github-app-client";
 import { verifyGithubSignature, handleGithubWebhookEvent } from "./lib/github-webhook";
 import {
@@ -37,7 +54,6 @@ import {
   hasScopes,
   scopeGrantableByRole,
   type Scopes,
-  type PrincipalKind,
 } from "./lib/require-scope";
 import {
   validateSelfMintRestrictions,
@@ -53,63 +69,13 @@ import {
   withCorrelationHeaders,
   type CorrelationContext,
 } from "./lib/correlation";
+import { buildOpenApiDocument, docsHtml } from "./openapi-document";
 
-export { SessionDO };
+export { SessionDO, OrgEventsDO };
 
-type Bindings = {
-  BETTER_AUTH_SECRET: string;
-  BETTER_AUTH_URL: string;
-  RESEND_API_KEY: string;
-  GITHUB_CLIENT_ID: string;
-  GITHUB_CLIENT_SECRET: string;
-  SESSION_DO: DurableObjectNamespace;
-  ENCRYPTION_KEY: string;
-  ALLOW_LOCAL_ORIGIN?: string;
-  /** Comma-separated list of origins allowed by the browser-facing CORS layer. */
-  ALLOWED_ORIGINS?: string;
-  /** Cloudflare Hyperdrive -> Postgres (pg0 locally, Neon in prod). */
-  HYPERDRIVE: Hyperdrive;
-  /** Modal data-plane base URL + shared HMAC secret — environment validation job. */
-  MODAL_API_URL?: string;
-  MODAL_API_SECRET?: string;
-  /** LiteLLM proxy base URL (local: http://localhost:4000; prod: hosted). */
-  LITELLM_BASE_URL?: string;
-  /** LiteLLM admin key used to mint run-scoped virtual keys. */
-  LITELLM_MASTER_KEY?: string;
-  /** "1" → strip raw BYOK provider keys from the sandbox (gateway end-state). */
-  LITELLM_STRIP_BYOK?: string;
-  // GitHub App — used by the entitlement Setup + webhook routes (Worker-side).
-  GITHUB_APP_ID?: string;
-  GITHUB_APP_PRIVATE_KEY?: string;
-  /** Hardcoded clone PAT (pre-App path); bypasses the App resolver in doSpawn. */
-  GITHUB_CLONE_TOKEN?: string;
-  GITHUB_WEBHOOK_SECRET?: string;
-  /** Shadow ("log-only") vs hard "enforce" for repo entitlement. Default shadow. */
-  ENTITLEMENT_ENFORCE?: string;
-};
-
-type Variables = {
-  userId: string;
-  organizationId: string;
-  // The active team for the request. Populated by requireAuth from the auth
-  // session's activeTeamId (wired at both the Bearer fast-path and the
-  // full-session resolveContext call sites); null when the principal has no
-  // active team. Flows into team-scoped secret resolution. A stale/revoked
-  // activeTeamId fail-closes (403) on the full-session path. See
-  // docs/design/secrets-and-environments.
-  teamId?: string | null;
-  correlation: CorrelationContext;
-  log: Logger;
-  // Set by requireAuth: the principal kind and (for api-key principals) the
-  // verified scopes. requireScope() reads these. null scopes = grandfathered.
-  principalKind: PrincipalKind;
-  scopes: Scopes;
-  // The verified api-key id when the principal is an api-key, else null. Threaded
-  // into the run record so cost/attribution resolves to the key, not just the org.
-  // Also the lookup key for the key's policy (api_key_policy in Postgres), loaded
-  // lazily at the spawn gate — see enforceKeyPolicy in the session-create handler.
-  apiKeyId: string | null;
-};
+// Bindings + Variables now live in ./lib/route-auth (shared with the migrated
+// Void file-routes). Imported above. The ORG_EVENTS binding (OrgEventsDO hub,
+// added for goal 1) is declared there.
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -152,15 +118,20 @@ app.use("*", async (c, next) => {
   });
 });
 
-// Browser CORS — opt-in by listing origins in ALLOWED_ORIGINS. Server-to-
-// server callers (no Origin header) are unaffected. The default falls back
-// to the Vite dev server so local development works out of the box.
+// Browser CORS — opt-in by listing origins in ALLOWED_ORIGINS (wrangler.jsonc
+// vars; comma-separated, cumulative across dev + prod). Server-to-server
+// callers (no Origin header) are unaffected. The default keeps the Vite dev
+// servers working out of the box; production origins MUST be added to the
+// ALLOWED_ORIGINS var (see wrangler.jsonc) or the deployed frontend is blocked.
 app.use("*", async (c, next) => {
   const allowed = (c.env.ALLOWED_ORIGINS ?? "http://localhost:5173,http://localhost:5174")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  return cors({
+  // Hono's cors() short-circuits OPTIONS preflights with a 204 Response (it does
+  // not call next()), so we must RETURN its result. For non-OPTIONS it streams
+  // through next() and we get undefined back.
+  const preflight = await cors({
     origin: (origin) => (allowed.includes(origin) ? origin : null),
     allowHeaders: ["Content-Type", "x-api-key", "Authorization"],
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -168,6 +139,19 @@ app.use("*", async (c, next) => {
     credentials: true,
     maxAge: 600,
   })(c, next);
+  // Always advertise that the response varies by Origin so a shared cache (CDN,
+  // browser) never serves an Allow-Origin computed for one origin to another.
+  // Hono's cors() already appends this for matched, credentialed configs; we set
+  // it explicitly so the guarantee holds even on the disallowed-origin path.
+  if (preflight instanceof Response) {
+    preflight.headers.append("Vary", "Origin");
+    return preflight;
+  }
+  // Don't mutate a WebSocket-upgrade (101) response — c.header() re-creates the
+  // Response, which can drop the upgrade. Mirror the trace-id middleware guard.
+  if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
+    c.header("Vary", "Origin", { append: true });
+  }
 });
 
 app.get("/", (c) => {
@@ -177,6 +161,18 @@ app.get("/", (c) => {
 app.get("/health", (c) => {
   return c.json({ status: "ok" });
 });
+
+// Schema-first OpenAPI document, generated from the Zod contracts in
+// src/contracts/ (the same source the generated SDK types come from). The
+// server URL is derived from the request so the spec is correct in any env.
+app.get("/openapi.json", (c) => {
+  const url = new URL(c.req.url);
+  const serverUrl = `${url.protocol}//${url.host}`;
+  return c.json(buildOpenApiDocument(serverUrl));
+});
+
+// Scalar-rendered reference UI for the spec above (CDN, no build step).
+app.get("/docs", (c) => c.html(docsHtml("/openapi.json")));
 
 // Public, unauthenticated capability probe. The frontend reads this on load to
 // decide which sign-in options to surface, so the sign-in page stays usable
@@ -225,218 +221,15 @@ app.all("/api/auth/*", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 
   return auth.handler(c.req.raw);
 });
 
-async function requireAuth(
-  c: Context<{ Bindings: Bindings; Variables: Variables }>,
-): Promise<Response | undefined> {
-  // Try API key first (x-api-key header). API keys carry a referenceId (userId)
-  // and optional metadata.organizationId so service callers can target a specific org.
-  const apiKeyHeader = c.req.header("x-api-key");
-  if (apiKeyHeader) {
-    try {
-      const auth = createAuth({
-        HYPERDRIVE: c.env.HYPERDRIVE,
-        BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
-        BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
-        RESEND_API_KEY: c.env.RESEND_API_KEY,
-        GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
-        GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
-        ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
-        ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
-      });
-      const verify = (auth.api as unknown as {
-        verifyApiKey(p: { body: { key: string } }): Promise<{
-          valid: boolean;
-          error: { code: string; message?: string } | null;
-          key: {
-            id: string;
-            referenceId: string;
-            metadata: Record<string, unknown> | string | null;
-            permissions?: Record<string, string[]> | string | null;
-          } | null;
-        }>;
-      }).verifyApiKey;
-      const result = await verify({ body: { key: apiKeyHeader } });
-      if (result?.valid && result.key) {
-        const userId = result.key.referenceId;
-        let metadata: Record<string, unknown> = {};
-        if (result.key.metadata) {
-          metadata = typeof result.key.metadata === "string"
-            ? JSON.parse(result.key.metadata)
-            : result.key.metadata;
-        }
-        const orgIdFromKey = typeof metadata.organizationId === "string"
-          ? metadata.organizationId
-          : undefined;
-
-        const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-        let resolvedOrgId: string | undefined = orgIdFromKey;
-        if (resolvedOrgId) {
-          const m = await db.query.member.findFirst({
-            where: and(eq(member.userId, userId), eq(member.organizationId, resolvedOrgId)),
-          });
-          if (!m) {
-            return c.json({ error: "API key org membership revoked" }, 403);
-          }
-        } else {
-          const fallback = await db.query.member.findFirst({
-            where: eq(member.userId, userId),
-          });
-          if (!fallback) {
-            return c.json({ error: "API key has no associated organization" }, 403);
-          }
-          resolvedOrgId = fallback.organizationId;
-        }
-        // Verified key scopes (null/absent → grandfathered full access).
-        let scopes: Scopes = null;
-        if (result.key.permissions) {
-          scopes =
-            typeof result.key.permissions === "string"
-              ? (JSON.parse(result.key.permissions) as Record<string, string[]>)
-              : result.key.permissions;
-        }
-        c.set("userId", userId);
-        c.set("organizationId", resolvedOrgId);
-        c.set("principalKind", "apiKey");
-        c.set("scopes", scopes);
-        c.set("apiKeyId", result.key.id);
-        // Key restrictions/limits are NOT read here — they live in Postgres
-        // (api_key_policy) and are loaded lazily at the spawn gate, only when a
-        // run actually targets a repo/environment. Keeps this per-request path
-        // free of a PG round-trip.
-        return;
-      }
-    } catch {
-      // verifyApiKey threw — fall through to other auth methods
-    }
-  }
-
-  // Try Bearer token first (faster, no external calls)
-  const authorization = c.req.header("Authorization");
-  if (authorization?.startsWith("Bearer ")) {
-    try {
-      const tokenValue = authorization.slice(7);
-      const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-      const sessionRow = await db.query.session.findFirst({
-        where: eq(sessionTable.token, tokenValue),
-      });
-      if (sessionRow && sessionRow.expiresAt > new Date()) {
-        const orgId = (sessionRow as { activeOrganizationId?: string | null }).activeOrganizationId;
-        const teamId = (sessionRow as { activeTeamId?: string | null }).activeTeamId;
-        try {
-          const ctx = await resolveContext(c.env, sessionRow.userId, orgId, teamId);
-          c.set("userId", ctx.userId);
-          c.set("organizationId", ctx.organizationId);
-          c.set("teamId", ctx.teamId ?? null);
-          c.set("principalKind", "user");
-          c.set("scopes", null);
-          c.set("apiKeyId", null);
-          return;
-        } catch { /* fall through to full auth */ }
-      }
-    } catch {
-      // Token lookup failed — fall through to full auth
-    }
-  }
-
-  const auth = createAuth({
-    HYPERDRIVE: c.env.HYPERDRIVE,
-    BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
-    BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
-    RESEND_API_KEY: c.env.RESEND_API_KEY,
-    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
-    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
-    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
-    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
-  });
-  type AuthSessionData = {
-    user: { id: string };
-    session: Record<string, unknown>;
-  };
-  let authSession: AuthSessionData | null = await auth.api.getSession({
-    headers: c.req.raw.headers,
-  });
-  if (!authSession) {
-    const authorization = c.req.header("Authorization");
-    if (authorization?.startsWith("Bearer ")) {
-      const tokenValue = authorization.slice(7);
-      const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-      const sessionRow = await db.query.session.findFirst({
-        where: eq(sessionTable.token, tokenValue),
-      });
-      if (sessionRow && sessionRow.expiresAt > new Date()) {
-        authSession = { user: { id: sessionRow.userId }, session: sessionRow };
-      }
-    }
-  }
-  if (!authSession) return c.json({ error: "Unauthorized" }, 401);
-
-  try {
-    const ctx = await resolveContext(
-      c.env,
-      authSession.user.id,
-      (authSession.session as { activeOrganizationId?: string | null }).activeOrganizationId,
-      (authSession.session as { activeTeamId?: string | null }).activeTeamId,
-    );
-    c.set("userId", ctx.userId);
-    c.set("organizationId", ctx.organizationId);
-    c.set("teamId", ctx.teamId ?? null);
-    c.set("principalKind", "user");
-    c.set("scopes", null);
-    c.set("apiKeyId", null);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    c.get("log")?.error("auth.resolve.error", { error: msg });
-    return c.json(
-      { error: "Organization context invalid. Membership may have been revoked." },
-      403,
-    );
-  }
-}
-
-// Capability gate derived from the RBAC roles in lib/permissions.ts (single source
-// of truth). Runs AFTER requireAuth. Fails closed: no membership, unknown role, or a
-// role whose grant lacks `resource:action` => 403. Mirrors Better Auth role.authorize
-// (target-architecture.md §3.3) rather than a hardcoded per-route role list.
-const ROLE_STATEMENTS: Record<string, Record<string, readonly string[]>> = {
-  owner: ownerRole.statements,
-  admin: adminRole.statements,
-  member: memberRole.statements,
-};
-
-async function requireCapability(
-  c: Context<{ Bindings: Bindings; Variables: Variables }>,
-  resource: string,
-  action: string,
-): Promise<Response | undefined> {
-  const organizationId = c.get("organizationId");
-  const userId = c.get("userId");
-  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-  const membership = await db.query.member.findFirst({
-    where: and(eq(member.organizationId, organizationId), eq(member.userId, userId)),
-  });
-  const grants = membership ? ROLE_STATEMENTS[membership.role] : undefined;
-  if (!grants || !grants[resource]?.includes(action)) {
-    return c.json({ error: "insufficient_role", required: `${resource}:${action}` }, 403);
-  }
-  return undefined;
-}
-
-/** The caller's resolved org-role statement map (or undefined if no membership).
- *  Used to bound a human's minted-key scope by their role. */
-async function callerRoleGrants(
-  c: Context<{ Bindings: Bindings; Variables: Variables }>,
-): Promise<Record<string, readonly string[]> | undefined> {
-  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-  const membership = await db.query.member.findFirst({
-    where: and(eq(member.organizationId, c.get("organizationId")), eq(member.userId, c.get("userId"))),
-  });
-  return membership ? ROLE_STATEMENTS[membership.role] : undefined;
-}
+// requireAuth / requireCapability / callerRoleGrants / ROLE_STATEMENTS moved to
+// ./lib/route-auth so the migrated Void file-routes (routes/api/runs/*) share them.
 
 app.get("/api/me", async (c) => {
   const authError = await requireAuth(c);
@@ -569,6 +362,8 @@ app.post("/api/me/api-key", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 
   try {
@@ -671,6 +466,8 @@ function buildAuth(c: Context<{ Bindings: Bindings; Variables: Variables }>) {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 }
 
@@ -705,6 +502,7 @@ app.get("/api/me/github", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
   const userId = c.get("userId");
+  const organizationId = c.get("organizationId");
   const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const rows = await db
     .select({
@@ -715,14 +513,43 @@ app.get("/api/me/github", async (c) => {
     .from(account)
     .where(and(eq(account.userId, userId), eq(account.providerId, "github")))
     .limit(1);
-  if (rows.length === 0) return c.json({ linked: false });
+
+  // Org-scoped GitHub App installation summary. This is the control-plane's own
+  // source of truth (not the user's OAuth token), so the account page can show
+  // the org's GitHub connection even when no per-user OAuth link exists yet.
+  const installations = await listOrgInstallations(db, organizationId);
+  const installation =
+    installations.length > 0
+      ? {
+          installationId: installations[0].installationId,
+          accountLogin: installations[0].accountLogin,
+          repositorySelection: installations[0].repositorySelection,
+          repoCount: installations.reduce((n, i) => n + i.repos.length, 0),
+        }
+      : null;
+
+  if (rows.length === 0) return c.json({ linked: false, installation });
   const row = rows[0];
   return c.json({
     linked: true,
     accountId: row.accountId,
     scope: row.scope,
     expiresAt: row.expiresAt instanceof Date ? row.expiresAt.toISOString() : null,
+    installation,
   });
+});
+
+// GET /api/me/github/installations — the org's GitHub App installations and the
+// repositories they grant. Org-scoped (caller's resolved organizationId), reads
+// only the control-plane's own tables; never touches a user's OAuth token or the
+// live GitHub API. This is the seed→render path the /repos page uses to show the
+// org's connected repos without a per-user OAuth handshake.
+app.get("/api/me/github/installations", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const installations = await listOrgInstallations(db, c.get("organizationId"));
+  return c.json({ installations });
 });
 
 // GET /api/me/github/token — the decrypted GitHub token, for the owner to
@@ -788,50 +615,12 @@ app.post("/api/me/github/repos", async (c) => {
   }
 });
 
-// ── DO Route Helper — resolves session + optionally checks auth ─────────────────
-// If the session exists in D1 (real session), requireAuth and verify org.
-// If the session doesn't exist (sandbox), allow passthrough (DO handles auth).
-
 /** Correlation for a session-scoped DO forward — enriches the request's
  *  trace with the session id so DO logs carry session_id. */
 function sessionCorrelation(
   c: Context<{ Bindings: Bindings; Variables: Variables }>,
 ): CorrelationContext {
   return { ...c.get("correlation"), session_id: c.req.param("id") };
-}
-
-async function resolveSessionAndDo(
-  c: Context<{ Bindings: Bindings; Variables: Variables }>,
-  sessionId: string,
-  requiredScope?: string,
-): Promise<
-  { doStub: DurableObjectStub; response: undefined } | { doStub: undefined; response: Response }
-> {
-  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-  const repo = createSessionRepo(db);
-  const sessionRow = await repo.getOrgBySessionId(sessionId);
-
-  if (sessionRow) {
-    const authError = await requireAuth(c);
-    if (authError) return { doStub: undefined, response: authError };
-    // Defense in depth: verify the authenticated user belongs to the session's org
-    const userOrgId = c.get("organizationId");
-    if (userOrgId !== sessionRow.organizationId) {
-      return { doStub: undefined, response: c.json({ error: "Session not found" }, 404) };
-    }
-    // api-key scope check (gated on a real session — sandbox handshakes carry no
-    // api-key principal and are grandfathered/allowed by requireScope).
-    if (requiredScope) {
-      const scopeError = requireScope(requiredScope)(c);
-      if (scopeError) return { doStub: undefined, response: scopeError };
-    }
-  }
-
-  const doId = sessionRow
-    ? `${sessionRow.organizationId}:${sessionId}`
-    : `sandbox:${sessionId}`;
-  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
-  return { doStub, response: undefined };
 }
 
 app.post("/api/sessions/:id/ws", async (c) => {
@@ -921,6 +710,145 @@ app.post("/api/sessions/:id/files", async (c) => {
   return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
+// Platform-events stream. A browser tab (or service caller) opens this to
+// receive live, org-scoped events (run.status_changed, session.created, …). The
+// connection is read-only: the OrgEventsDO only ever pushes to clients. Auth is
+// resolved INLINE (the requireAuth middleware conflicts with the WS upgrade),
+// matching the session-WS precedence: x-api-key (or ?key=) → Bearer → cookie.
+// The route's sole job is to resolve the caller's authoritative org and forward
+// the upgrade to that org's OrgEventsDO — addressing by `org:${orgId}` is what
+// gives tenant isolation (a caller can never reach another org's hub).
+app.get("/api/events/ws", async (c) => {
+  if (!c.env.ORG_EVENTS) {
+    return c.json({ error: "Platform events not available" }, 503);
+  }
+
+  const auth = createAuth({
+    HYPERDRIVE: c.env.HYPERDRIVE,
+    BETTER_AUTH_SECRET: c.env.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: c.env.BETTER_AUTH_URL,
+    RESEND_API_KEY: c.env.RESEND_API_KEY,
+    GITHUB_CLIENT_ID: c.env.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
+    ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
+    ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
+  });
+
+  let resolvedOrgId: string | undefined;
+
+  // 1. x-api-key (service callers) or ?key= (browsers can't set headers on the
+  //    WS upgrade). Header wins when both are present. Membership is re-checked
+  //    every connect so a revoked key/org can't keep streaming.
+  const apiKeyValue = c.req.header("x-api-key") ?? c.req.query("key");
+  if (apiKeyValue) {
+    try {
+      const verify = (auth.api as unknown as {
+        verifyApiKey(p: { body: { key: string } }): Promise<{
+          valid: boolean;
+          error: { code: string; message?: string } | null;
+          key: {
+            referenceId: string;
+            metadata: Record<string, unknown> | string | null;
+          } | null;
+        }>;
+      }).verifyApiKey;
+      const result = await verify({ body: { key: apiKeyValue } });
+      if (result?.valid && result.key) {
+        const userId = result.key.referenceId;
+        let metadata: Record<string, unknown> = {};
+        if (result.key.metadata) {
+          metadata =
+            typeof result.key.metadata === "string"
+              ? JSON.parse(result.key.metadata)
+              : result.key.metadata;
+        }
+        const orgIdFromKey =
+          typeof metadata.organizationId === "string"
+            ? metadata.organizationId
+            : undefined;
+
+        const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+        if (orgIdFromKey) {
+          const m = await db.query.member.findFirst({
+            where: and(eq(member.userId, userId), eq(member.organizationId, orgIdFromKey)),
+          });
+          if (!m) {
+            return c.json({ error: "API key org membership revoked" }, 403);
+          }
+          resolvedOrgId = orgIdFromKey;
+        } else {
+          const fallback = await db.query.member.findFirst({
+            where: eq(member.userId, userId),
+          });
+          if (!fallback) {
+            return c.json({ error: "API key has no associated organization" }, 403);
+          }
+          resolvedOrgId = fallback.organizationId;
+        }
+      }
+    } catch (e) {
+      // verifyApiKey threw — a transient infra error must NOT silently downgrade
+      // to a weaker credential path (cookie/Bearer resolves a different org).
+      // Fail closed (503, retryable) and log the error NAME only (never the key
+      // material). Mirrors the session-WS path below and requireAuth in
+      // src/lib/route-auth.ts.
+      const msg = e instanceof Error ? e.message : String(e);
+      c.get("log")?.error("auth.apiKey.error", { error: msg });
+      return c.json(
+        { error: "Authentication service unavailable. Retry your request." },
+        503,
+      );
+    }
+  }
+
+  // 2. Bearer / cookie fallback when x-api-key didn't resolve.
+  if (!resolvedOrgId) {
+    type AuthSessionData = {
+      user: { id: string };
+      session: Record<string, unknown>;
+    };
+    let authSession: AuthSessionData | null = await auth.api.getSession({
+      headers: c.req.raw.headers,
+    });
+    if (!authSession) {
+      const authorization = c.req.header("Authorization");
+      if (authorization?.startsWith("Bearer ")) {
+        const tokenValue = authorization.slice(7);
+        const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+        const sessionRow = await db.query.session.findFirst({
+          where: eq(sessionTable.token, tokenValue),
+        });
+        if (sessionRow && sessionRow.expiresAt > new Date()) {
+          authSession = { user: { id: sessionRow.userId }, session: sessionRow };
+        }
+      }
+    }
+    if (!authSession) return c.json({ error: "Unauthorized" }, 401);
+
+    const organizationId = (authSession.session as { activeOrganizationId?: string | null })
+      .activeOrganizationId;
+    try {
+      const ctx = await resolveContext(c.env, authSession.user.id, organizationId);
+      resolvedOrgId = ctx.organizationId;
+    } catch {
+      return c.json(
+        { error: "Organization context invalid. Membership may have been revoked." },
+        403,
+      );
+    }
+  }
+
+  if (!resolvedOrgId) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  // Forward the upgrade to the per-org events DO.
+  const doStub = c.env.ORG_EVENTS.get(c.env.ORG_EVENTS.idFromName(`org:${resolvedOrgId}`));
+  return doStub.fetch(c.req.raw);
+});
+
 app.get("/api/sessions/:id/ws", async (c) => {
   const sessionId = c.req.param("id");
 
@@ -928,7 +856,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
   // They authenticate through the SessionDO (token hash check), not the worker.
   const isSandbox = !!c.req.header("X-Sandbox-ID");
   if (isSandbox) {
-    // Look up the session in D1 to find the org ID so we route to the
+    // Look up the session in Postgres to find the org ID so we route to the
     // same DO as the client (ensuring messages can flow client → sandbox).
     const db = getPgDb(c.env.HYPERDRIVE.connectionString);
     const repo = createSessionRepo(db);
@@ -938,7 +866,7 @@ app.get("/api/sessions/:id/ws", async (c) => {
       const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
       return doStub.fetch(c.req.raw);
     }
-    // Fallback: route to sandbox:{sessionId} DO if no D1 session row
+    // Fallback: route to sandbox:{sessionId} DO if no Postgres session row
     const doId = `sandbox:${sessionId}`;
     const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
     return doStub.fetch(c.req.raw);
@@ -955,6 +883,8 @@ app.get("/api/sessions/:id/ws", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 
   let resolvedUserId: string | undefined;
@@ -1023,8 +953,17 @@ app.get("/api/sessions/:id/ws", async (c) => {
         resolvedUserId = userId;
         resolvedOrgId = candidateOrgId;
       }
-    } catch {
-      // verifyApiKey threw — fall through to other auth methods
+    } catch (e) {
+      // verifyApiKey threw — a transient infra error must NOT silently downgrade
+      // to a weaker credential path. Fail closed (503, retryable) and log the
+      // error NAME only (never the key material). Mirrors requireAuth in
+      // src/lib/route-auth.ts.
+      const msg = e instanceof Error ? e.message : String(e);
+      c.get("log")?.error("auth.apiKey.error", { error: msg });
+      return c.json(
+        { error: "Authentication service unavailable. Retry your request." },
+        503,
+      );
     }
   }
 
@@ -1091,6 +1030,27 @@ app.get("/api/sessions/:id/ws", async (c) => {
   return doStub.fetch(c.req.raw);
 });
 
+// Fatal-error report from the in-sandbox supervisor. Sandbox-authenticated: the
+// DO verifies the bridge token hash (same as the sandbox WS). Routed to the same
+// DO as the sandbox WS (org from session_index, fallback sandbox:{id}).
+app.post("/api/sessions/:id/sandbox-error", async (c) => {
+  const sessionId = c.req.param("id");
+  const auth = c.req.header("Authorization") ?? "";
+  const bodyText = await c.req.text();
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getOrgBySessionId(sessionId);
+  const doId = sessionRow
+    ? `${sessionRow.organizationId}:${sessionId}`
+    : `sandbox:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  return doStub.fetch("http://do/sandbox-error", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: auth },
+    body: bodyText,
+  });
+});
+
 app.get("/api/sessions", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
@@ -1104,11 +1064,26 @@ app.get("/api/sessions", async (c) => {
 });
 
 // ── Run History (T2) ────────────────────────────────────────────────────────
-// Tenant-scoped, durable run records flushed by the DO into Postgres (T1).
-// Org isolation is enforced in SQL (tenant_id = caller's org), so an out-of-org
-// principal sees nothing. `runs:read` gates scoped api-keys; grandfathered
-// (scope-less) keys and human principals pass per the require-scope contract.
-app.get("/api/runs", async (c) => {
+// The /api/runs handlers were migrated to Void file-routes (routes/api/runs/*,
+// Phase 2 of the Void migration). The control-plane entry is still this Hono app
+// (wrangler main = src/index.ts), so the Void exports are mounted here — the
+// handler bodies live in routes/, this file only wires them. defineHandler
+// returns a Hono-compatible (c) => Response handler, so registration is direct.
+// defineHandler returns a (c) => Response|unknown callable typed against Void's
+// CloudContext; cast to a plain Hono handler so it registers on this app (the
+// handlers re-narrow the context internally).
+type AppHandler = Handler<{ Bindings: Bindings; Variables: Variables }>;
+app.get("/api/runs", runsList as unknown as AppHandler);
+app.get("/api/runs/:id", runGet as unknown as AppHandler);
+app.post("/api/runs/:id/approval", runApproval as unknown as AppHandler);
+
+// ── Usage aggregation ───────────────────────────────────────────────────────
+// Org-scoped roll-up of the durable `agent_runs` records: totals + per-repo +
+// per-api-key. Read-derived from data that already exists — no billing invented.
+// Tenant isolation is enforced in SQL (tenant_id = caller's org) on every
+// aggregate, so an out-of-org principal sees nothing. `runs:read` gates scoped
+// keys (usage is a read view of runs); human + grandfathered keys pass.
+app.get("/api/usage", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;
   const scopeError = requireScope("runs:read")(c);
@@ -1117,146 +1092,83 @@ app.get("/api/runs", async (c) => {
   if (roleError) return roleError;
 
   const conn = c.env.HYPERDRIVE?.connectionString;
-  if (!conn) return c.json({ error: "Run store unavailable" }, 503);
+  if (!conn) return c.json({ error: "Usage store unavailable" }, 503);
 
   const organizationId = c.get("organizationId");
   try {
-    const rows = await withPgDb(conn, (db) =>
-      db
-        .select()
-        .from(agentRuns)
-        .where(eq(agentRuns.tenantId, organizationId))
-        .orderBy(desc(agentRuns.createdAt))
-        .limit(100),
-    );
-    return c.json(rows);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    c.get("log")?.error("runs.list.error", { error: msg });
-    return c.json({ error: "Failed to list runs" }, 502);
-  }
-});
+    const summary = await withPgDb(conn, async (db) => {
+      const tenant = eq(agentRuns.tenantId, organizationId);
 
-app.get("/api/runs/:id", async (c) => {
-  const authError = await requireAuth(c);
-  if (authError) return authError;
-  const scopeError = requireScope("runs:read")(c);
-  if (scopeError) return scopeError;
-  const roleError = await requireCapability(c, "run", "read");
-  if (roleError) return roleError;
-
-  const conn = c.env.HYPERDRIVE?.connectionString;
-  if (!conn) return c.json({ error: "Run store unavailable" }, 503);
-
-  const id = c.req.param("id");
-  const organizationId = c.get("organizationId");
-  try {
-    const result = await withPgDb(conn, async (db) => {
-      const runRows = await db
-        .select()
-        .from(agentRuns)
-        .where(and(eq(agentRuns.runId, id), eq(agentRuns.tenantId, organizationId)))
-        .limit(1);
-      const run = runRows[0];
-      if (!run) return null;
-      const events = await db
-        .select()
-        .from(agentRunEvents)
-        .where(eq(agentRunEvents.runId, id))
-        .orderBy(asc(agentRunEvents.seq));
-      const approvals = await db
-        .select()
-        .from(agentRunApprovals)
-        .where(eq(agentRunApprovals.runId, id))
-        .orderBy(desc(agentRunApprovals.createdAt));
-      return { ...run, events, approvals };
-    });
-    if (!result) return c.json({ error: "Run not found" }, 404);
-    return c.json(result);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    c.get("log")?.error("runs.get.error", { error: msg });
-    return c.json({ error: "Failed to fetch run" }, 502);
-  }
-});
-
-// Record a review decision on a run — the approval checkpoint (T6, wow #9).
-// Append-only: each call logs a decision, so the review history is auditable.
-// Tenant-scoped: the run must belong to the caller's org (else 404, no leak).
-const RUN_DECISIONS = ["approved", "changes_requested", "discarded"] as const;
-app.post("/api/runs/:id/approval", async (c) => {
-  const authError = await requireAuth(c);
-  if (authError) return authError;
-  const scopeError = requireScope("runs:write")(c);
-  if (scopeError) return scopeError;
-
-  const conn = c.env.HYPERDRIVE?.connectionString;
-  if (!conn) return c.json({ error: "Run store unavailable" }, 503);
-
-  let body: { decision?: string; comment?: string };
-  try {
-    body = await c.req.json();
-  } catch {
-    return c.json({ error: "Invalid JSON body" }, 400);
-  }
-  const decision = body.decision ?? "";
-  if (!(RUN_DECISIONS as readonly string[]).includes(decision)) {
-    return c.json({ error: "Invalid decision", allowed: RUN_DECISIONS }, 400);
-  }
-
-  const id = c.req.param("id");
-  const organizationId = c.get("organizationId");
-  try {
-    const result = await withPgDb(conn, async (db) => {
-      // Tenant-scoped existence check before recording — no cross-org writes.
-      const runRows = await db
-        .select({ runId: agentRuns.runId })
-        .from(agentRuns)
-        .where(and(eq(agentRuns.runId, id), eq(agentRuns.tenantId, organizationId)))
-        .limit(1);
-      if (!runRows[0]) return null;
-      const inserted = await db
-        .insert(agentRunApprovals)
-        .values({
-          runId: id,
-          tenantId: organizationId,
-          reviewerUserId: c.get("userId") ?? null,
-          reviewerApiKeyId: c.get("apiKeyId") ?? null,
-          decision,
-          comment: body.comment ?? null,
+      const totalsRows = await db
+        .select({
+          runs: sql<number>`count(*)::int`,
+          runtimeMs: sql<number>`coalesce(sum(${agentRuns.runtimeMs}), 0)::bigint`,
+          modelSpendUsd: sql<number>`coalesce(sum(${agentRuns.modelSpendUsd}), 0)::double precision`,
         })
-        .returning();
-      return inserted[0];
+        .from(agentRuns)
+        .where(tenant);
+
+      // "owner/name" grouping key; runs with no repo binding collapse to "unknown".
+      const repoKey = sql<string>`coalesce(${agentRuns.repoOwner} || '/' || ${agentRuns.repoName}, 'unknown')`;
+      const byRepoRows = await db
+        .select({
+          repo: repoKey,
+          runs: sql<number>`count(*)::int`,
+          runtimeMs: sql<number>`coalesce(sum(${agentRuns.runtimeMs}), 0)::bigint`,
+          modelSpendUsd: sql<number>`coalesce(sum(${agentRuns.modelSpendUsd}), 0)::double precision`,
+        })
+        .from(agentRuns)
+        .where(tenant)
+        .groupBy(repoKey)
+        .orderBy(desc(sql`coalesce(sum(${agentRuns.modelSpendUsd}), 0)`));
+
+      // Per-key roll-up. Left-join the apikey row only for the display name. The
+      // `api_key_id` already came from a run filtered to this org's `tenant_id`,
+      // so it is by construction one of the caller's own keys — name resolution
+      // cannot surface another tenant's key. (apikey has no org column; org lives
+      // in its metadata, so the run-level tenant filter is the isolation boundary.)
+      const byKeyRows = await db
+        .select({
+          apiKeyId: agentRuns.apiKeyId,
+          name: apikey.name,
+          runs: sql<number>`count(*)::int`,
+          runtimeMs: sql<number>`coalesce(sum(${agentRuns.runtimeMs}), 0)::bigint`,
+          modelSpendUsd: sql<number>`coalesce(sum(${agentRuns.modelSpendUsd}), 0)::double precision`,
+        })
+        .from(agentRuns)
+        .leftJoin(apikey, eq(apikey.id, agentRuns.apiKeyId))
+        .where(tenant)
+        .groupBy(agentRuns.apiKeyId, apikey.name)
+        .orderBy(desc(sql`coalesce(sum(${agentRuns.modelSpendUsd}), 0)`));
+
+      const t = totalsRows[0] ?? { runs: 0, runtimeMs: 0, modelSpendUsd: 0 };
+      return {
+        organizationId,
+        totals: {
+          runs: Number(t.runs),
+          runtimeMs: Number(t.runtimeMs),
+          modelSpendUsd: Number(t.modelSpendUsd),
+        },
+        byRepo: byRepoRows.map((r) => ({
+          repo: r.repo,
+          runs: Number(r.runs),
+          runtimeMs: Number(r.runtimeMs),
+          modelSpendUsd: Number(r.modelSpendUsd),
+        })),
+        byKey: byKeyRows.map((r) => ({
+          apiKeyId: r.apiKeyId,
+          name: r.name ?? null,
+          runs: Number(r.runs),
+          runtimeMs: Number(r.runtimeMs),
+          modelSpendUsd: Number(r.modelSpendUsd),
+        })),
+      };
     });
-    if (!result) return c.json({ error: "Run not found" }, 404);
-    c.get("log")?.info("runs.approval.recorded", {
-      run_id: id,
-      decision,
-      organization_id: organizationId,
-    });
-    // Audit only actual grants — the approved-only gate lives in
-    // buildApprovalGrantedAudit (pure, unit-tested): "changes_requested" /
-    // "discarded" return null. Awaited-but-swallowed: must not fail a recorded
-    // decision.
-    const approvalAudit = buildApprovalGrantedAudit({
-      decision,
-      organizationId,
-      userId: c.get("userId"),
-      runId: id,
-      reviewerApiKeyId: c.get("apiKeyId"),
-    });
-    if (approvalAudit) {
-      try {
-        await createAuditLogger(getPgDb(c.env.HYPERDRIVE.connectionString), c.get("correlation")?.trace_id).log(approvalAudit);
-      } catch {
-        // audit must not block the approval
-      }
-    }
-    return c.json(result, 201);
+    return c.json(summary);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    c.get("log")?.error("runs.approval.error", { error: msg });
-    return c.json({ error: "Failed to record approval" }, 502);
+    c.get("log")?.error("usage.summary.error", { error: msg });
+    return c.json({ error: "Failed to aggregate usage" }, 502);
   }
 });
 
@@ -1443,6 +1355,17 @@ app.post("/api/sessions", async (c) => {
       // Audit is a secondary concern — don't fail session creation
     }
 
+    // Live platform event so other tabs/clients see the new session in real
+    // time. The data carries the full session row (matching the SDK's SessionRow
+    // shape the chat's EventsClient handler consumes) plus a `sessionId` alias.
+    // Fire-and-forget: never blocks or fails the create.
+    await pushOrgEvent(c.env, {
+      type: EventTypes.SessionCreated,
+      orgId: c.get("organizationId"),
+      data: { ...row, sessionId: row.id },
+      timestamp: new Date().toISOString(),
+    });
+
     return c.json(row, 201);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -1538,6 +1461,14 @@ app.delete("/api/sessions/:id", async (c) => {
     // Audit is secondary — don't fail session delete
   }
 
+  // Live platform event so other tabs/clients drop the deleted session.
+  await pushOrgEvent(c.env, {
+    type: EventTypes.SessionDeleted,
+    orgId: c.get("organizationId"),
+    data: { sessionId: id },
+    timestamp: new Date().toISOString(),
+  });
+
   return new Response(null, { status: 204 });
 });
 
@@ -1562,13 +1493,260 @@ app.get("/api/audit", async (c) => {
     return c.json({ error: "Only organization owners can view audit logs" }, 403);
   }
 
-  const logs = await db.query.auditLog.findMany({
-    where: eq(auditLog.organizationId, organizationId),
-    orderBy: [desc(auditLog.createdAt)],
-    limit: 50,
-  });
+  // Optional server-side filters. The org scope is always applied; each param
+  // narrows further. Unknown/blank params are ignored. Dates are ISO strings.
+  const actor = c.req.query("actor")?.trim();
+  const resource = c.req.query("resource")?.trim();
+  const event = c.req.query("event")?.trim();
+  const dateFrom = c.req.query("dateFrom")?.trim();
+  const dateTo = c.req.query("dateTo")?.trim();
+  const search = c.req.query("search")?.trim();
+
+  const conditions = [eq(auditLog.organizationId, organizationId)];
+  if (actor) conditions.push(eq(auditLog.userId, actor));
+  if (resource) conditions.push(eq(auditLog.targetType, resource));
+  if (event) conditions.push(eq(auditLog.action, event));
+  if (dateFrom) {
+    const from = new Date(dateFrom);
+    if (!Number.isNaN(from.getTime())) conditions.push(gte(auditLog.createdAt, from));
+  }
+  if (dateTo) {
+    const to = new Date(dateTo);
+    if (!Number.isNaN(to.getTime())) conditions.push(lte(auditLog.createdAt, to));
+  }
+  if (search) {
+    // Free-text across the human-relevant columns. ilike is case-insensitive;
+    // the `%term%` is parameterized by drizzle (no injection surface).
+    const term = `%${search}%`;
+    const searchOr = or(
+      ilike(auditLog.action, term),
+      ilike(auditLog.targetType, term),
+      ilike(auditLog.targetId, term),
+      ilike(auditLog.metadata, term),
+      ilike(user.name, term),
+    );
+    if (searchOr) conditions.push(searchOr);
+  }
+
+  // LEFT JOIN the user table so the response carries a human-readable actorName
+  // alongside the raw userId. LEFT (not INNER) so a deleted user yields a null
+  // actorName instead of dropping the row. userId stays for backward compat.
+  const logs = await db
+    .select({
+      id: auditLog.id,
+      organizationId: auditLog.organizationId,
+      userId: auditLog.userId,
+      actorName: user.name,
+      action: auditLog.action,
+      targetType: auditLog.targetType,
+      targetId: auditLog.targetId,
+      metadata: auditLog.metadata,
+      traceId: auditLog.traceId,
+      createdAt: auditLog.createdAt,
+    })
+    .from(auditLog)
+    .leftJoin(user, eq(auditLog.userId, user.id))
+    .where(and(...conditions))
+    .orderBy(desc(auditLog.createdAt))
+    .limit(50);
 
   return c.json(logs);
+});
+
+// ── Models & provider keys ───────────────────────────────────────────────────
+// Provider keys are stored as ordinary tenant secrets (per-tenant AES-GCM via
+// the existing secret-repo) under the conventional env-var name a provider's SDK
+// reads, e.g. "OPENAI_API_KEY". No new table. The reserved key below holds the
+// org's default model id (also a tenant secret, NOT a schema table).
+const MODEL_DEFAULT_SECRET_KEY = "__MODEL_DEFAULT__";
+
+// Conventional env-var key name <-> provider id. The key names are exactly the
+// ones the sandbox/provider SDKs read (see crypto.PROVIDER_API_KEYS). Provider
+// ids are lowercase. This is a mapping table, NOT a default — an unknown
+// provider gets a derived "<PROVIDER>_API_KEY" name and is rejected if it does
+// not resolve to a known provider key (no silent fallback to any provider).
+const PROVIDER_KEY_NAMES: Record<string, string> = {
+  anthropic: "ANTHROPIC_API_KEY",
+  openai: "OPENAI_API_KEY",
+  fireworks: "FIREWORKS_API_KEY",
+  gemini: "GEMINI_API_KEY",
+  groq: "GROQ_API_KEY",
+  openrouter: "OPENROUTER_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+  together: "TOGETHER_API_KEY",
+  zai: "ZAI_API_KEY",
+  ollama: "OLLAMA_API_KEY",
+};
+const KEY_NAME_TO_PROVIDER: Record<string, string> = Object.fromEntries(
+  Object.entries(PROVIDER_KEY_NAMES).map(([provider, keyName]) => [keyName, provider]),
+);
+
+// GET /api/models — the models this org has actually used, derived from the
+// recorded provider_usage rows. provider = id.split("/")[0]; a bare model id
+// (no "/") maps to "unknown" — never a guessed provider. Empty array is fine.
+app.get("/api/models", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "read_metadata");
+  if (roleError) return roleError;
+
+  const organizationId = c.get("organizationId");
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const rows = await db
+    .selectDistinct({ model: providerUsage.model })
+    .from(providerUsage)
+    .where(eq(providerUsage.organizationId, organizationId));
+
+  const models = rows
+    .map((r) => r.model)
+    .filter((m): m is string => typeof m === "string" && m.length > 0)
+    .map((id) => {
+      const slash = id.indexOf("/");
+      // provider = the segment before the first "/"; bare ids => "unknown".
+      const provider = slash > 0 ? id.slice(0, slash) : "unknown";
+      return { id, provider };
+    });
+
+  return c.json({ models });
+});
+
+// GET /api/models/defaults — the org's default model id (reserved tenant
+// secret). Returns null when never set. No provider is ever injected.
+app.get("/api/models/defaults", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "read_metadata");
+  if (roleError) return roleError;
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const defaultModel = await secretRepo.get(ctx, c.env.ENCRYPTION_KEY, MODEL_DEFAULT_SECRET_KEY);
+  return c.json({ defaultModel: defaultModel ?? null });
+});
+
+// PUT /api/models/defaults — persist the org's default model id as a reserved
+// tenant secret (round-tripped via the same per-tenant AES-GCM store). The
+// value is a model id, not a secret, but reusing the store avoids a new table.
+app.put("/api/models/defaults", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "create");
+  if (roleError) return roleError;
+
+  let body: { defaultModel?: unknown };
+  try {
+    body = await c.req.json<{ defaultModel?: unknown }>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+  if (typeof body.defaultModel !== "string" || body.defaultModel.trim().length === 0) {
+    return c.json({ error: "defaultModel is required and must be a non-empty string" }, 400);
+  }
+  const defaultModel = body.defaultModel.trim();
+  if (defaultModel.length > 256) {
+    return c.json({ error: "defaultModel must be at most 256 characters" }, 400);
+  }
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  await secretRepo.set(ctx, c.env.ENCRYPTION_KEY, {
+    key: MODEL_DEFAULT_SECRET_KEY,
+    value: defaultModel,
+  });
+  return c.json({ ok: true });
+});
+
+// GET /api/provider-keys — list configured provider keys (metadata only: which
+// providers have a key + when it was created). The secret VALUES are never read
+// or returned. lastFour is omitted: we never decrypt the key here.
+app.get("/api/provider-keys", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:read")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "read_metadata");
+  if (roleError) return roleError;
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  const secrets = await secretRepo.list(ctx, { scope: "org" });
+
+  const providerKeys = secrets
+    .filter((s) => s.key in KEY_NAME_TO_PROVIDER)
+    .map((s) => ({
+      provider: KEY_NAME_TO_PROVIDER[s.key],
+      createdAt:
+        s.createdAt instanceof Date ? s.createdAt.toISOString() : String(s.createdAt),
+    }));
+
+  return c.json({ providerKeys });
+});
+
+// POST /api/provider-keys { provider, apiKey } — store a provider key under its
+// conventional env-var name via the existing per-tenant encrypted secret store.
+// The apiKey value is NEVER logged. provider is validated against the known
+// mapping table (no silent fallback to any provider).
+app.post("/api/provider-keys", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "create");
+  if (roleError) return roleError;
+
+  let body: { provider?: unknown; apiKey?: unknown };
+  try {
+    body = await c.req.json<{ provider?: unknown; apiKey?: unknown }>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+  if (typeof body.provider !== "string" || body.provider.trim().length === 0) {
+    return c.json({ error: "provider is required and must be a string" }, 400);
+  }
+  if (typeof body.apiKey !== "string" || body.apiKey.length === 0) {
+    return c.json({ error: "apiKey is required and must be a string" }, 400);
+  }
+  if (body.apiKey.length > 8192) {
+    return c.json({ error: "apiKey must be at most 8192 characters" }, 400);
+  }
+  const provider = body.provider.trim().toLowerCase();
+  const keyName = PROVIDER_KEY_NAMES[provider];
+  if (!keyName) {
+    return c.json(
+      { error: `Unknown provider '${provider}'. Known: ${Object.keys(PROVIDER_KEY_NAMES).join(", ")}` },
+      400,
+    );
+  }
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
+  await secretRepo.set(ctx, c.env.ENCRYPTION_KEY, { key: keyName, value: body.apiKey });
+
+  // Audit the mutation (provider + key NAME only — NEVER the apiKey value).
+  try {
+    await createAuditLogger(db, c.get("correlation")?.trace_id).log({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.SECRET_UPDATED,
+      targetType: "secret",
+      targetId: keyName,
+      metadata: JSON.stringify({ provider, scope: "org" }),
+    });
+  } catch {
+    // audit must not block the provider-key write
+  }
+
+  return c.json({ ok: true });
 });
 
 app.get("/api/secrets", async (c) => {
@@ -1621,7 +1799,9 @@ app.get("/api/secrets", async (c) => {
       },
       listOptions,
     );
-    return c.json(secrets);
+    // Hide internal control-plane preference keys (e.g. __MODEL_DEFAULT__) — they
+    // are config, not user secrets, and are managed via their own endpoints.
+    return c.json(secrets.filter((s) => s.key !== MODEL_DEFAULT_SECRET_KEY));
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return c.json({ error: msg }, 500);
@@ -1635,6 +1815,12 @@ app.put("/api/secrets/:key", async (c) => {
   if (scopeError) return scopeError;
   const roleError = await requireCapability(c, "secret", "create");
   if (roleError) return roleError;
+
+  // Internal control-plane config keys can only be set via their own endpoint
+  // (e.g. PUT /api/models/defaults), never the generic user-secret path.
+  if (c.req.param("key") === MODEL_DEFAULT_SECRET_KEY) {
+    return c.json({ error: "Reserved key. Use PUT /api/models/defaults." }, 400);
+  }
 
   let body: { value: string; excluded_repos?: string[] };
   try {
@@ -1772,6 +1958,156 @@ app.put("/api/secrets/:key", async (c) => {
     // audit must not block the secret write
   }
 
+  // Live platform event — key NAME + scope only, never the value (same rule as
+  // the audit log above). Fire-and-forget.
+  await pushOrgEvent(c.env, {
+    type: EventTypes.SecretUpdated,
+    orgId: ctx.organizationId,
+    data: {
+      key: secretKey,
+      scope: scope ? `${scope.type}:${scope.id}` : null,
+    },
+    timestamp: new Date().toISOString(),
+  });
+
+  return new Response(null, { status: 200 });
+});
+
+// Enable/disable a secret WITHOUT deleting it. Exposes secretRepo.setStatus for
+// the active<->disabled transition only (revoke is a separate op). Auth + scope
+// validation mirror PUT /api/secrets/:key exactly; the value is never touched.
+app.put("/api/secrets/:key/status", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "update");
+  if (roleError) return roleError;
+
+  // Internal control-plane config keys are managed via their own endpoints.
+  if (c.req.param("key") === MODEL_DEFAULT_SECRET_KEY) {
+    return c.json({ error: "Reserved key. Use PUT /api/models/defaults." }, 400);
+  }
+
+  let body: { status?: unknown };
+  try {
+    body = await c.req.json<{ status?: unknown }>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  // Only active<->disabled is exposed here; revoke is intentionally not reachable.
+  // Narrowing `unknown` against the literals yields the typed status union.
+  const status = body.status;
+  if (status !== "active" && status !== "disabled") {
+    return c.json({ error: "status must be one of: active, disabled" }, 400);
+  }
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+
+  const repoParam = c.req.query("repo");
+  let repoOwner: string | undefined;
+  let repoName: string | undefined;
+  if (repoParam) {
+    const parsed = parseRepoSlug(repoParam);
+    if (!parsed) {
+      return c.json({ error: "Malformed repo parameter. Expected 'owner/name'." }, 400);
+    }
+    [repoOwner, repoName] = parsed;
+  }
+
+  // Non-repo scopes: ?scope=team|environment|user&scope_id=<id>, validated to
+  // belong to the org (run-scope is not writable; org/repo are the default path).
+  let scope: { type: ScopeType; id: string } | undefined;
+  const scopeParam = c.req.query("scope");
+  if (scopeParam && scopeParam !== "org" && scopeParam !== "repo") {
+    if (repoParam) {
+      return c.json({ error: "Cannot combine ?repo= with ?scope=" }, 400);
+    }
+    if (!["team", "environment", "user"].includes(scopeParam)) {
+      return c.json(
+        { error: "scope must be one of: org, repo, team, environment, user" },
+        400,
+      );
+    }
+    const scopeId = c.req.query("scope_id");
+    if (!scopeId) {
+      return c.json({ error: `scope_id is required for scope=${scopeParam}` }, 400);
+    }
+    const orgId = c.get("organizationId");
+    if (scopeParam === "team") {
+      const t = await db.query.team.findFirst({
+        where: and(eq(team.id, scopeId), eq(team.organizationId, orgId)),
+      });
+      if (!t) return c.json({ error: "team not found in this organization" }, 404);
+    } else if (scopeParam === "environment") {
+      const conn = c.env.HYPERDRIVE?.connectionString;
+      if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
+      const e = await withPgDb(conn, (pg) =>
+        pg.query.environmentProfile.findFirst({
+          where: and(
+            eq(environmentProfile.id, scopeId),
+            eq(environmentProfile.tenantId, orgId),
+          ),
+        }),
+      );
+      if (!e) {
+        return c.json({ error: "environment profile not found in this organization" }, 404);
+      }
+    } else {
+      const m = await db.query.member.findFirst({
+        where: and(eq(member.userId, scopeId), eq(member.organizationId, orgId)),
+      });
+      if (!m) return c.json({ error: "user is not a member of this organization" }, 404);
+    }
+    scope = { type: scopeParam as ScopeType, id: scopeId };
+  }
+
+  const ctx = {
+    userId: c.get("userId"),
+    organizationId: c.get("organizationId"),
+  };
+  const secretKey = c.req.param("key");
+  const changed = await secretRepo.setStatus(ctx, secretKey, status, {
+    repoOwner,
+    repoName,
+    scopeType: scope?.type,
+    scopeScopeId: scope?.id,
+  });
+  if (!changed) return c.json({ error: "Secret not found" }, 404);
+
+  // Audit the status change (key name + scope + new status only — never the
+  // value). Awaited-but-swallowed: must not fail the change that already landed.
+  try {
+    await createAuditLogger(db, c.get("correlation")?.trace_id).log({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.SECRET_UPDATED,
+      targetType: "secret",
+      targetId: secretKey,
+      metadata: JSON.stringify({
+        status,
+        repoOwner: repoOwner ?? null,
+        repoName: repoName ?? null,
+        scope: scope ? `${scope.type}:${scope.id}` : null,
+      }),
+    });
+  } catch {
+    // audit must not block the status change
+  }
+
+  // Live platform event — key NAME + scope only, never the value.
+  await pushOrgEvent(c.env, {
+    type: EventTypes.SecretUpdated,
+    orgId: ctx.organizationId,
+    data: {
+      key: secretKey,
+      scope: scope ? `${scope.type}:${scope.id}` : null,
+    },
+    timestamp: new Date().toISOString(),
+  });
+
   return new Response(null, { status: 200 });
 });
 
@@ -1869,6 +2205,19 @@ app.delete("/api/secrets/:key", async (c) => {
     // audit must not block the secret deletion
   }
 
+  // Live platform event — key NAME + scope only, never the value.
+  await pushOrgEvent(c.env, {
+    type: EventTypes.SecretDeleted,
+    orgId: organizationId,
+    data: {
+      key: secretKey,
+      scope: deleteOptions?.scopeType
+        ? `${deleteOptions.scopeType}:${deleteOptions.scopeScopeId}`
+        : null,
+    },
+    timestamp: new Date().toISOString(),
+  });
+
   return new Response(null, { status: 204 });
 });
 
@@ -1920,7 +2269,7 @@ app.post("/api/environments", async (c) => {
   if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  // Team binding lives in D1 (auth DB); validate it belongs to this org.
+  // Team binding lives in Postgres (auth DB); validate it belongs to this org.
   if (body.teamId) {
     const t = await db.query.team.findFirst({
       where: and(eq(team.id, body.teamId), eq(team.organizationId, ctx.organizationId)),
@@ -1990,7 +2339,7 @@ app.put("/api/environments/:id", async (c) => {
   if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
   const db = getPgDb(c.env.HYPERDRIVE.connectionString);
   const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  // Team binding lives in D1 (auth DB); validate it belongs to this org.
+  // Team binding lives in Postgres (auth DB); validate it belongs to this org.
   if (body.teamId) {
     const t = await db.query.team.findFirst({
       where: and(eq(team.id, body.teamId), eq(team.organizationId, ctx.organizationId)),
@@ -2308,6 +2657,8 @@ app.get("/accept-invitation/:id", async (c) => {
     GITHUB_CLIENT_SECRET: c.env.GITHUB_CLIENT_SECRET,
     ALLOW_LOCAL_ORIGIN: c.env.ALLOW_LOCAL_ORIGIN,
     ALLOWED_ORIGINS: c.env.ALLOWED_ORIGINS,
+    AUTUMN_SECRET_KEY: c.env.AUTUMN_SECRET_KEY,
+    BILLING_ENABLED: c.env.BILLING_ENABLED,
   });
 
   const id = c.req.param("id");
@@ -2683,7 +3034,21 @@ app.post("/api/inject-test-session", async (c) => {
     return c.json({ error: "not found" }, 404);
   }
   try {
-    const body: { email?: string } = await c.req.json<{ email?: string }>().catch(() => ({}));
+    const body: {
+      email?: string;
+      // Optionally seed a GitHub App installation + repos for this session's org,
+      // so /account and /repos render real (seeded) GitHub data without an OAuth
+      // handshake. `repos` are "owner/name" slugs; selection defaults to 'selected'.
+      seedGithub?: {
+        accountLogin?: string;
+        accountType?: string;
+        repositorySelection?: "all" | "selected";
+        installationId?: number;
+        repos?: string[];
+      };
+    } = await c.req
+      .json<{ email?: string; seedGithub?: Record<string, unknown> }>()
+      .catch(() => ({}));
     const email = body.email || `smoke-${crypto.randomUUID().slice(0, 8)}@example.com`;
     const userId = crypto.randomUUID();
     const orgId = crypto.randomUUID();
@@ -2727,12 +3092,54 @@ app.post("/api/inject-test-session", async (c) => {
       updatedAt: nowDate,
     });
 
+    // Optional: seed a GitHub App installation + repos bound to this org so the
+    // account/repos pages render real (seeded) data with no OAuth round-trip.
+    let seededInstallation: { installationId: number; repos: string[] } | undefined;
+    const seed = body.seedGithub;
+    if (seed) {
+      const accountLogin = seed.accountLogin || `acme-${userId.slice(0, 6)}`;
+      const selection = seed.repositorySelection === "all" ? "all" : "selected";
+      const installationId =
+        Number.isInteger(seed.installationId) && (seed.installationId as number) > 0
+          ? (seed.installationId as number)
+          : Math.floor(900_000 + Math.random() * 99_999);
+      await db.insert(githubInstallation).values({
+        id: crypto.randomUUID(),
+        organizationId: orgId,
+        installationId,
+        accountLogin,
+        accountType: seed.accountType || "Organization",
+        repositorySelection: selection,
+        createdByUserId: userId,
+        createdAt: nowDate,
+        updatedAt: nowDate,
+      });
+      const slugs = Array.isArray(seed.repos) && seed.repos.length > 0
+        ? seed.repos
+        : [`${accountLogin}/demo-repo`];
+      const repoSlugs: string[] = [];
+      for (const slug of slugs) {
+        const [owner, name] = String(slug).split("/");
+        if (!owner || !name) continue;
+        await db.insert(installationRepository).values({
+          id: crypto.randomUUID(),
+          installationId,
+          repoOwner: owner,
+          repoName: name,
+          createdAt: nowDate,
+        });
+        repoSlugs.push(`${owner}/${name}`);
+      }
+      seededInstallation = { installationId, repos: repoSlugs };
+    }
+
     return c.json({
       success: true,
       userId,
       token,
       sessionId,
       organizationId: orgId,
+      ...(seededInstallation ? { installation: seededInstallation } : {}),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -2740,4 +3147,17 @@ app.post("/api/inject-test-session", async (c) => {
   }
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled: (
+    controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext,
+  ): void => {
+    // The handler is typed against src/env.ts's Env, which narrows SESSION_DO to
+    // DurableObjectNamespace<undefined>; the runtime/global Env types it as
+    // DurableObjectNamespace<SessionDO>. The cron never touches SESSION_DO, so
+    // bridge the (invariant) generic mismatch with a structural cast.
+    ctx.waitUntil(handleRepoImageCron(controller, env as unknown as CronEnv));
+  },
+} satisfies ExportedHandler<Env>;

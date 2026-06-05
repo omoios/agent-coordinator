@@ -28,8 +28,8 @@ def _push_command() -> dict:
         "pushSpec": {
             "targetBranch": "feature/test",
             "refspec": "HEAD:refs/heads/feature/test",
-            "remoteUrl": "https://token@github.com/open-inspect/repo.git",
-            "redactedRemoteUrl": "https://***@github.com/open-inspect/repo.git",
+            "remoteUrl": "https://token@github.com/agent-coordinator/repo.git",
+            "redactedRemoteUrl": "https://***@github.com/agent-coordinator/repo.git",
             "force": False,
         },
     }
@@ -75,7 +75,7 @@ async def test_handle_push_sends_redacted_stderr_on_nonzero_exit(tmp_path: Path)
         returncode=1,
         communicate_result=(
             b"",
-            b"fatal: Authentication failed for 'https://token@github.com/open-inspect/repo.git'",
+            b"fatal: Authentication failed for 'https://token@github.com/agent-coordinator/repo.git'",
         ),
     )
 
@@ -91,7 +91,7 @@ async def test_handle_push_sends_redacted_stderr_on_nonzero_exit(tmp_path: Path)
     assert event["type"] == "push_error"
     assert (
         event["error"]
-        == "Push failed: fatal: Authentication failed for 'https://***@github.com/open-inspect/repo.git'"
+        == "Push failed: fatal: Authentication failed for 'https://***@github.com/agent-coordinator/repo.git'"
     )
     assert event["branchName"] == "feature/test"
     assert isinstance(event["timestamp"], float)

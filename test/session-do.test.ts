@@ -19,7 +19,7 @@ describe("SessionDO", () => {
     });
     expect(response.status).toBe(201);
 
-    const data: any = await response.json();
+    const data = (await response.json()) as Record<string, unknown>;
     expect(data.author_id).toBe("user-1");
     expect(data.content).toBe("Hello, World!");
     expect(data.id).toBeDefined();
@@ -44,10 +44,10 @@ describe("SessionDO", () => {
 
     const response = await stub.fetch("http://localhost/messages");
     expect(response.status).toBe(200);
-    const data: any[] = await response.json();
+    const data = (await response.json()) as Array<Record<string, unknown>>;
     expect(data.length).toBeGreaterThanOrEqual(2);
 
-    const contents = data.map((m: any) => m.content);
+    const contents = data.map((m) => m.content);
     expect(contents).toContain(alpha);
     expect(contents).toContain(beta);
   });
@@ -60,11 +60,11 @@ describe("SessionDO", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const created: any = await createRes.json();
+    const created = (await createRes.json()) as Record<string, unknown>;
 
     const response = await stub.fetch(`http://localhost/messages/${created.id}`);
     expect(response.status).toBe(200);
-    const data: any = await response.json();
+    const data = (await response.json()) as Record<string, unknown>;
     expect(data.id).toBe(created.id);
     expect(data.content).toBe(payload.content);
     expect(data.author_id).toBe("user-1");
@@ -85,7 +85,7 @@ describe("SessionDO", () => {
       body: JSON.stringify({ author_id: "user-1" }),
     });
     expect(response.status).toBe(400);
-    const data: any = await response.json();
+    const data = (await response.json()) as Record<string, unknown>;
     expect(data.error).toBeDefined();
   });
 
@@ -94,7 +94,7 @@ describe("SessionDO", () => {
       "http://localhost/messages/non-existent-id",
     );
     expect(response.status).toBe(404);
-    const data: any = await response.json();
+    const data = (await response.json()) as Record<string, unknown>;
     expect(data.error).toContain("not found");
   });
 });

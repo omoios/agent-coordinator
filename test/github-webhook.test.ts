@@ -148,6 +148,63 @@ describe("POST /api/webhooks/github", () => {
     expect(Number(after[0]?.n)).toBe(1);
   });
 
+  it("batch-adds many repos in one delivery and batch-removes a subset", async () => {
+    // Exercises the batched INSERT … ON CONFLICT DO NOTHING and the single
+    // row-value-IN DELETE. A mix of new + already-present repos proves the
+    // batch INSERT is still idempotent (no duplicate rows), and a multi-repo
+    // removed list proves the single DELETE only touches the targeted rows.
+    const adds = Array.from({ length: 12 }, (_, i) => ({
+      id: 200 + i,
+      full_name: `acme/batch-${i}`,
+    }));
+    // Re-include an existing repo to confirm ON CONFLICT DO NOTHING dedupes.
+    adds.push({ id: 11, full_name: "acme/widgets" });
+
+    const addRes = await post(
+      { action: "added", installation: { id: INSTALL }, repositories_added: adds },
+      "installation_repositories",
+    );
+    expect(addRes.status).toBe(200);
+
+    const present = async (name: string) => {
+      const rows = await withTestDb((db) =>
+        db
+          .select({ n: count() })
+          .from(installationRepository)
+          .where(
+            and(
+              eq(installationRepository.installationId, INSTALL),
+              eq(installationRepository.repoName, name),
+            ),
+          ),
+      );
+      return Number(rows[0]?.n ?? 0);
+    };
+
+    // All 12 new repos landed, and the duplicate widgets stayed at exactly one.
+    expect(await present("batch-0")).toBe(1);
+    expect(await present("batch-11")).toBe(1);
+    expect(await present("widgets")).toBe(1);
+
+    // Batch-remove only batch-0 and batch-1; the rest must survive.
+    const rmRes = await post(
+      {
+        action: "removed",
+        installation: { id: INSTALL },
+        repositories_removed: [
+          { id: 200, full_name: "acme/batch-0" },
+          { id: 201, full_name: "acme/batch-1" },
+        ],
+      },
+      "installation_repositories",
+    );
+    expect(rmRes.status).toBe(200);
+    expect(await present("batch-0")).toBe(0);
+    expect(await present("batch-1")).toBe(0);
+    expect(await present("batch-2")).toBe(1);
+    expect(await present("widgets")).toBe(1);
+  });
+
   it("removes repositories on installation_repositories/removed", async () => {
     const res = await post(
       {

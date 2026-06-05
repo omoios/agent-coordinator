@@ -1,24 +1,36 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Lock, Globe, Plus, RefreshCw } from "lucide-react";
-import { AppShell } from "../src/components/app-shell.js";
-import { Button } from "../src/components/ui/button.js";
-import { Input } from "../src/components/ui/input.js";
-import { Label } from "../src/components/ui/label.js";
-import { Badge } from "../src/components/ui/badge.js";
+import { AppShell } from "@/components/app-shell";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "../src/components/ui/card.js";
-import { listRepos, createRepo, ApiError, type UserRepo } from "../src/lib/control-plane.js";
+} from "@/components/ui/card";
+import {
+  listRepos,
+  createRepo,
+  listInstallations,
+  ApiError,
+  type UserRepo,
+  type OrgInstallation,
+} from "@/lib/control-plane";
 
 type Load = { state: "loading" } | { state: "ready"; repos: UserRepo[] } | { state: "error"; message: string; status?: number };
+type InstallLoad =
+  | { state: "loading" }
+  | { state: "ready"; installations: OrgInstallation[] }
+  | { state: "error"; message: string };
 
 export default function ReposPage() {
   const [load, setLoad] = useState<Load>({ state: "loading" });
+  const [installs, setInstalls] = useState<InstallLoad>({ state: "loading" });
   const [name, setName] = useState("");
   const [isPrivate, setIsPrivate] = useState(true);
   const [description, setDescription] = useState("");
@@ -35,6 +47,10 @@ export default function ReposPage() {
           status: e instanceof ApiError ? e.status : undefined,
         }),
       );
+    setInstalls({ state: "loading" });
+    listInstallations()
+      .then(({ installations }) => setInstalls({ state: "ready", installations }))
+      .catch((e) => setInstalls({ state: "error", message: e instanceof Error ? e.message : String(e) }));
   }
 
   useEffect(refresh, []);
@@ -97,6 +113,57 @@ export default function ReposPage() {
                 {creating ? "Creating…" : "Create repository"}
               </Button>
             </form>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Connected repositories</CardTitle>
+            <CardDescription>
+              Repos your organization's GitHub App installation can run agents against.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            {installs.state === "loading" && (
+              <p className="text-sm text-muted-foreground">Loading connected repositories…</p>
+            )}
+            {installs.state === "error" && (
+              <p className="text-sm text-destructive">{installs.message}</p>
+            )}
+            {installs.state === "ready" && installs.installations.length === 0 && (
+              <p className="text-sm text-muted-foreground">
+                No GitHub App installation yet. Install the app to connect repositories.
+              </p>
+            )}
+            {installs.state === "ready" &&
+              installs.installations.flatMap((inst) =>
+                inst.repositorySelection === "all" && inst.repos.length === 0
+                  ? [
+                      <div
+                        key={`all-${inst.installationId}`}
+                        className="flex items-center justify-between rounded-md border border-border/60 px-3 py-2"
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <Globe className="size-3.5" /> {inst.accountLogin}/*
+                        </span>
+                        <Badge variant="secondary">all repos</Badge>
+                      </div>,
+                    ]
+                  : inst.repos.map((repo) => (
+                      <a
+                        key={`${inst.installationId}-${repo.fullName}`}
+                        href={`https://github.com/${repo.fullName}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center justify-between rounded-md border border-border/60 px-3 py-2 hover:bg-secondary/50"
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <Globe className="size-3.5" /> {repo.fullName}
+                        </span>
+                        <Badge variant="secondary">{inst.repositorySelection}</Badge>
+                      </a>
+                    )),
+              )}
           </CardContent>
         </Card>
 

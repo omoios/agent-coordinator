@@ -1,5 +1,7 @@
 # Glossary
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 ## Tenant
 
 A customer boundary. A tenant contains users, teams, repos, environments, secrets, model routes, API keys, and agent runs.

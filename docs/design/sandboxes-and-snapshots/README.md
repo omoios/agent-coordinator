@@ -1,5 +1,7 @@
 # Sandboxes & Snapshots — Design & Plan
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 > Status: **Proposed** (no code changed yet). Authored 2026-06-02.
 > Authoritative target model: `docs/design/background-agent-platform/05-sandboxes-and-agent-controller/*`,
 > `docs/design/background-agent-platform/12-data-models/run-contracts.md`.
@@ -72,7 +74,8 @@ Pack model: `provider-adapters.md` (interface + multi-provider), `agent-controll
 
 ## 4. Target architecture (summary)
 
-Full design in **`./target-architecture.md`**. Headlines:
+Full design in **`./decoupled-architecture.md`** (the current authoritative keystone;
+`./target-architecture.md` is superseded prior art, kept for history). Headlines:
 
 1. **`AgentRunContract`** — a typed, portable description of a run
    (`tenant/workspace/run/repo/environment/model/policy/observability/callbacks`)
@@ -171,5 +174,29 @@ Recommended defaults are in `target-architecture.md`; none block authoring.
 ## 8. Files in this design set
 
 - `README.md` — this file (state, gap matrix, roadmap, coordination, decisions).
-- `target-architecture.md` — interfaces, contract schema, snapshot/restore lifecycle, retention, command channel.
+- **`decoupled-architecture.md`** — KEYSTONE (authoritative): reconciled interfaces
+  (`SandboxProvider`, `CodingAgent`, `AgentController`), the 3-plane model, topology options +
+  recommendation, lifecycle/heartbeat/cleanup, the event-durability fix.
+- **`implementation-plan.md`** — parallelizable task DAG (S0 spike · G0–G3 green batches · M0/W
+  serial wiring) with the zero-hand-resolution merge model. Authoritative for file paths.
+- `provider-landscape.md` — per-provider (Modal/Daytona/e2b/Fly/Railway/Docker/K8s) API surface,
+  persistence model, GPU caveats, and the `SandboxProvider` mapping table.
+- `failure-modes.md` — FMEA of the current data plane (17 failure modes + edge cases),
+  data-loss analysis, timeout-misalignment table.
+- `testability.md` — FakeProvider/FakeCodingAgent contract suites + the fault-injection matrix.
+- `provider-mechanics-and-selection.md` — **research-grounded** (2026-06-05, adversarially
+  verified 24/25 claims): the WS-drops-on-snapshot invariant, the fs-vs-memory snapshot
+  taxonomy, the DO-hibernation validation, Daytona's egress tier-gating, and what leaks through
+  the adapter (snapshot ref + egress policy). Connectivity/reliability companion to
+  `provider-landscape.md` (which covers SDK API surface + GPU). Flags one Modal-isolation
+  contradiction to reconcile (gVisor vs "shares kernel").
+- `local-to-prod-playbook.md` — testing pyramid + the Wrangler dev-tunnel unlock for local
+  full-loop testing, the local→staging→prod promotion ladder, stability failure-modes, CI
+  strategy. Operational companion to `testability.md`.
+- `target-architecture.md` — earlier proposed design; **superseded** by `decoupled-architecture.md`
+  for interface shapes (kept as prior art / rationale).
 - `.sisyphus/plans/sandboxes-and-snapshots-plan.md` — executable, task-tracked plan.
+
+> **Authority:** when docs disagree on interface shapes, type/field names, or file paths,
+> `decoupled-architecture.md` + `implementation-plan.md` win (post-review reconciliation —
+> this supersedes the working brief's R2 enumeration and `target-architecture.md`'s shapes).

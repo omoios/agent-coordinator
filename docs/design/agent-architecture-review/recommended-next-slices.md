@@ -1,5 +1,7 @@
 # Recommended Next Complete-App Slices
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 Framing follows the pack's iterative philosophy (`14-iteration-plan/iterative-complete-app-roadmap.md`, `complete-app-slice-template.md`): **every slice leaves the app fully working and demoable; no invisible gaps.** Slices are ordered: security must-fixes first (they protect what already works), then the foundational seams that unblock everything downstream, then product/governance surfaces.
 
 > **⟦Refreshed 2026-06-02⟧** Status re-verified against current code. Slices 1, 4, 5 are **done**; 3 and 6 are **partial**; 2 is **partial** (the cheap security half remains); 7 is **not started**. Per-slice status is flagged under each heading; the slice bodies remain accurate as the "how/why."

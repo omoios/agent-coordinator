@@ -303,9 +303,10 @@ async function main(): Promise<number> {
     }
   }
 
-  // 7b. DATABASE_URL safety: `npm run pg:migrate:local` honors an ambient
-  //     DATABASE_URL, so a non-local value silently points local migration
-  //     commands at a remote DB. Warn loudly (never fails the run).
+  // 7b. DATABASE_URL safety: pg:migrate:local now hardcodes the loopback pg0 URL
+  //     (ignores ambient DATABASE_URL, like db:reset:local). But pg:migrate:remote
+  //     and raw drizzle-kit still honor ambient — a non-local value silently points
+  //     them at a remote DB. Warn loudly (never fails the run).
   const dbUrl = process.env.DATABASE_URL;
   if (dbUrl) {
     let host: string | null = null;
@@ -319,9 +320,37 @@ async function main(): Promise<number> {
     if (host && !isLocal) {
       info(
         "DATABASE_URL points at a non-local host",
-        `${host} \u2014 npm run pg:migrate:local would target it; unset DATABASE_URL for local work`,
+        `${host} \u2014 pg:migrate:remote / raw drizzle-kit would target it; unset DATABASE_URL for local work`,
       );
     }
+  }
+
+  // 7c. dev:real env safety: the chat reads VITE_BASE_URL (control-plane origin
+  //     for the SDK + live events) and VITE_API_KEY. A non-local VITE_BASE_URL
+  //     makes `dev:local --real` chat target that host; a missing VITE_API_KEY
+  //     leaves SDK pages empty and disables live events. Warn (never fails).
+  const viteBaseUrl = process.env.VITE_BASE_URL;
+  if (viteBaseUrl) {
+    let host: string | null = null;
+    try {
+      host = new URL(viteBaseUrl).hostname;
+    } catch {
+      host = null;
+    }
+    const isLocal =
+      host === "127.0.0.1" || host === "localhost" || host === "::1";
+    if (host && !isLocal) {
+      info(
+        "VITE_BASE_URL points at a non-local host",
+        `${host} \u2014 dev:real chat would target it; unset it for local work (dev:local --real pins chat to localhost regardless)`,
+      );
+    }
+  }
+  if (process.env.VITE_CHAT_MODE === "real" && !process.env.VITE_API_KEY) {
+    info(
+      "VITE_CHAT_MODE=real but VITE_API_KEY is unset",
+      "SDK pages (runs/secrets/api-keys/usage/models/environments) will be empty and live events disabled \u2014 mint a key via POST /api/me/api-key after signing in",
+    );
   }
 
   // 8. Stale dev processes: repo wrangler/workerd/vite that are NOT part of a

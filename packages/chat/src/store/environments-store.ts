@@ -6,8 +6,7 @@ import type {
 } from "@agent-coordinator/sdk";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { controlPlaneUrl } from "../lib/control-plane.js";
-import { getChatConfig } from "../lib/config.js";
+import { requireSdkClient } from "../lib/sdk.js";
 import { DEMO_ENVIRONMENT } from "../lib/demo-data.js";
 
 const DEMO_MODE = import.meta.env.VITE_CHAT_MODE !== "real";
@@ -69,14 +68,7 @@ function filterDemoProfiles(repo?: string): EnvironmentProfile[] {
 }
 
 function getSdkClient(): AgentCoordinator {
-  const { real } = getChatConfig();
-  if (!real.apiKey) {
-    throw new Error("Real mode requires VITE_API_KEY to load environment profiles");
-  }
-  return new AgentCoordinator({
-    apiKey: real.apiKey,
-    url: real.baseUrl ?? controlPlaneUrl(),
-  });
+  return requireSdkClient("load environment profiles");
 }
 
 function mergeSelectedProfile(

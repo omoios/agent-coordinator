@@ -1,5 +1,7 @@
 # Unified Rollout Plan — Entitlement + Scopes on the Run-Creation Path
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 > Status: design only. Composes `github-entitlement.md` and `api-key-scopes.md` into one non-breaking, phased plan. All anchors verified on branch `docs/security-designs`.
 
 ## 0. Guiding principle

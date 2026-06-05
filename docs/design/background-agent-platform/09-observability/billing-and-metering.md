@@ -1,5 +1,7 @@
 # Billing and Metering
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 ## Billable dimensions
 
 - agent runs

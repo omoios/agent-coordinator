@@ -25,7 +25,7 @@ const BAD_TEAM_ID = `team-nonexistent-${SFX}`;
 const REPO_OWNER = "acme";
 const REPO_NAME = "app";
 const KEY = env.ENCRYPTION_KEY;
-const db = getPgDb((env as any).HYPERDRIVE?.connectionString ?? "");
+const db = getPgDb((env as { HYPERDRIVE?: { connectionString?: string } }).HYPERDRIVE?.connectionString ?? "");
 const repo = createSecretRepo(db);
 const ctx = { userId: USER, organizationId: ORG };
 

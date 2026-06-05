@@ -3,9 +3,12 @@ import type {
 	Session,
 	SessionRow,
 } from "@agent-coordinator/sdk";
-import { AgentCoordinator } from "@agent-coordinator/sdk";
+import { getSdkClient } from "../lib/sdk.js";
 import { create } from "zustand";
 import { persist, subscribeWithSelector } from "zustand/middleware";
+import { DEMO_RUNS } from "../lib/demo-data.js";
+
+const DEMO_MODE = import.meta.env.VITE_CHAT_MODE !== "real";
 
 export interface SessionsStoreState {
 	sessions: SessionRow[];
@@ -19,16 +22,16 @@ export interface SessionsStoreState {
 	removeSession: (id: string) => void;
 }
 
-function isRealMode(): boolean {
-	return import.meta.env.VITE_CHAT_MODE === "real";
-}
-
-function getSdkClient(): AgentCoordinator | null {
-	const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
-	const url =
-		(import.meta.env.VITE_BASE_URL as string | undefined) || undefined;
-	if (!apiKey) return null;
-	return new AgentCoordinator({ apiKey, url });
+function mapDemoSessions(): SessionRow[] {
+	return DEMO_RUNS.map((run) => ({
+		id: `session-${run.id}`,
+		organizationId: "demo-org",
+		createdByUserId: run.actor,
+		title: run.task,
+		status: "completed",
+		createdAt: "",
+		updatedAt: "",
+	}));
 }
 
 function upsertSession(
@@ -45,13 +48,13 @@ export const useSessionsStore = create<SessionsStoreState>()(
 	subscribeWithSelector(
 		persist(
 			(set) => ({
-				sessions: [],
+				sessions: DEMO_MODE ? mapDemoSessions() : [],
 				loading: false,
 				error: null,
 
 				async fetchSessions() {
-					if (!isRealMode()) {
-						set({ sessions: [], loading: false, error: null });
+					if (DEMO_MODE) {
+						set({ sessions: mapDemoSessions(), loading: false, error: null });
 						return;
 					}
 
@@ -82,9 +85,28 @@ export const useSessionsStore = create<SessionsStoreState>()(
 				},
 
 				async createSession(input) {
-					if (!isRealMode()) {
-						set({ loading: false, error: null });
-						throw new Error("Real mode is required to create sessions");
+					if (DEMO_MODE) {
+						const mockRow: SessionRow = {
+							id: `mock-${Date.now()}`,
+							organizationId: "mock-org",
+							createdByUserId: "mock-user",
+							title: input.title,
+							status: "pending",
+							createdAt: new Date().toISOString(),
+							updatedAt: new Date().toISOString(),
+						};
+						set((state) => ({
+							sessions: upsertSession(state.sessions, mockRow),
+							loading: false,
+							error: null,
+						}));
+						// Return an object shaped like a Session for the start-page flow:
+						// it needs `.id` (navigation) and `.start()` (fire-and-forget spawn).
+						return {
+							id: mockRow.id,
+							row: mockRow,
+							start: async () => ({ success: true, status: "spawning" }),
+						} as unknown as Session;
 					}
 
 					const client = getSdkClient();
@@ -117,8 +139,12 @@ export const useSessionsStore = create<SessionsStoreState>()(
 				},
 
 				async deleteSession(id) {
-					if (!isRealMode()) {
-						set({ loading: false, error: null });
+					if (DEMO_MODE) {
+						set((state) => ({
+							sessions: state.sessions.filter((session) => session.id !== id),
+							loading: false,
+							error: null,
+						}));
 						return;
 					}
 

@@ -46,20 +46,36 @@ export function Sidebar() {
           agent-coordinator
         </span>
         <div className="flex items-center gap-2 text-xs text-zinc-500">
-          <Link to="/runs" title="Run History" className="hover:text-zinc-300">
+          <Link
+            to="/runs"
+            title="Run History"
+            aria-label="Run History"
+            className="hover:text-zinc-300"
+          >
             ☷
           </Link>
-          <Link to="/secrets" title="Secrets" className="hover:text-zinc-300">
+          <Link
+            to="/secrets"
+            title="Secrets"
+            aria-label="Secrets"
+            className="hover:text-zinc-300"
+          >
             ⊞
           </Link>
           <Link
             to="/environments"
             title="Environments"
+            aria-label="Environments"
             className="hover:text-zinc-300"
           >
             ❏
           </Link>
-          <Link to="/settings" title="Settings" className="hover:text-zinc-300">
+          <Link
+            to="/settings"
+            title="Settings"
+            aria-label="Settings"
+            className="hover:text-zinc-300"
+          >
             ⚙
           </Link>
         </div>

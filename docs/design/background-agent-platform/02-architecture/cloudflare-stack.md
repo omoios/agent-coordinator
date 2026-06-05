@@ -1,5 +1,7 @@
 # Cloudflare Stack Design
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 ## Intended use
 
 Cloudflare can host much of the frontend and API layer:

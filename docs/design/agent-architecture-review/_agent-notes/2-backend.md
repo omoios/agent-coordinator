@@ -1,5 +1,7 @@
 # Agent notes: 2-backend — Backend control plane — API routes, auth, tenant resolution, API-key handling, DB boundaries (Agent 2)
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 ## Route inventory (src/index.ts) vs intended Public/Internal/Admin surface
 
 All routes (src/index.ts:97-1173):

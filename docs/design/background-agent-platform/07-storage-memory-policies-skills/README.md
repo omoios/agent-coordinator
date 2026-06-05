@@ -1,5 +1,7 @@
 # Storage, Memory, Policies & Skills — System Architecture
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 > **Design level**: Elaborated from the skeletal section-07 docs plus ChatGPT design history.
 > **Reading order**: README → subsystems/01 (VFS) → 02 (Policies) → 03 (Memory) → 04 (Skills) → 05 (Artifacts) → 06 (Backends)
 > **Organization style**: Each subsystem has `design.md` (layered from flat diagram to near-real code) and `examples.md` (usage scenarios).

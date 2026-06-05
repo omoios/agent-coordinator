@@ -14,11 +14,12 @@
     "deploy:chat": "bash deploy.sh chat",
     "deploy:all": "bash deploy.sh all",
     "cf-typegen": "wrangler types",
+    "protocol:gen": "uv run --project packages/sandbox-runtime python packages/sandbox-runtime/tests/harness/protocol.py --ts > src/schemas/bridge-protocol.generated.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "pg:generate": "drizzle-kit generate --config drizzle.pg.config.ts",
-    "pg:migrate:local": "DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@127.0.0.1:5440/agent_coordinator} drizzle-kit migrate --config drizzle.pg.config.ts",
+    "pg:migrate:local": "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5440/agent_coordinator drizzle-kit migrate --config drizzle.pg.config.ts",
     "pg:migrate:remote": "drizzle-kit migrate --config drizzle.pg.config.ts",
     "db:reset:local": "node scripts/db-reset.ts",
     "acdev": "bash dev.sh",
@@ -31,12 +32,16 @@
     "typecheck": "void prepare && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage.enabled --coverage.provider=istanbul --coverage.include='src/**' --coverage.exclude='**/*.config.*' --coverage.exclude='**/*.d.ts' --coverage.exclude='test/**' --coverage.exclude='packages/**' --coverage.exclude='drizzle/**' --coverage.reporter=text-summary --coverage.reporter=html --coverage.reporter=json-summary --coverage.reportsDirectory=./coverage",
     "smoke:gateway": "tsx test/e2e/gateway-smoke.ts",
+    "test-gen": "cd tools/test-gen && npx tsx scripts/orchestrate.ts",
+    "test-gen:setup": "cd tools/test-gen && bash scripts/setup.sh",
     "logs": "node scripts/cf-logs.ts",
     "generate:sdk": "tsx scripts/generate-sdk-contracts.ts"
   },
   "dependencies": {
     "@better-auth/api-key": "^1.6.9",
+    "autumn-js": "^1.2.27",
     "better-auth": "^1.3.10",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.8.5",
@@ -47,14 +52,13 @@
   "devDependencies": {
     "@better-auth/cli": "^1.3.10",
     "@cloudflare/vitest-pool-workers": "^0.8.13",
-    "@opentelemetry/api": "^1.9.1",
     "@types/pg": "^8.11.10",
+    "@vitest/coverage-istanbul": "^3.2.4",
     "drizzle-kit": "^0.31.10",
     "typescript": "^5.8.3",
     "vite": "^8.0.16",
     "vitest": "^3.1.2",
     "void": "^0.9.0",
-    "wrangler": "^4.85.0",
-    "zod-to-ts": "^2.0.0"
+    "wrangler": "^4.85.0"
   }
 }

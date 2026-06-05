@@ -1,5 +1,7 @@
 # Background Agent Platform Design Pack
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 This package is intended to be extracted at your repository root.
 
 It creates:

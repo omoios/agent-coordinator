@@ -1,5 +1,8 @@
 # Decisions for Kevin — sign-off needed before build
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
+
 Deduped across the three specialist designs. Each has options + a recommendation. These are the choices that actually change the build; everything else follows from them.
 
 ## D1. Installation → org binding mechanism

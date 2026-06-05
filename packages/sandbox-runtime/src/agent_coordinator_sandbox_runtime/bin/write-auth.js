@@ -41,21 +41,47 @@
 
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, renameSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { request as httpReq } from "node:http";
 
-const API_KEY_MAPPINGS = [
-  { var: "ANTHROPIC_API_KEY",  provider: "anthropic" },
-  { var: "OPENAI_API_KEY",     provider: "openai" },
-  { var: "FIREWORKS_API_KEY",  provider: "fireworks-ai" },
-  { var: "GEMINI_API_KEY",     provider: "google" },
-  { var: "GROQ_API_KEY",       provider: "groq" },
-  { var: "OPENROUTER_API_KEY", provider: "openrouter" },
-  { var: "DEEPSEEK_API_KEY",   provider: "deepseek" },
-  { var: "TOGETHER_API_KEY",   provider: "together" },
-  { var: "ZAI_API_KEY",        provider: "zai-coding-plan" },
-  { var: "ZAI_CODING_PLAN",    provider: "zai-coding-plan" },
-  { var: "OLLAMA_API_KEY",     provider: "ollama-cloud" },
-];
+// Single source of truth for the provider → env-var mapping, shared with
+// bridge.py via provider_secret_map.json (in the runtime package root).
+// Adding a provider means editing only that JSON. Provider-neutral: no default
+// provider. The `alias` flag marks an extra env-var name for an existing
+// provider (e.g. ZAI_CODING_PLAN); it carries no semantic difference here
+// because resolveFromEnv() scans all entries in order regardless.
+//
+// Resolution is robust to where this script runs from. In tests it runs in
+// place at src/.../bin/write-auth.js, so `../provider_secret_map.json` resolves
+// directly. In the sandbox it is COPIED to /usr/local/bin/write-auth, so the
+// relative path no longer points at the package — there we fall back to the
+// runtime root (RUNTIME_DIR override, else /app/agent_coordinator_sandbox_runtime,
+// matching entrypoint.py's _RUNTIME_DIR).
+function providerSecretMapCandidates() {
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  const runtimeRoot = process.env.RUNTIME_DIR || "/app/agent_coordinator_sandbox_runtime";
+  return [
+    join(scriptDir, "..", "provider_secret_map.json"),
+    join(runtimeRoot, "provider_secret_map.json"),
+  ];
+}
+
+function loadProviderSecretMap() {
+  let lastErr;
+  for (const candidate of providerSecretMapCandidates()) {
+    try {
+      const raw = JSON.parse(readFileSync(candidate, "utf-8"));
+      return raw.providers.map((entry) => ({ var: entry.var, provider: entry.provider }));
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(
+    `write-auth: could not load provider_secret_map.json from any known location: ${lastErr?.message ?? "unknown error"}`,
+  );
+}
+
+const API_KEY_MAPPINGS = loadProviderSecretMap();
 
 function buildScanList() {
   const entries = [];

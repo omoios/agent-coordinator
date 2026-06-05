@@ -1,5 +1,7 @@
 # API-Key Least-Privilege Scopes — Design
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 > Status: design only. Cross-checked against the live code and `node_modules/@better-auth/api-key@1.6.9` + `node_modules/better-auth/dist/plugins/access/access.mjs` on branch `docs/security-designs`.
 
 ## 0. Verified facts (the load-bearing ones)

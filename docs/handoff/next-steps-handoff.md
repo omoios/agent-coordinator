@@ -355,4 +355,4 @@ Repo-specific caveats (learned the hard way):
 - Roadmap framing (every phase ships a complete app):
   `docs/design/background-agent-platform/14-iteration-plan/iterative-complete-app-roadmap.md`.
 - Decisions already signed off (entitlement + scopes): `docs/design/security-designs/decisions-for-kevin.md`.
-- Local dev / demo tiers: `npm run acdev`, `docs/demo.md`, `docs/deployment-guide.md`.
+- Local dev / demo tiers: `npm run acdev`, `docs/demo.md`, `docs/getting-started.md`.

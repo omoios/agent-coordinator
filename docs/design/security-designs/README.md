@@ -1,5 +1,7 @@
 # Security Designs — GitHub Entitlement & API-Key Scopes
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 > Status: **Proposed** (design only, no code changed). Authored 2026-06-02.
 > Compared against the design pack at `docs/design/background-agent-platform/` (03-api-keys, 10-security, 11-api-surface, 12-data-models). All load-bearing, code-anchored claims were cross-checked against the codebase (8/8 hold — see `_design-notes/coordinator-verification.md`).
 

@@ -9,9 +9,13 @@
 export function controlPlaneUrl(): string {
   const fromEnv = import.meta.env.VITE_BASE_URL as string | undefined;
   if (fromEnv) return fromEnv.replace(/\/+$/, "");
-  return import.meta.env.DEV
-    ? "http://localhost:8789"
-    : "https://agent-coordinator.kevin-c73.workers.dev";
+  if (import.meta.env.DEV) return "http://localhost:8789";
+  // Production builds MUST set VITE_BASE_URL at build time. There is no default
+  // deployment — falling back to a hardcoded worker would silently send every
+  // request to the wrong environment. Fail loudly instead of guessing.
+  throw new Error(
+    "VITE_BASE_URL is required for non-dev builds — set it to your control-plane origin at build time.",
+  );
 }
 
 export class ApiError extends Error {
@@ -115,15 +119,47 @@ export function linkGithubUrl(callbackURL: string) {
 
 // ── GitHub account / repos ─────────────────────────────────────────────────────
 
+/** The org's GitHub App installation summary (control-plane source of truth, not
+ *  the per-user OAuth token). Present when the org has a bound installation. */
+export interface GithubInstallationSummary {
+  installationId: number;
+  accountLogin: string;
+  repositorySelection: string;
+  repoCount: number;
+}
+
 export interface GithubStatus {
   linked: boolean;
   accountId?: string;
   scope?: string | null;
   expiresAt?: string | null;
+  installation?: GithubInstallationSummary | null;
 }
 
 export function getGithubStatus(): Promise<GithubStatus> {
   return api<GithubStatus>("/api/me/github");
+}
+
+export interface InstallationRepo {
+  owner: string;
+  name: string;
+  fullName: string;
+  githubRepoId: number | null;
+}
+
+export interface OrgInstallation {
+  installationId: number;
+  accountLogin: string;
+  accountType: string;
+  repositorySelection: string;
+  suspended: boolean;
+  repos: InstallationRepo[];
+}
+
+/** List the org's GitHub App installations and the repos they grant (seeded /
+ *  webhook-materialized; no OAuth round-trip, no live GitHub call). */
+export function listInstallations(): Promise<{ installations: OrgInstallation[] }> {
+  return api("/api/me/github/installations");
 }
 
 export function getGithubToken(): Promise<{ accessToken: string; expiresAt: string | null }> {
@@ -151,4 +187,186 @@ export function createRepo(input: {
   description?: string;
 }): Promise<{ repo: UserRepo }> {
   return api("/api/me/github/repos", { method: "POST", body: JSON.stringify(input) });
+}
+
+// ── GitHub App install ─────────────────────────────────────────────────────────
+
+/** Org-level install/settings page for the platform GitHub App. Opening this in
+ *  a new tab lets a user install (or re-configure) the app on their org. After
+ *  install, GitHub redirects back to `{baseUrl}/api/github/setup?installation_id=…`
+ *  which binds the installation to the user's org. */
+export const GITHUB_APP_INSTALL_URL =
+  "https://github.com/organizations/omoios/settings/apps/omoios-bg-plane";
+
+// ── Organization ───────────────────────────────────────────────────────────────
+// Better Auth's `organization` plugin auto-mounts REST endpoints under
+// `/api/auth/organization/*`. They use POST (even for reads) and accept a body.
+
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  slug: string;
+  logo: string | null;
+  createdAt: string;
+  metadata?: Record<string, string> | null;
+}
+
+export interface MemberSummary {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  image: string | null;
+  role: string;
+  createdAt: string;
+}
+
+export interface TeamSummary {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface OrgDetail {
+  organization: OrganizationSummary;
+  members: MemberSummary[];
+  teams: TeamSummary[];
+}
+
+// Better Auth's get-full-organization returns the org fields at the top level
+// with `members`/`teams`/`invitations` appended. Members carry name/email/image
+// inside a nested `user` object, not flat on the member row.
+interface FullOrganizationResponse extends OrganizationSummary {
+  members?: Array<{
+    id: string;
+    userId: string;
+    role: string;
+    createdAt: string;
+    user?: { id: string; name?: string; email?: string; image?: string | null };
+  }>;
+  teams?: Array<{ id: string; name: string; createdAt: string }>;
+}
+
+// Better Auth parses `metadata` to an object for us, but older/edge cases may
+// still return a JSON string. Normalize so callers read `plan`/`region`
+// uniformly. Never throws — malformed metadata degrades to null.
+function normalizeOrgMetadata(value: unknown): Record<string, string> | null {
+  if (!value) return null;
+  if (typeof value === "object") return value as Record<string, string>;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function normalizeOrg(org: OrganizationSummary): OrganizationSummary {
+  return { ...org, metadata: normalizeOrgMetadata(org.metadata) };
+}
+
+/** Full details of the session's active org (org + members + teams). */
+export async function getOrg(): Promise<OrgDetail> {
+  // get-full-organization is a GET; the active org is taken from the session.
+  let full = await api<FullOrganizationResponse | null>(
+    "/api/auth/organization/get-full-organization",
+  );
+  if (!full) {
+    // A fresh signup can leave the session with no activeOrganizationId, so
+    // get-full-organization returns null. Mirror the server's resolveContext
+    // "earliest membership" rule: adopt the first org, set it active, then
+    // retry. Self-heals sessions created before an active org was ever set.
+    const orgs = await api<OrganizationSummary[]>(
+      "/api/auth/organization/list",
+    );
+    const first = Array.isArray(orgs) ? orgs[0] : undefined;
+    if (first) {
+      await api("/api/auth/organization/set-active", {
+        method: "POST",
+        body: JSON.stringify({ organizationId: first.id }),
+      });
+      full = await api<FullOrganizationResponse | null>(
+        "/api/auth/organization/get-full-organization",
+      );
+    }
+  }
+  if (!full) throw new ApiError("No active organization for this session.", 404);
+
+  const members: MemberSummary[] = (full.members ?? []).map((member) => ({
+    id: member.id,
+    userId: member.userId,
+    name: member.user?.name ?? member.user?.email ?? "Member",
+    email: member.user?.email ?? "",
+    image: member.user?.image ?? null,
+    role: member.role,
+    createdAt: member.createdAt,
+  }));
+  const teams: TeamSummary[] = (full.teams ?? []).map((team) => ({
+    id: team.id,
+    name: team.name,
+    createdAt: team.createdAt,
+  }));
+
+  return {
+    organization: normalizeOrg({
+      id: full.id,
+      name: full.name,
+      slug: full.slug,
+      logo: full.logo ?? null,
+      createdAt: full.createdAt,
+      metadata: full.metadata,
+    }),
+    members,
+    teams,
+  };
+}
+
+/** Update the active org's name/logo/metadata. Returns the updated org. */
+export async function updateOrg(input: {
+  name?: string;
+  logo?: string;
+  metadata?: Record<string, string>;
+}): Promise<{ organization: OrganizationSummary }> {
+  // Better Auth's update endpoint takes the patch on `data` and returns the
+  // updated org flat (metadata already parsed to an object).
+  const org = await api<OrganizationSummary>("/api/auth/organization/update", {
+    method: "POST",
+    body: JSON.stringify({ data: input }),
+  });
+  return { organization: normalizeOrg(org) };
+}
+
+// ── API keys (Better Auth apiKey plugin — SESSION / cookie-authed) ───────────
+// list + revoke require a signed-in SESSION; the SDK's x-api-key transport 401s
+// against these, so the chat app must use this cookie client. The list endpoint
+// returns `{ apiKeys: [...] }` (NOT a bare array, NOT `{ keys }`); revoke takes
+// `{ keyId }`. Entry field names are read defensively by the store.
+export interface ApiKeyRecord {
+  id?: string;
+  configId?: string;
+  name?: string | null;
+  start?: string | null;
+  prefix?: string | null;
+  enabled?: boolean;
+  createdAt?: string | null;
+  lastRequest?: string | null;
+  lastUsedAt?: string | null;
+  expiresAt?: string | null;
+  revokedAt?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export async function listApiKeys(): Promise<ApiKeyRecord[]> {
+  const res = await api<{ apiKeys: ApiKeyRecord[] }>("/api/auth/api-key/list");
+  return res.apiKeys ?? [];
+}
+
+export function revokeApiKey(keyId: string): Promise<unknown> {
+  return api("/api/auth/api-key/revoke", {
+    method: "POST",
+    body: JSON.stringify({ keyId }),
+  });
 }

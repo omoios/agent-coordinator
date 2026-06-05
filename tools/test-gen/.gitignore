@@ -1,0 +1,12 @@
+# Tool deps + generated artifacts — the TOOL is committed, its output is not.
+node_modules/
+# generated per-flow capture artifacts (snapshots, HAR, screenshots, recordings)
+sessions/
+# generated specs (regenerate with `npm run test-gen -- gen ...`)
+tests/
+# playwright run output
+test-results/
+playwright-report/
+.vitest-attachments/
+.last-run.json
+*.webm

@@ -64,14 +64,15 @@ function maintenanceConnectionString(connStr: string): string {
 /**
  * Ensure the local test database exists, CLONED from the working dev DB.
  *
- * The drizzle-pg migrations cannot be replayed onto an empty DB: 0006 adds the
- * installation_repository → github_installation(installation_id) FK *before* the
- * unique index on that column, so a from-scratch replay errors (and editing 0006
- * would change its hash and break idempotency on the live dev/CI DBs). So instead
- * of migrating an empty DB we `CREATE DATABASE ... TEMPLATE` from dev, copying its
- * correct schema AND drizzle migration records — making the later migrate loop the
- * same clean no-op it already is against dev. Cloned data is wiped by
- * truncatePublicData. Created once, then reused across runs.
+ * We CLONE rather than replay purely for speed (cloning a ready schema beats
+ * running the full migration chain on every run). A from-scratch replay onto an
+ * empty DB IS now supported by the migrate loop below — it defers the FK that
+ * 0006 adds before its backing unique key (see the deferredFks logic) — so this
+ * clone is an optimization, not a workaround for an unmigratable schema.
+ * `CREATE DATABASE ... TEMPLATE` from dev copies its correct schema AND drizzle
+ * migration records, making the later migrate loop the same clean no-op it
+ * already is against dev. Cloned data is wiped by truncatePublicData. Created
+ * once, then reused across runs.
  *
  * TEMPLATE needs no live connections to the source; dev:local uses per-request
  * pools, so we just terminate any idle ones first.
@@ -112,6 +113,23 @@ async function truncatePublicData(client: Client): Promise<void> {
   await client.query(`TRUNCATE ${list} RESTART IDENTITY CASCADE`);
 }
 
+/**
+ * SQLSTATE 42830 (invalid_foreign_key): "there is no unique constraint matching
+ * given keys for referenced table". Postgres raises this when an
+ * `ADD CONSTRAINT ... FOREIGN KEY` runs before the unique index/constraint that
+ * backs the referenced column exists.
+ */
+const FK_MISSING_UNIQUE_SQLSTATE = "42830";
+
+function isMissingUniqueForFkError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === FK_MISSING_UNIQUE_SQLSTATE
+  );
+}
+
 export default async function pgGlobalSetup(): Promise<void> {
   const root = repoRoot();
   const journalPath = join(root, MIGRATIONS_DIR, "meta", "_journal.json");
@@ -150,6 +168,20 @@ export default async function pgGlobalSetup(): Promise<void> {
     );
     const recordedHashes = new Set(recorded.rows.map((r) => r.hash));
 
+    // A from-scratch replay onto an EMPTY database is blocked by 0006, which adds
+    // the installation_repository → github_installation(installation_id) FK
+    // (statement ~237) BEFORE the unique key backing it (statement ~256, a UNIQUE
+    // INDEX later swapped for a named UNIQUE constraint by 0007). Editing the
+    // applied 0006 file would change its sha256 and break idempotency on live
+    // dev/CI dbs, and a *forward* migration can't rescue an empty-DB replay either:
+    // it is journaled AFTER 0006, so the replay dies inside 0006 before reaching
+    // it. So we tolerate the ordering instead — any `ADD CONSTRAINT ... FOREIGN
+    // KEY` that fails with 42830 ("no unique constraint matching given keys") is
+    // DEFERRED and retried after the whole chain is applied, by which point 0007's
+    // named UNIQUE constraint exists for it to bind to. On an already-migrated db
+    // every hash is found, the loop is a no-op, and nothing is ever deferred.
+    const deferredFks: string[] = [];
+
     for (const entry of journal.entries) {
       const sqlPath = join(root, MIGRATIONS_DIR, `${entry.tag}.sql`);
       const fileContent = readFileSync(sqlPath, "utf8");
@@ -163,12 +195,43 @@ export default async function pgGlobalSetup(): Promise<void> {
         .filter((s) => s.length > 0);
 
       for (const stmt of statements) {
-        await client.query(stmt);
+        try {
+          await client.query(stmt);
+        } catch (err) {
+          if (isMissingUniqueForFkError(err)) {
+            deferredFks.push(stmt); // referenced unique key not created yet — retry at end
+          } else {
+            throw err;
+          }
+        }
       }
       await client.query(
         `INSERT INTO "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}" (hash, created_at) VALUES ($1, $2)`,
         [hash, entry.when],
       );
+    }
+
+    // Retry deferred FKs now that every unique index/constraint in the chain
+    // exists. Loop in passes so an FK depending on another deferred FK still
+    // resolves; if a full pass makes no progress, surface the real error.
+    let pending = deferredFks;
+    while (pending.length > 0) {
+      const stillPending: string[] = [];
+      let lastErr: unknown;
+      for (const stmt of pending) {
+        try {
+          await client.query(stmt);
+        } catch (err) {
+          if (isMissingUniqueForFkError(err)) {
+            stillPending.push(stmt);
+            lastErr = err;
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (stillPending.length === pending.length) throw lastErr;
+      pending = stillPending;
     }
     if (isLocalTestDb()) await truncatePublicData(client);
   } finally {

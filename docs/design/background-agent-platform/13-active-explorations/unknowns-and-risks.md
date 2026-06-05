@@ -1,5 +1,7 @@
 # Unknowns and Risks
 
+> **Status:** Open questions / unresolved — do not read these as settled decisions.
+
 ## Unknowns
 
 - Actual customer willingness to provide BYOK keys

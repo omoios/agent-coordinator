@@ -1,5 +1,7 @@
 # Run States — Lifecycle State Machine
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 ## What it is
 
 An agent run has a lifecycle — it doesn't just start and finish. It goes

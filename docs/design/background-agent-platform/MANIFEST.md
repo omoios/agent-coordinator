@@ -1,5 +1,7 @@
 # Manifest
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 - `docs/design/background-agent-platform/00-overview/executive-summary.md`
 - `docs/design/background-agent-platform/00-overview/glossary.md`
 - `docs/design/background-agent-platform/00-overview/system-context.md`

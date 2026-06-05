@@ -14,7 +14,6 @@ import asyncio
 import contextlib
 import json
 import os
-import re
 import secrets
 import subprocess
 import tempfile
@@ -29,28 +28,19 @@ from websockets import ClientConnection, State
 from websockets.exceptions import InvalidStatus
 
 from .log_config import configure_logging, get_logger
+from .provider_secret_map import PROVIDER_SECRET_MAP as _PROVIDER_SECRET_MAP
+from .redact import redact_git_stderr
 from .types import GitUser
 
 configure_logging()
 
 # Fallback git identity when prompt author has no SCM name/email configured.
 # Matches the co-author trailer used in generateCommitMessage (shared/git.ts).
-FALLBACK_GIT_USER = GitUser(name="OpenInspect", email="open-inspect@noreply.github.com")
+FALLBACK_GIT_USER = GitUser(name="agent-coordinator", email="agent-coordinator@noreply.github.com")
 
-# Provider name → expected env var / secret name mapping.
-# Used in 401/403 error remediation to tell the user which secret is needed.
-_PROVIDER_SECRET_MAP: dict[str, str] = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "fireworks-ai": "FIREWORKS_API_KEY",
-    "google": "GEMINI_API_KEY",
-    "groq": "GROQ_API_KEY",
-    "openrouter": "OPENROUTER_API_KEY",
-    "deepseek": "DEEPSEEK_API_KEY",
-    "together": "TOGETHER_API_KEY",
-    "zai-coding-plan": "ZAI_API_KEY",
-    "ollama-cloud": "OLLAMA_API_KEY",
-}
+# Provider name → expected env var / secret name mapping (single source of
+# truth: provider_secret_map.json, shared with bin/write-auth.js). Used in
+# 401/403 error remediation to tell the user which secret is needed.
 
 
 class OpenCodeIdentifier:
@@ -231,12 +221,17 @@ class AgentBridge:
 
     @staticmethod
     def _redact_git_stderr(stderr_text: str, push_url: str, redacted_push_url: str) -> str:
-        """Redact credential-bearing URLs from git stderr."""
-        redacted_stderr = stderr_text
-        if push_url and redacted_push_url:
-            redacted_stderr = redacted_stderr.replace(push_url, redacted_push_url)
+        """Redact credential-bearing URLs from git stderr.
 
-        return re.sub(r"(https?://)([^/\s@]+)@", r"\1***@", redacted_stderr)
+        Delegates to the shared redactor with the push URL swap. The push flow
+        has no bare token to scrub (the credential lives only inside push_url),
+        so only the URL swap and the inline-credential collapse apply.
+        """
+        return redact_git_stderr(
+            stderr_text,
+            authenticated_url=push_url,
+            unauthenticated_url=redacted_push_url,
+        )
 
     async def run(self) -> None:
         """Main bridge loop with reconnection handling.
@@ -2080,7 +2075,7 @@ class AgentBridge:
 
 async def main() -> None:
     """Entry point for bridge process."""
-    parser = argparse.ArgumentParser(description="Open-Inspect Agent Bridge")
+    parser = argparse.ArgumentParser(description="agent-coordinator Sandbox Bridge")
     parser.add_argument("--sandbox-id", required=True, help="Sandbox ID")
     parser.add_argument("--session-id", required=True, help="Session ID for WebSocket connection")
     parser.add_argument("--control-plane", required=True, help="Control plane URL")

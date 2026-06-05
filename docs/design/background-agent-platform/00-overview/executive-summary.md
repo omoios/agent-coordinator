@@ -1,5 +1,7 @@
 # Executive Summary
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 You are designing an API-first, multi-tenant background coding agent platform.
 
 The product is not simply a coding chatbot. It is a control plane for safely spawning, observing, limiting, evaluating, and stopping coding agents across tenants, repositories, environments, model providers, and sandbox providers.

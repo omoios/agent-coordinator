@@ -8,14 +8,39 @@ import {
 import { MotionConfig } from "motion/react";
 import { ThemeProvider } from "next-themes";
 import { type ReactNode, useEffect } from "react";
-import { Toaster } from "../src/components/ui/sonner.js";
-import { TooltipProvider } from "../src/components/ui/tooltip.js";
-import { initCrossTabSync } from "../src/lib/cross-tab-sync.js";
-import "../src/styles.css";
+import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
+import { Button } from "@/components/ui/button";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { initCrossTabSync } from "@/lib/cross-tab-sync";
+import { controlPlaneUrl } from "@/lib/control-plane";
+import "@/styles.css";
+
+function RootErrorFallback({ error }: FallbackProps) {
+	const message = error instanceof Error ? error.message : String(error);
+	return (
+		<div className="flex h-screen w-screen flex-col items-center justify-center gap-4 bg-background p-8">
+			<h1 className="text-xl font-semibold text-foreground">
+				Something went wrong
+			</h1>
+			<p className="max-w-md text-center text-sm text-muted-foreground">
+				The application encountered an unrecoverable error.
+			</p>
+			<pre className="max-w-lg truncate rounded bg-muted p-2 text-xs text-muted-foreground">
+				{message}
+			</pre>
+			<Button
+				variant="outline"
+				size="sm"
+				onClick={() => window.location.reload()}
+			>
+				Reload
+			</Button>
+		</div>
+	);
+}
 
 export default function RootLayout({ children }: { children: ReactNode }) {
-	// ── Cross-tab sync: BroadcastChannel + storage events ──
-	// Initialised once per tab; cleans up on unmount / HMR.
 	useEffect(() => {
 		const cleanup = initCrossTabSync();
 		return () => cleanup();
@@ -24,12 +49,15 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		const events = new EventsClient();
 		const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
-		const baseUrl =
-			(import.meta.env.VITE_BASE_URL as string | undefined) ??
-			"http://localhost:8789";
+		const baseUrl = controlPlaneUrl();
 		const isRealMode = import.meta.env.VITE_CHAT_MODE === "real";
 
 		if (!apiKey || !isRealMode) {
+			if (isRealMode && !apiKey) {
+				console.warn(
+					"[chat] VITE_CHAT_MODE=real but VITE_API_KEY is unset — live events disabled, using the mock event stream. Mint a key (POST /api/me/api-key) and set VITE_API_KEY.",
+				);
+			}
 			events.enterMockMode();
 			return () => events.disconnect();
 		}
@@ -128,20 +156,22 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 	}, []);
 
 	return (
-		<MotionConfig
-			reducedMotion="user"
-			transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-		>
-			<ThemeProvider
-				attribute="class"
-				defaultTheme="dark"
-				disableTransitionOnChange
+		<ErrorBoundary FallbackComponent={RootErrorFallback}>
+			<MotionConfig
+				reducedMotion="user"
+				transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
 			>
-				<TooltipProvider>
-					{children}
-					<Toaster />
-				</TooltipProvider>
-			</ThemeProvider>
-		</MotionConfig>
+				<ThemeProvider
+					attribute="class"
+					defaultTheme="dark"
+					disableTransitionOnChange
+				>
+					<TooltipProvider>
+						{children}
+						<Toaster />
+					</TooltipProvider>
+				</ThemeProvider>
+			</MotionConfig>
+		</ErrorBoundary>
 	);
 }

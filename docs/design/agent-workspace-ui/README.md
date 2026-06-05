@@ -1,5 +1,7 @@
 # Agent Workspace UI — Design
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 > Status: **Proposed** (design-only; no code changed yet). Authored 2026-06-03.
 > Authoritative target model: `docs/background-agent-design-chatgpt.md`
 > (ChatGPT conversation), `packages/chat/` (as-built codebase).

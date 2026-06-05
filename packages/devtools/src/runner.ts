@@ -1,4 +1,6 @@
 import { spawn, type SpawnOptions } from "node:child_process";
+import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
 import {
   LITELLM_DEFAULT_MASTER_KEY,
   LITELLM_DEFAULT_URL,
@@ -8,7 +10,54 @@ import {
   PG0_INSTANCE,
   PG0_PORT,
 } from "./constants.js";
-import type { Action, ActionResult } from "./types.js";
+import type { Action, ActionResult, CommandName, Flags } from "./types.js";
+
+/**
+ * Pure: does this command + flag combination destroy data that the user
+ * should confirm before losing? Only `down --volumes` (drops the LiteLLM data
+ * volume) and `down --stop-db` (stops the shared pg0 instance) are destructive.
+ */
+export function requiresConfirmation(command: CommandName, flags: Flags): boolean {
+  return command === "down" && (flags.volumes || flags.stopDb);
+}
+
+/** Human-readable summary of what a destructive command is about to do. */
+export function destructiveSummary(flags: Flags): string {
+  const losses: string[] = [];
+  if (flags.volumes) losses.push("drop the LiteLLM data volume (its data is unrecoverable)");
+  if (flags.stopDb) losses.push("stop the shared pg0 instance");
+  return losses.join(" and ");
+}
+
+/**
+ * Ask the user to confirm a destructive action. Returns true to proceed.
+ * `skip` (driven by the `--yes` flag) short-circuits to true without prompting.
+ * Streams are injectable so this is testable without a TTY. A non-"y" answer,
+ * a closed input (EOF), or any read error all decline.
+ */
+export function confirmDestructive(
+  summary: string,
+  skip: boolean,
+  input: Readable = process.stdin,
+  output: Writable = process.stdout,
+): Promise<boolean> {
+  if (skip) return Promise.resolve(true);
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const rl = createInterface({ input, output });
+  let answered = false;
+  // `close` decline only counts when no answer arrived (EOF / Ctrl-D). The
+  // question callback closes the interface, which synchronously emits `close`,
+  // so guard against that handler clobbering a real answer.
+  rl.on("close", () => {
+    if (!answered) resolve(false);
+  });
+  rl.question(`This will ${summary}.\nProceed? [y/N] `, (answer) => {
+    answered = true;
+    resolve(answer.trim().toLowerCase() === "y");
+    rl.close();
+  });
+  return promise;
+}
 
 const litellmUrl = (): string => process.env.LITELLM_BASE_URL ?? LITELLM_DEFAULT_URL;
 const masterKey = (): string =>

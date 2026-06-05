@@ -1,5 +1,7 @@
 # Active Questions to Resolve
 
+> **Status:** Open questions / unresolved — do not read these as settled decisions.
+
 ## Architecture
 
 - Should the agent controller be Python or Node?

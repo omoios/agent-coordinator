@@ -22,10 +22,13 @@ import {
   type TokenResolutionContext,
 } from "../lib/github-token-resolver";
 import { modalEndpointUrl } from "../lib/modal";
+import { generateModalToken } from "../lib/modal-auth";
 import { correlationHeaderRecord, type CorrelationContext } from "../lib/correlation";
 import { createLogger, type Logger } from "../lib/logger";
 import { redactSnippet } from "../lib/redact-snippet";
 import { isProductionBlockedDebugAction } from "../lib/debug-action-gate";
+import { pushOrgEvent } from "../lib/push-org-event";
+import { EventTypes } from "../schemas/platform-event";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -45,7 +48,7 @@ const ROLE_STATEMENTS: Record<string, Record<string, readonly string[]>> = {
 };
 
 // Reserved system keys that cannot be overridden by user secrets
-const RESERVED_SYSTEM_KEYS = new Set([
+export const RESERVED_SYSTEM_KEYS = new Set([
   "SANDBOX_ID",
   "CONTROL_PLANE_URL",
   "SANDBOX_AUTH_TOKEN",
@@ -58,7 +61,40 @@ const RESERVED_SYSTEM_KEYS = new Set([
   // rather than smuggling code-executing setup commands into the sandbox.
   "ENVIRONMENT_SETUP_COMMANDS",
   "ENVIRONMENT_BASE_IMAGE",
+  // Internal control-plane preference, not a secret and not a sandbox env var.
+  // Persisted as an org-scoped tenant_secret by PUT /api/models/defaults (see
+  // MODEL_DEFAULT_SECRET_KEY in src/index.ts). Reserve it so the org-scope row is
+  // DROPPED here rather than leaking a literal __MODEL_DEFAULT__ var into every
+  // sandbox the org spawns. (No system var supplies it, so it's simply removed.)
+  "__MODEL_DEFAULT__",
 ]);
+
+/**
+ * Pure system-var merge (privilege-escalation closure). User secrets are applied
+ * first, but any key in RESERVED_SYSTEM_KEYS is dropped from the user set so the
+ * system value ALWAYS wins — re-ordering this re-opens a privilege-escalation
+ * path (see .opencode/rules/multi-tenant-invariants.md). Returns the merged vars
+ * plus the reserved keys a user tried to set (for logging). Exported (with
+ * RESERVED_SYSTEM_KEYS) so the invariant can be unit-tested directly, off the DO.
+ */
+export function mergeSandboxEnvVars(
+  userSecrets: Record<string, string>,
+  systemVars: Record<string, string>,
+): { envVars: Record<string, string>; overriddenKeys: string[] } {
+  const envVars: Record<string, string> = {};
+  const overriddenKeys: string[] = [];
+  for (const [key, value] of Object.entries(userSecrets)) {
+    if (!RESERVED_SYSTEM_KEYS.has(key)) {
+      envVars[key] = value;
+    } else {
+      overriddenKeys.push(key);
+    }
+  }
+  for (const [key, value] of Object.entries(systemVars)) {
+    envVars[key] = value;
+  }
+  return { envVars, overriddenKeys };
+}
 
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -85,6 +121,13 @@ export class SessionDO implements DurableObject {
   private lastActivity: number;
 
   private env: Env;
+
+  // In-memory flush telemetry — the observation seam for the run-flush tests,
+  // which can't reach Postgres from the Workers pool (RUN_FLUSH_DISABLED=1). Lets
+  // a test assert which terminal/reclamation transition actually invoked the
+  // durable flush. Resets on DO restart; never authoritative — pure diagnostics.
+  private flushAttempts = 0;
+  private lastFlushStatus: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -613,6 +656,27 @@ export class SessionDO implements DurableObject {
         break;
       }
 
+      case "push_complete": {
+        // A pushed PR is a durable, queryable artifact. push_complete is a
+        // critical event (the bridge re-sends until acked), so key the row on the
+        // deterministic ackId and INSERT OR IGNORE — a re-send collapses to the
+        // same row, mirroring the events_ack_id_uidx dedup.
+        const prUrl = typeof event.prUrl === "string" ? event.prUrl : "";
+        if (prUrl) {
+          const artifactId =
+            (event.ackId as string | undefined) ??
+            `push_complete:${String(event.messageId ?? crypto.randomUUID())}`;
+          this.sql.exec(
+            "INSERT OR IGNORE INTO artifacts (id, type, url, metadata) VALUES (?, ?, ?, ?)",
+            artifactId,
+            "pull_request",
+            prUrl,
+            event.branchName ? JSON.stringify({ branchName: event.branchName }) : null,
+          );
+        }
+        break;
+      }
+
       case "snapshot_ready":
         // Store snapshot info
         this.sql.exec(
@@ -646,6 +710,13 @@ export class SessionDO implements DurableObject {
         // alive until the flush settles without blocking the event ack/broadcast.
         this.ctx.waitUntil(
           this.flushRunToPostgres(execSuccess ? "completed" : "failed"),
+        );
+        // Live platform event so other tabs/clients see the terminal status
+        // without polling. Fire-and-forget; never blocks the ack/broadcast.
+        this.ctx.waitUntil(
+          this.pushRunStatusChanged(execSuccess ? "completed" : "failed", {
+            messageId: (event.messageId as string) ?? null,
+          }),
         );
         break;
       }
@@ -685,6 +756,39 @@ export class SessionDO implements DurableObject {
       messageId,
       ackId,
     );
+  }
+
+  /**
+   * Fatal-error report from the in-sandbox supervisor (the previously-dead
+   * POST /sandbox/:id/error path, now /api/sessions/:id/sandbox-error). Sandbox-
+   * authenticated via the bridge token hash. Persists + broadcasts the error so
+   * a supervisor-level failure surfaces to the client instead of being lost.
+   * Lifecycle status is left to the WS-close / alarm watchdog.
+   */
+  private async handleSandboxError(request: Request): Promise<Response> {
+    const token = (request.headers.get("Authorization") ?? "").replace("Bearer ", "");
+    const sandbox = this.getSandboxState();
+    if (!token || (await this.sha256(token)) !== sandbox.auth_token_hash) {
+      return new Response(JSON.stringify({ error: "Invalid token" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const body = await request
+      .json<{ error?: string; fatal?: boolean }>()
+      .catch(() => ({}) as { error?: string; fatal?: boolean });
+    const message =
+      typeof body.error === "string" ? body.error : "unknown sandbox error";
+    const fatal = body.fatal === true;
+    this.persistEvent({ type: "error", error: message, fatal, source: "supervisor" });
+    this.broadcastToClients({
+      type: "sandbox_event",
+      event: { type: "error", error: message, fatal, source: "supervisor" },
+    });
+    this.log.error("sandbox.fatal_reported", { error: message, fatal });
+    return new Response(JSON.stringify({ recorded: true }), {
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   private handleAck(event: Record<string, unknown>): void {
@@ -773,6 +877,16 @@ export class SessionDO implements DurableObject {
           "UPDATE sandbox_state SET status = 'snapshotting' WHERE id = 'default'",
         );
       } else if (!this.isProcessing()) {
+        // Durable run event-sink: the inactivity watchdog is the ONLY path that
+        // reclaims a run that never reached a clean terminal transition (the
+        // sandbox died/went stale, no execution_complete / stop / delete ever
+        // fired). Without a flush here the run's metadata + event log die in DO
+        // SQLite when this DO is reclaimed and are never queryable — defeating
+        // "survives DO reclamation". Flush BEFORE cleanupOldMessages, which
+        // prunes the in-DO history. waitUntil keeps the DO alive until the flush
+        // settles; the flush is idempotent and best-effort (no-ops without
+        // Hyperdrive / when there is no session row).
+        this.ctx.waitUntil(this.flushRunToPostgres("reclaimed"));
         this.cleanupOldMessages();
       }
     }
@@ -812,6 +926,9 @@ export class SessionDO implements DurableObject {
           if (segments.length === 3 && segments[0] === "messages" && segments[2] === "events") {
             return this.getMessageEvents(segments[1]);
           }
+          if (segments.length === 1 && segments[0] === "artifacts") {
+            return this.listArtifacts();
+          }
           if (action === "state") {
             return this.getSandboxStateJson();
           }
@@ -826,6 +943,14 @@ export class SessionDO implements DurableObject {
             return this.handleInit(request);
           }
           if (action === "__trigger_alarm") {
+            // Optional `idle_ms` backdates lastActivity in the SAME request,
+            // right before alarm() — fetch() resets lastActivity on entry, so a
+            // separate request can't drive the inactivity branch. Lets a test
+            // exercise the inactivity-reclamation flush path deterministically.
+            const idleMs = Number(url.searchParams.get("idle_ms"));
+            if (Number.isFinite(idleMs) && idleMs > 0) {
+              this.lastActivity = Date.now() - idleMs;
+            }
             await this.alarm();
             return new Response(JSON.stringify({ success: true }), {
               headers: { "Content-Type": "application/json" },
@@ -849,6 +974,72 @@ export class SessionDO implements DurableObject {
               headers: { "Content-Type": "application/json" },
             });
           }
+          if (action === "__set_sandbox_status") {
+            // Dev/test-only (hard-gated to local). Forces the sandbox lifecycle
+            // status so a test can put the DO in the "sandbox not alive" state
+            // the inactivity-reclamation branch requires.
+            const body = await request
+              .json<{ status?: string }>()
+              .catch(() => ({}) as { status?: string });
+            if (typeof body.status === "string") {
+              this.sql.exec(
+                "UPDATE sandbox_state SET status = ? WHERE id = 'default'",
+                body.status,
+              );
+            }
+            return new Response(JSON.stringify({ success: true }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (action === "__set_sandbox_state") {
+            // Dev/test-only (hard-gated to local). Sets the sandbox lifecycle
+            // status AND last_activity together. The connecting→failed watchdog
+            // branch (alarm: status==='connecting' && now-last_activity >
+            // CONNECTING_TIMEOUT_MS) needs a stale last_activity, which
+            // __set_sandbox_status alone cannot produce.
+            const body = await request
+              .json<{ status?: string; last_activity?: number }>()
+              .catch(() => ({}) as { status?: string; last_activity?: number });
+            if (typeof body.status === "string") {
+              this.sql.exec(
+                "UPDATE sandbox_state SET status = ? WHERE id = 'default'",
+                body.status,
+              );
+            }
+            if (typeof body.last_activity === "number") {
+              this.sql.exec(
+                "UPDATE sandbox_state SET last_activity = ? WHERE id = 'default'",
+                body.last_activity,
+              );
+            }
+            return new Response(JSON.stringify({ success: true }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (action === "__litellm_key") {
+            // Dev/test-only (hard-gated to local). Seeds (when `key` is given) and
+            // reads back the run-scoped LiteLLM virtual key column, so a test can
+            // prove revokeModelKey() clears it on teardown without exposing the
+            // secret through any client-facing surface.
+            const body = await request
+              .json<{ key?: string }>()
+              .catch(() => ({}) as { key?: string });
+            if (typeof body.key === "string") {
+              this.sql.exec(
+                "UPDATE sandbox_state SET litellm_virtual_key = ? WHERE id = 'default'",
+                body.key,
+              );
+            }
+            const keyRow = [
+              ...this.sql.exec(
+                "SELECT litellm_virtual_key FROM sandbox_state WHERE id = 'default'",
+              ),
+            ][0];
+            return new Response(
+              JSON.stringify({ litellm_virtual_key: keyRow?.litellm_virtual_key ?? null }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
           if (action === "__flush_preview") {
             // Dev/test-only (hard-gated to local by the check at the top of this
             // method). Returns the exact run record buildRunRecord would flush,
@@ -865,6 +1056,19 @@ export class SessionDO implements DurableObject {
             return new Response(JSON.stringify(record), {
               headers: { "Content-Type": "application/json" },
             });
+          }
+          if (action === "__flush_stats") {
+            // Dev/test-only (hard-gated to local). Exposes the in-memory flush
+            // telemetry so a test can assert that a given transition (e.g. the
+            // inactivity-reclamation path) actually invoked the durable flush,
+            // even though the Postgres write itself no-ops under RUN_FLUSH_DISABLED.
+            return new Response(
+              JSON.stringify({
+                flushAttempts: this.flushAttempts,
+                lastFlushStatus: this.lastFlushStatus,
+              }),
+              { headers: { "Content-Type": "application/json" } },
+            );
           }
           if (action === "__spawn_config_preview") {
             // Dev/test-only (hard-gated to local). Returns the environment fields
@@ -916,6 +1120,9 @@ export class SessionDO implements DurableObject {
           if (segments.length === 1 && segments[0] === "start") {
             return this.handleStart();
           }
+          if (segments.length === 1 && segments[0] === "sandbox-error") {
+            return this.handleSandboxError(request);
+          }
           if (segments.length === 1 && segments[0] === "smoke-test") {
             return this.handleSmokeTest(request);
           }
@@ -938,6 +1145,17 @@ export class SessionDO implements DurableObject {
       "SELECT id, author_id, content, status, started_at, error_message, created_at FROM messages ORDER BY created_at ASC",
     );
     const rows = [...stmt];
+    return new Response(JSON.stringify(rows), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  private async listArtifacts(): Promise<Response> {
+    const rows = [
+      ...this.sql.exec(
+        "SELECT id, type, url, metadata, created_at FROM artifacts ORDER BY created_at ASC",
+      ),
+    ];
     return new Response(JSON.stringify(rows), {
       headers: { "Content-Type": "application/json" },
     });
@@ -1111,6 +1329,13 @@ export class SessionDO implements DurableObject {
    */
   private async flushRunToPostgres(status: string): Promise<void> {
     try {
+      // Telemetry seam (see field decls): record the transition that drove this
+      // flush only when there is a session to snapshot, so the count reflects
+      // real durability attempts — not no-op flushes on empty DOs.
+      if (this.getSession()) {
+        this.flushAttempts += 1;
+        this.lastFlushStatus = status;
+      }
       // Ops/test kill-switch: when set, skip the Postgres write entirely (the
       // run already happened — durability is best-effort). Set in the vitest
       // pool so the suite never opens real pg connections (per-flush connection
@@ -1173,6 +1398,31 @@ export class SessionDO implements DurableObject {
     }
   }
 
+  /**
+   * Push a `run.status_changed` platform event to the org's OrgEventsDO on a
+   * terminal run transition. Best-effort: the run already happened, so this
+   * never blocks or fails the execution path. No-ops when ORG_EVENTS is unbound.
+   */
+  private async pushRunStatusChanged(
+    status: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
+    const session = this.getSession();
+    const organizationId = session?.organization_id;
+    if (!organizationId) return;
+    await pushOrgEvent(this.env, {
+      type: EventTypes.RunStatusChanged,
+      orgId: organizationId,
+      data: {
+        sessionId: session?.id ?? null,
+        runId: session?.id ?? null,
+        status,
+        ...extra,
+      },
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   private async notifyToolCall(event: Record<string, unknown>): Promise<void> {
     // Placeholder for external webhook notification (Slack/Linear).
     // In a future iteration, this would POST to a configurable callback URL.
@@ -1211,7 +1461,7 @@ export class SessionDO implements DurableObject {
 
   private async getMessageEvents(messageId: string): Promise<Response> {
     const stmt = this.sql.exec(
-      "SELECT id, type, data, created_at FROM events WHERE message_id = ? ORDER BY created_at ASC",
+      "SELECT id, type, data, created_at FROM events WHERE message_id = ? ORDER BY created_at ASC, rowid ASC",
       messageId,
     );
     const rows = [...stmt];
@@ -1580,27 +1830,13 @@ export class SessionDO implements DurableObject {
     userSecrets: Record<string, string>,
     systemVars: Record<string, string>,
   ): Record<string, string> {
-    const envVars: Record<string, string> = {};
-    const overriddenKeys: string[] = [];
-    for (const [key, value] of Object.entries(userSecrets)) {
-      if (!RESERVED_SYSTEM_KEYS.has(key)) {
-        envVars[key] = value;
-      } else {
-        overriddenKeys.push(key);
-      }
-    }
-
+    const { envVars, overriddenKeys } = mergeSandboxEnvVars(userSecrets, systemVars);
     if (overriddenKeys.length > 0) {
       this.log.info("secrets.repo_override", {
         keys: overriddenKeys,
         count: overriddenKeys.length,
       });
     }
-
-    for (const [key, value] of Object.entries(systemVars)) {
-      envVars[key] = value;
-    }
-
     return envVars;
   }
 
@@ -2291,24 +2527,6 @@ export class SessionDO implements DurableObject {
 
   }
 
-  private async generateModalToken(env: Env): Promise<string> {
-    const secret = env.MODAL_API_SECRET;
-    if (!secret) {
-      throw new Error("MODAL_API_SECRET not configured");
-    }
-    const timestamp = String(Date.now());
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      "raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" },
-      false, ["sign"],
-    );
-    const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(timestamp));
-    const hex = Array.from(new Uint8Array(signature))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    return `Bearer ${timestamp}.${hex}`;
-  }
-
   private async callModalCreateSandbox(
     config: Record<string, unknown>,
     env: Env,
@@ -2318,7 +2536,7 @@ export class SessionDO implements DurableObject {
       throw new Error("Modal API not configured");
     }
 
-    const authToken = await this.generateModalToken(env);
+    const authToken = await generateModalToken(env.MODAL_API_SECRET);
 
     const response = await fetch(modalEndpointUrl(modalApiUrl, "api_create_sandbox"), {
       method: "POST",
@@ -2568,7 +2786,7 @@ export class SessionDO implements DurableObject {
     try {
       const modalApiUrl = env.MODAL_API_URL;
       if (modalApiUrl && env.MODAL_API_SECRET) {
-        const authToken = await this.generateModalToken(env);
+        const authToken = await generateModalToken(env.MODAL_API_SECRET);
         await fetch(modalEndpointUrl(modalApiUrl, "api_stop_sandbox"), {
           method: "POST",
           headers: {

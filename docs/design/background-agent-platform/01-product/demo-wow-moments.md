@@ -1,5 +1,7 @@
 # Demo Possibilities
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 Do not commit to one demo yet. These are viable directions.
 
 ## 1. Failed CI to draft PR

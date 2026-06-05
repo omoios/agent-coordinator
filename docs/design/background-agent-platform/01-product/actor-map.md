@@ -1,5 +1,7 @@
 # Actor Map
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 Bias means confidence that this actor matters for the platform. The truth may differ after user research.
 
 | Actor | Bias | Before state | Desired after state |

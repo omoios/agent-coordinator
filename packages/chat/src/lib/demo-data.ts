@@ -101,7 +101,7 @@ export const DEMO_RUNS: DemoRun[] = [
 ];
 
 export type SecretScope = "org" | "team" | "repo" | "staging" | "environment";
-export type SecretStatus = "active" | "missing";
+export type SecretStatus = "active" | "missing" | "disabled";
 
 export interface DemoSecret {
   name: string;

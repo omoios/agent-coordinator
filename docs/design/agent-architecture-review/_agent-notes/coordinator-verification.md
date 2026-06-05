@@ -1,5 +1,7 @@
 # Coordinator cross-check
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 Load-bearing specialist claims re-checked against the actual code.
 
 | Verdict | Claim | Detail |

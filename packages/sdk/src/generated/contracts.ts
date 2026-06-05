@@ -135,11 +135,16 @@ export interface SecretSummary {
   repoOwner?: string | null;
   repoName?: string | null;
   excludedRepos?: string | null;
+  status?: "active" | "disabled" | "revoked" | null;
 }
 
 export interface SetSecretBody {
   value: string;
   excluded_repos?: string[];
+}
+
+export interface SetSecretStatusBody {
+  status: "active" | "disabled";
 }
 
 export interface SecretQuery {
@@ -260,4 +265,32 @@ export interface CreateApprovalBody {
 }
 
 export type RunList = RunRow[];
+
+export interface UsageTotals {
+  runs: number;
+  runtimeMs: number;
+  modelSpendUsd: number;
+}
+
+export interface UsageByRepo {
+  repo: string;
+  runs: number;
+  modelSpendUsd: number;
+  runtimeMs: number;
+}
+
+export interface UsageByKey {
+  apiKeyId: string | null;
+  name: string | null;
+  runs: number;
+  modelSpendUsd: number;
+  runtimeMs: number;
+}
+
+export interface UsageSummary {
+  organizationId: string;
+  totals: UsageTotals;
+  byRepo: UsageByRepo[];
+  byKey: UsageByKey[];
+}
 

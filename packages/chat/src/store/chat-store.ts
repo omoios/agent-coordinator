@@ -11,6 +11,7 @@ export interface ChatStoreState {
   updateMessage: (id: string, partial: Partial<ThreadMessage>) => void;
   removeMessagesFrom: (index: number) => void;
   resetThread: () => void;
+  ensureSession: (sessionId: string) => void;
   setRunning: (running: boolean) => void;
   setSuggestions: (suggestions: string[]) => void;
   clearSuggestions: () => void;
@@ -44,6 +45,19 @@ export const useChatStore = create<ChatStoreState>()(
 
       resetThread() {
         set({ messages: [], suggestions: [] });
+      },
+
+      // Bind the persisted thread to a control-plane session. Chat history is
+      // persisted under a single storage key, so a newly created session must
+      // not inherit the previous session's messages. When the active session
+      // changes, wipe the thread before anything renders. Same session id (e.g.
+      // a benign re-mount) is a no-op so an in-flight conversation is preserved.
+      ensureSession(sessionId) {
+        set((state) =>
+          state.activeThreadId === sessionId
+            ? state
+            : { messages: [], suggestions: [], activeThreadId: sessionId },
+        );
       },
 
       setRunning(running) {

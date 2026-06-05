@@ -1,7 +1,7 @@
 """Tests for _install_tools() and _install_bin_scripts() in SandboxSupervisor."""
 
 import json
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,17 +32,53 @@ def _patch_paths(
     bin_dest: Path | str = "/nonexistent",
     deps_cache: Path | str = "/nonexistent",
 ):
-    """Patch entrypoint Path() calls to redirect legacy, tools, skills, and bin paths."""
-    with patch("agent_coordinator_sandbox_runtime.entrypoint.Path") as MockPath:
-        MockPath.side_effect = lambda p: Path(
-            str(p)
-            .replace("/app/agent_coordinator_sandbox_runtime/plugins/inspect-plugin.js", str(legacy))
-            .replace("/app/agent_coordinator_sandbox_runtime/tools", str(tools))
-            .replace("/app/agent_coordinator_sandbox_runtime/skills", str(skills))
-            .replace("/app/agent_coordinator_sandbox_runtime/bin", str(bin_src))
-            .replace("/app/opencode-deps", str(deps_cache))
-            .replace("/usr/local/bin", str(bin_dest))
+    """Redirect the entrypoint's runtime paths to test fixtures.
+
+    The entrypoint now derives every bundled-asset path from the module-level
+    ``_RUNTIME_DIR`` / ``_OPENCODE_DEPS_DIR`` constants (gap: modal-hardcoded-path),
+    so this helper symlinks the caller-supplied fixtures into the subpaths the
+    entrypoint expects (``plugins/inspect-plugin.js``, ``tools/``, ``skills/``,
+    ``bin/``) under a single temp runtime root, then patches the constants.
+    The bin install destination (``/usr/local/bin``) is still a literal path,
+    so it is redirected by intercepting ``Path()``.
+    """
+    import tempfile
+
+    with ExitStack() as stack:
+        runtime_root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+
+        def _link(target: Path | str, name: str) -> None:
+            target_path = Path(target)
+            if target_path.exists():
+                (runtime_root / name).symlink_to(target_path)
+
+        # plugins/ holds inspect-plugin.js; link the supplied file into it.
+        plugins_dir = runtime_root / "plugins"
+        plugins_dir.mkdir(exist_ok=True)
+        legacy_path = Path(legacy)
+        if legacy_path.exists():
+            (plugins_dir / "inspect-plugin.js").symlink_to(legacy_path)
+        _link(tools, "tools")
+        _link(skills, "skills")
+        _link(bin_src, "bin")
+
+        stack.enter_context(
+            patch(
+                "agent_coordinator_sandbox_runtime.entrypoint._RUNTIME_DIR",
+                runtime_root,
+            )
         )
+        stack.enter_context(
+            patch(
+                "agent_coordinator_sandbox_runtime.entrypoint._OPENCODE_DEPS_DIR",
+                Path(deps_cache),
+            )
+        )
+
+        MockPath = stack.enter_context(
+            patch("agent_coordinator_sandbox_runtime.entrypoint.Path")
+        )
+        MockPath.side_effect = lambda p: Path(str(p).replace("/usr/local/bin", str(bin_dest)))
         yield
 
 

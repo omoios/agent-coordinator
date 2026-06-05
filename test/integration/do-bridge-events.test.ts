@@ -16,10 +16,9 @@
  *   skipped + reported. The <500ms timing / ack-back-to-bridge / crash
  *   accumulation detector are e2e and intentionally not asserted here.
  *
- * DoD GAP #18 — push_complete → artifacts row: push_complete is persisted as
- *   an event (assertable). The artifacts-row insertion is NOT reachable via the
- *   existing harness (no `case "push_complete"` inserts a row, and the DO
- *   exposes no read path for the `artifacts` table), so it is skipped + reported.
+ * DoD GAP #18 — push_complete → artifacts row: push_complete now writes a
+ *   durable artifacts row (type 'pull_request', url=prUrl), observable via
+ *   GET /artifacts and idempotent on the critical-event ackId. Fully asserted.
  */
 
 import { env } from "cloudflare:test";
@@ -126,6 +125,38 @@ describe("DO bridge events — ackId + push_complete persistence", () => {
     ws.close();
   });
 
+  // The actual "re-sent until ACKed" contract: the DO replies with an
+  // {type:"ack", ackId} frame on the SAME bridge socket the instant it receives
+  // a critical event (session-do.ts:574). The bridge re-sends until it sees this
+  // frame; the events_ack_id_uidx dedup (tested below) collapses the re-sends.
+  // (Note: the DO-side `pendingAcks` map is vestigial — set+deleted, never read
+  // to drive a resend; the guarantee lives entirely in this immediate ack +
+  // bridge resend + persistence dedup.)
+  it("acks a critical event back to the bridge with {type:'ack', ackId} on the same socket", async () => {
+    const stub = createStub();
+    const ws = await openSandboxWebSocket(stub, TEST_TOKEN, TEST_SANDBOX_ID);
+
+    const acks: Array<Record<string, unknown>> = [];
+    ws.addEventListener("message", (e: MessageEvent) => {
+      try {
+        const msg = JSON.parse(String(e.data)) as Record<string, unknown>;
+        if (msg.type === "ack") acks.push(msg);
+      } catch {
+        /* ignore non-JSON control frames */
+      }
+    });
+
+    const messageId = "ack-back-msg-1";
+    ws.send(JSON.stringify({ type: "execution_complete", messageId, success: true }));
+
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(acks.length).toBeGreaterThanOrEqual(1);
+    expect(acks[0].ackId).toBe(`execution_complete:${messageId}`);
+
+    ws.close();
+  });
+
   it("does NOT stamp an ackId on a non-critical event (token)", async () => {
     const stub = createStub();
     const ws = await openSandboxWebSocket(stub, TEST_TOKEN, TEST_SANDBOX_ID);
@@ -204,14 +235,53 @@ describe("DO bridge events — ackId + push_complete persistence", () => {
     ws.close();
   });
 
-  // No artifacts row is inserted from push_complete: processSandboxEvent has no
-  // `case "push_complete"` (only the `artifact` event type inserts into the
-  // artifacts table), and the DO exposes no HTTP read path for the artifacts
-  // table — so the row is unreachable via the existing harness either way.
-  it.skip("inserts an artifacts row carrying the PR URL on push_complete — needs push_complete→artifacts insert + artifacts read endpoint", async () => {
-    // Would: send push_complete with prUrl, then assert an artifacts row exists
-    // whose url === prUrl. Requires (1) a `case "push_complete"` in
-    // processSandboxEvent that writes INSERT INTO artifacts, and (2) a read path
-    // (e.g. GET /artifacts) to observe it from the test.
+  // push_complete now writes a durable artifacts row (type 'pull_request', url =
+  // prUrl), observable via GET /artifacts on the DO.
+  it("inserts an artifacts row carrying the PR URL on push_complete", async () => {
+    const stub = createStub();
+    const ws = await openSandboxWebSocket(stub, TEST_TOKEN, TEST_SANDBOX_ID);
+
+    const messageId = "push-artifact-msg-1";
+    const prUrl = "https://github.com/acme/x/pull/42";
+    ws.send(
+      JSON.stringify({
+        type: "push_complete",
+        messageId,
+        prUrl,
+        branchName: "feature/y",
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 200));
+
+    const res = await stub.fetch("http://localhost/artifacts");
+    expect(res.status).toBe(200);
+    const artifacts = (await res.json()) as Array<{ type: string; url: string }>;
+    const pr = artifacts.find((a) => a.url === prUrl);
+    expect(pr).toBeDefined();
+    expect(pr?.type).toBe("pull_request");
+
+    ws.close();
+  });
+
+  // The critical-event ackId keys the artifacts row (INSERT OR IGNORE), so a
+  // bridge re-send after a missed ack collapses to exactly one artifact.
+  it("dedups the artifacts row when push_complete is re-sent (same ackId)", async () => {
+    const stub = createStub();
+    const ws = await openSandboxWebSocket(stub, TEST_TOKEN, TEST_SANDBOX_ID);
+
+    const messageId = "push-artifact-dedup-1";
+    const prUrl = "https://github.com/acme/x/pull/99";
+    const payload = JSON.stringify({ type: "push_complete", messageId, prUrl });
+    ws.send(payload);
+    await new Promise((r) => setTimeout(r, 150));
+    ws.send(payload);
+    await new Promise((r) => setTimeout(r, 200));
+
+    const res = await stub.fetch("http://localhost/artifacts");
+    const artifacts = (await res.json()) as Array<{ url: string }>;
+    expect(artifacts.filter((a) => a.url === prUrl)).toHaveLength(1);
+
+    ws.close();
   });
 });

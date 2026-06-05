@@ -5,14 +5,22 @@ import { SecretsResource } from "./secrets.js";
 import { EnvironmentsResource } from "./environments.js";
 import { AuthResource } from "./auth.js";
 import { RunsResource } from "./runs.js";
-
-const DEFAULT_URL = "https://agent-coordinator.kevin-c73.workers.dev";
+import { UsageResource } from "./usage.js";
+import { AuditResource } from "./audit.js";
+import { GithubResource } from "./github.js";
+import { ModelsResource } from "./models.js";
 
 export interface ClientOptions {
   /** x-api-key minted via /api/auth/api-key/create. Required. */
   apiKey: string;
-  /** Base URL — defaults to the deployed worker. */
-  url?: string;
+  /**
+   * Control-plane base URL — REQUIRED. There is no default deployment: the
+   * caller must say which control plane to talk to (e.g. http://localhost:8789
+   * for local dev, or your own deployed worker). Forcing this prevents a
+   * misconfigured client from silently sending traffic to the wrong
+   * environment (e.g. a local dev session talking to production).
+   */
+  url: string;
   /** Custom fetch implementation (useful for tests / non-standard runtimes). */
   fetch?: typeof fetch;
 }
@@ -46,6 +54,10 @@ export class AgentCoordinator {
   readonly environments: EnvironmentsResource;
   readonly auth: AuthResource;
   readonly runs: RunsResource;
+  readonly usage: UsageResource;
+  readonly audit: AuditResource;
+  readonly github: GithubResource;
+  readonly models: ModelsResource;
 
   /** @internal — exposed for resources to share the configured fetch. */
   readonly _fetch: typeof fetch;
@@ -62,7 +74,13 @@ export class AgentCoordinator {
       );
     }
     this.apiKey = opts.apiKey;
-    this.url = (opts.url ?? DEFAULT_URL).replace(/\/+$/, "");
+    if (!opts.url) {
+      throw new Error(
+        "AgentCoordinator: url is required — pass the control-plane base URL " +
+          "(e.g. http://localhost:8789 for local dev, or your deployed worker).",
+      );
+    }
+    this.url = opts.url.replace(/\/+$/, "");
     this._fetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
     this._runPrompt = opts._runPrompt;
 
@@ -71,6 +89,10 @@ export class AgentCoordinator {
     this.environments = new EnvironmentsResource(this);
     this.auth = new AuthResource(this);
     this.runs = new RunsResource(this);
+    this.usage = new UsageResource(this);
+    this.audit = new AuditResource(this);
+    this.github = new GithubResource(this);
+    this.models = new ModelsResource(this);
   }
 
   /** Sanity check — returns the userId/organizationId the api-key resolves to. */

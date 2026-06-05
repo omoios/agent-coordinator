@@ -1,5 +1,7 @@
 # Agent notes: 5-agent-runtime — Agent Runtime — Sandbox / Controller / Runtime Integration
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 ## Spawn flow (session-do.ts)
 
 - `spawnSandbox` → `doSpawn` (session-do.ts:1369, 1385). doSpawn: generates a random `authTok` (two UUIDs) + SHA-256 hash stored in `sandbox_state.auth_token_hash` (1395-1415); resolves a GitHub App installation token control-plane-side via `resolveInstallationToken` (1432, from src/lib/github-token-resolver.ts) — **failure is non-fatal/warn-only** (1434-1437); fetches+decrypts tenant secrets via `fetchTenantSecrets` (1440, repo-scoped); builds `createConfig` (1511-1524) and POSTs to Modal `api_create_sandbox` via `callModalCreateSandbox` (1526, 1641).

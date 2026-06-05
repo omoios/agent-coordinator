@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useExternalStoreRuntime } from "@assistant-ui/react";
 import type {
   AppendMessage,
@@ -6,8 +6,14 @@ import type {
   ThreadMessage,
 } from "@assistant-ui/react";
 import { useChatStore } from "../store/chat-store.js";
-import { getChatConfig, getChatMode, getDemoMode } from "./config.js";
+import { getChatConfig, getChatMode, getDemoMode, setChatMode } from "./config.js";
 import { createChatRuntime } from "./runtime.js";
+import { getSdkClient } from "./sdk.js";
+import {
+  eventRowsToStreamEvents,
+  type MessageHistory,
+} from "@agent-coordinator/sdk";
+import { foldStreamEventsToParts } from "@agent-coordinator/assistant-adapter";
 import {
   SAMPLE_CONVERSATION,
   type Message,
@@ -225,6 +231,44 @@ export function adapterPartsToNative(content: unknown): Record<string, unknown>[
   });
 }
 
+// Rebuild a thread from persisted session history (SDK `Session.history()`).
+// Each inbound message becomes a user turn; its event log is mapped (SDK
+// `eventRowsToStreamEvents`) then folded (assistant-adapter
+// `foldStreamEventsToParts`) into the assistant turn's native parts — the SAME
+// StreamEvent→part mapping the live stream uses, so a rehydrated turn renders
+// identically to one watched live. A message with no renderable events yields
+// only the user turn (honest partial: the agent has not responded or nothing
+// was persisted), never a fabricated assistant bubble.
+export function reconstructThreadMessages(
+  history: MessageHistory[],
+): ThreadMessage[] {
+  const out: ThreadMessage[] = [];
+  for (const { message, events } of history) {
+    // created_at is unixepoch('subsecond') — seconds with a ms fraction.
+    const createdAt = new Date(message.created_at * 1000);
+    out.push({
+      id: message.id,
+      role: "user" as const,
+      content: [{ type: "text" as const, text: message.content }],
+      createdAt,
+      metadata: { custom: {} },
+    } as unknown as ThreadMessage);
+
+    const streamEvents = eventRowsToStreamEvents(events);
+    if (streamEvents.length === 0) continue; // honest partial: user turn only
+
+    out.push({
+      id: `${message.id}:assistant`,
+      role: "assistant" as const,
+      content: adapterPartsToNative(foldStreamEventsToParts(streamEvents)),
+      status: { type: "complete" as const, reason: "stop" as const },
+      createdAt,
+      metadata: fullMetadata(),
+    } as unknown as ThreadMessage);
+  }
+  return out;
+}
+
 export function useChatRuntime() {
   const messages = useChatStore((s) => s.messages);
   const isRunning = useChatStore((s) => s.isRunning);
@@ -239,6 +283,10 @@ export function useChatRuntime() {
   // tool cards survive (unlike useLocalRuntime, which drops custom part types).
   const realAdapterRef = useRef<ChatModelAdapter | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  // Guards the one-shot Start-page prompt against double-send on re-render.
+  const startPromptFiredRef = useRef(false);
+  // Guards history rehydration (existing-session re-entry) against double-load.
+  const rehydratedSessionRef = useRef<string | null>(null);
 
   const replayDemo = useCallback(async (userPrompt: string) => {
     const demoConfig = getChatConfig().demo;
@@ -372,6 +420,67 @@ export function useChatRuntime() {
       }
     }
   }, []);
+
+  // Auto-send the task typed on the Start page as the first user turn. The Start
+  // page creates + spawns the session, stashes the prompt in the real config
+  // (via index.tsx), then navigates here. We fire it through the SAME path a
+  // manual composer submit takes (`streamReal` → adapter.run → session.stream)
+  // exactly once: a ref guards re-renders within this instance, and clearing the
+  // config entry guards a fresh instance (StrictMode remount / HMR). Mock & demo
+  // modes never populate `pendingPrompt`, and the mode guard skips them anyway.
+  useEffect(() => {
+    if (startPromptFiredRef.current) return;
+    if (getChatMode() !== "real") return;
+    const pending = getChatConfig().real.pendingPrompt;
+    if (!pending) return;
+    startPromptFiredRef.current = true;
+    setChatMode("real", { pendingPrompt: undefined });
+    void streamReal(pending);
+  }, [streamReal]);
+
+  // Fetch an existing session's persisted conversation and populate the thread.
+  // Best-effort: a failed fetch leaves the (empty) welcome state untouched. The
+  // post-await guards re-check that no live turn started and that this session
+  // still owns an empty thread, so rehydration can never clobber in-flight work.
+  const rehydrateHistory = useCallback(async (sessionId: string) => {
+    try {
+      const client = getSdkClient();
+      if (!client) return;
+      const history = await client.sessions.get(sessionId).history();
+      if (startPromptFiredRef.current) return; // a live turn took over
+      const store = useChatStore.getState();
+      if (store.isRunning) return;
+      if (store.activeThreadId !== sessionId) return; // session switched away
+      if (store.messages.length > 0) return; // already populated
+      const restored = reconstructThreadMessages(history);
+      if (restored.length === 0) return; // nothing to show
+      useChatStore.setState({ messages: restored });
+    } catch {
+      // Swallow: rehydration is non-essential; the user can still send a turn.
+    }
+  }, []);
+
+  // Real mode: rehydrate an EXISTING session's prior conversation on entry.
+  // Fires only when there is NO pendingPrompt — a freshly-started session
+  // auto-sends instead (effect above), and `startPromptFiredRef` makes the two
+  // mutually exclusive regardless of effect ordering. A per-session ref plus the
+  // empty-thread check guard against double-load and against clobbering an
+  // in-memory thread. Mock/demo modes are skipped entirely.
+  useEffect(() => {
+    if (getChatMode() !== "real") return;
+    const { sessionId, pendingPrompt } = getChatConfig().real;
+    if (!sessionId) return;
+    if (pendingPrompt || startPromptFiredRef.current) return;
+    if (rehydratedSessionRef.current === sessionId) return;
+    const store = useChatStore.getState();
+    if (store.activeThreadId === sessionId && store.messages.length > 0) {
+      // History already in memory (persisted across reload) — adopt, don't refetch.
+      rehydratedSessionRef.current = sessionId;
+      return;
+    }
+    rehydratedSessionRef.current = sessionId;
+    void rehydrateHistory(sessionId);
+  }, [rehydrateHistory]);
 
   const onNew = useCallback(
     async (appendMessage: AppendMessage) => {

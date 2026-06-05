@@ -29,8 +29,6 @@ import { cn } from "@/lib/utils";
 import { useEnvironmentsStore } from "@/store/environments-store";
 import { useReposStore } from "@/store/repos-store";
 
-// ---- Permissions placeholder data -----------------------------------------
-
 type ModeKey = "readonly" | "suggest" | "draftPr" | "readyPr" | "autoMerge";
 
 const AGENT_MODES: { key: ModeKey; label: string; hint: string }[] = [
@@ -69,8 +67,8 @@ const DEFAULT_MODES: Record<ModeKey, boolean> = {
 	autoMerge: false,
 };
 
-const ALLOWED_PATHS = ["src/**", "tests/**", "docs/**"];
-const BLOCKED_PATHS = [
+const DEFAULT_ALLOWED_PATHS = ["src/**", "tests/**", "docs/**"];
+const DEFAULT_BLOCKED_PATHS = [
 	".env*",
 	"infra/**",
 	"secrets/**",
@@ -92,6 +90,59 @@ const DEFAULT_APPROVALS: Record<ApprovalKey, boolean> = {
 	destructive: true,
 	prodSecrets: true,
 };
+
+// Agent permissions have no first-class env-profile columns yet, so we encode
+// them inside the existing free-form `networkPolicyJson` field under a stable
+// `agentPolicy` key. This keeps the contract unchanged while persisting modes,
+// approvals, and path rules through the standard PUT /api/environments/:id.
+interface AgentPolicy {
+	modes: Record<ModeKey, boolean>;
+	approvals: Record<ApprovalKey, boolean>;
+	allowedPaths: string[];
+	blockedPaths: string[];
+}
+
+function parseAgentPolicy(networkPolicyJson: string | null): AgentPolicy | null {
+	if (!networkPolicyJson) return null;
+	try {
+		const parsed = JSON.parse(networkPolicyJson) as Record<string, unknown>;
+		const policy = parsed.agentPolicy;
+		if (!policy || typeof policy !== "object") return null;
+		const candidate = policy as Partial<AgentPolicy>;
+		return {
+			modes: { ...DEFAULT_MODES, ...(candidate.modes ?? {}) },
+			approvals: { ...DEFAULT_APPROVALS, ...(candidate.approvals ?? {}) },
+			allowedPaths: Array.isArray(candidate.allowedPaths)
+				? candidate.allowedPaths
+				: DEFAULT_ALLOWED_PATHS,
+			blockedPaths: Array.isArray(candidate.blockedPaths)
+				? candidate.blockedPaths
+				: DEFAULT_BLOCKED_PATHS,
+		};
+	} catch {
+		return null;
+	}
+}
+
+// Merge the agentPolicy block back into any existing networkPolicyJson so we
+// never clobber unrelated network-policy fields the backend may store.
+function encodeAgentPolicy(
+	existingJson: string | null,
+	policy: AgentPolicy,
+): string {
+	let base: Record<string, unknown> = {};
+	if (existingJson) {
+		try {
+			const parsed = JSON.parse(existingJson);
+			if (parsed && typeof parsed === "object") {
+				base = parsed as Record<string, unknown>;
+			}
+		} catch {
+			base = {};
+		}
+	}
+	return JSON.stringify({ ...base, agentPolicy: policy });
+}
 
 type DemoEnvironmentShape = typeof DEMO_ENVIRONMENT;
 
@@ -195,10 +246,65 @@ function PathPill({ value }: { value: string }) {
 	);
 }
 
-function PermissionsTab() {
+function PermissionsTab({
+	profileId,
+	networkPolicyJson,
+}: {
+	profileId: string | null;
+	networkPolicyJson: string | null;
+}) {
+	const { updateProfile } = useEnvironmentsStore();
 	const [modes, setModes] = useState<Record<ModeKey, boolean>>(DEFAULT_MODES);
 	const [approvals, setApprovals] =
 		useState<Record<ApprovalKey, boolean>>(DEFAULT_APPROVALS);
+	const [saving, setSaving] = useState(false);
+
+	const allowedPaths = useMemo(
+		() => parseAgentPolicy(networkPolicyJson)?.allowedPaths ?? DEFAULT_ALLOWED_PATHS,
+		[networkPolicyJson],
+	);
+	const blockedPaths = useMemo(
+		() => parseAgentPolicy(networkPolicyJson)?.blockedPaths ?? DEFAULT_BLOCKED_PATHS,
+		[networkPolicyJson],
+	);
+
+	// Hydrate the toggles from the persisted policy when the profile loads.
+	useEffect(() => {
+		const policy = parseAgentPolicy(networkPolicyJson);
+		if (policy) {
+			setModes(policy.modes);
+			setApprovals(policy.approvals);
+		}
+	}, [networkPolicyJson]);
+
+	const saveRules = async () => {
+		if (!profileId) {
+			toast.error(
+				"No environment profile is configured for this repository yet.",
+			);
+			return;
+		}
+		setSaving(true);
+		try {
+			const policy: AgentPolicy = {
+				modes,
+				approvals,
+				allowedPaths,
+				blockedPaths,
+			};
+			await updateProfile(profileId, {
+				networkPolicyJson: encodeAgentPolicy(networkPolicyJson, policy),
+			});
+			const error = useEnvironmentsStore.getState().error;
+			if (error) {
+				toast.error(error);
+			} else {
+				toast.success("Agent rules saved.");
+			}
+		} finally {
+			setSaving(false);
+		}
+	};
 
 	return (
 		<div className="space-y-6">
@@ -243,7 +349,7 @@ function PermissionsTab() {
 						<div className="space-y-3">
 							<h3 className="text-sm font-medium">Allowed paths</h3>
 							<div className="flex flex-wrap gap-2">
-								{ALLOWED_PATHS.map((p) => (
+								{allowedPaths.map((p) => (
 									<PathPill key={p} value={p} />
 								))}
 							</div>
@@ -251,7 +357,7 @@ function PermissionsTab() {
 						<div className="space-y-3">
 							<h3 className="text-sm font-medium">Blocked paths</h3>
 							<div className="flex flex-wrap gap-2">
-								{BLOCKED_PATHS.map((p) => (
+								{blockedPaths.map((p) => (
 									<PathPill key={p} value={p} />
 								))}
 							</div>
@@ -290,22 +396,14 @@ function PermissionsTab() {
 					))}
 				</CardContent>
 				<CardFooter className="flex flex-wrap gap-3">
-					<Button onClick={() => toast.success("Agent rules saved.")}>
+					<Button onClick={saveRules} disabled={saving}>
 						Save Rules
-					</Button>
-					<Button
-						variant="outline"
-						onClick={() => toast("Running policy check…")}
-					>
-						Run Policy Check
 					</Button>
 				</CardFooter>
 			</Card>
 		</div>
 	);
 }
-
-// ---- Environment tab -------------------------------------------------------
 
 function CommandList({
 	title,
@@ -333,7 +431,46 @@ function CommandList({
 	);
 }
 
-function EnvironmentTab({ env }: { env: DemoEnvironmentShape }) {
+function EnvironmentTab({
+	env,
+	profileId,
+}: {
+	env: DemoEnvironmentShape;
+	profileId: string | null;
+}) {
+	const { fetchSecretStatus } = useEnvironmentsStore();
+	const [checking, setChecking] = useState(false);
+
+	const runEnvironmentCheck = async () => {
+		if (!profileId) {
+			toast.error(
+				"No environment profile is configured for this repository yet.",
+			);
+			return;
+		}
+		setChecking(true);
+		try {
+			const status = await fetchSecretStatus(profileId);
+			if (status.missing.length > 0) {
+				toast.error(
+					`Missing required secrets: ${status.missing.join(", ")}`,
+				);
+			} else {
+				toast.success(
+					`Environment check passed — ${status.present.length}/${status.required.length} required secrets present.`,
+				);
+			}
+		} catch (error) {
+			toast.error(
+				error instanceof Error
+					? error.message
+					: "Environment check failed.",
+			);
+		} finally {
+			setChecking(false);
+		}
+	};
+
 	return (
 		<div className="space-y-6">
 			<Card>
@@ -444,12 +581,13 @@ function EnvironmentTab({ env }: { env: DemoEnvironmentShape }) {
 					</div>
 				</CardContent>
 				<CardFooter className="flex flex-wrap gap-3">
-					<Button onClick={() => toast("Running environment check…")}>
+					<Button onClick={runEnvironmentCheck} disabled={checking}>
 						Run environment check
 					</Button>
 					<Button
 						variant="outline"
-						onClick={() => toast("Auto-detecting setup…")}
+						disabled
+						title="Setup autodiscovery is not yet available"
 					>
 						Auto-detect setup
 					</Button>
@@ -458,8 +596,6 @@ function EnvironmentTab({ env }: { env: DemoEnvironmentShape }) {
 		</div>
 	);
 }
-
-// ---- Lightweight placeholder tabs ------------------------------------------
 
 function ManagedElsewhereTab({ what, href }: { what: string; href: string }) {
 	return (
@@ -494,8 +630,6 @@ function ComingSoonTab({ what }: { what: string }) {
 	);
 }
 
-// ---- Page ------------------------------------------------------------------
-
 export default function RepoSettingsPage() {
 	const { id } = useParams<{ id: string }>();
 	const { repos: storeRepos, fetchRepos } = useReposStore();
@@ -523,6 +657,22 @@ export default function RepoSettingsPage() {
 					profile.repoOwner &&
 					profile.repoName &&
 					id?.includes(profile.repoName),
+			) ??
+			storeProfiles[0] ??
+			null
+		);
+	}, [id, storeProfiles]);
+
+	// The profile we persist agent permissions / run checks against. Unlike the
+	// display-only `envFromStore` (real mode only), this resolves in mock mode too
+	// — the store seeds demo profiles — so Save Rules / Run check round-trip
+	// locally in demo and over the SDK in real mode.
+	const policyProfile = useMemo(() => {
+		if (storeProfiles.length === 0) return null;
+		return (
+			storeProfiles.find(
+				(profile) =>
+					profile.repoName && id?.includes(profile.repoName),
 			) ??
 			storeProfiles[0] ??
 			null
@@ -558,10 +708,16 @@ export default function RepoSettingsPage() {
 					</div>
 
 					<TabsContent value="permissions" className="mt-6">
-						<PermissionsTab />
+						<PermissionsTab
+							profileId={policyProfile?.id ?? null}
+							networkPolicyJson={policyProfile?.networkPolicyJson ?? null}
+						/>
 					</TabsContent>
 					<TabsContent value="environment" className="mt-6">
-						<EnvironmentTab env={environment} />
+						<EnvironmentTab
+							env={environment}
+							profileId={policyProfile?.id ?? null}
+						/>
 					</TabsContent>
 					<TabsContent value="secrets" className="mt-6">
 						<ManagedElsewhereTab what="Secrets" href="/settings/secrets" />

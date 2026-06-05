@@ -8,6 +8,7 @@ export const SecretSummarySchema = z
     repoOwner: z.string().nullable().optional(),
     repoName: z.string().nullable().optional(),
     excludedRepos: z.string().nullable().optional(),
+    status: z.enum(["active", "disabled", "revoked"]).nullable().optional(),
   })
   ;
 
@@ -19,6 +20,12 @@ export const SetSecretBodySchema = z.object({
 });
 
 export type SetSecretBody = z.infer<typeof SetSecretBodySchema>;
+
+export const SetSecretStatusBodySchema = z.object({
+  status: z.enum(["active", "disabled"]),
+});
+
+export type SetSecretStatusBody = z.infer<typeof SetSecretStatusBodySchema>;
 
 export const SecretQuerySchema = z.object({
   repo: z.string().optional(),

@@ -16,7 +16,11 @@ export interface DemoModeConfig {
 export interface RealModeConfig {
   /** API key for @agent-coordinator/sdk. Required in real mode. */
   apiKey: string;
-  /** Base URL of the control-plane worker. Defaults to the SDK default. */
+  /**
+   * Base URL of the control-plane worker. When unset, the SDK stores resolve it
+   * via `controlPlaneUrl()` (http://localhost:8789 in dev, the deployed worker
+   * in prod). The SDK itself has no default — a URL is always passed explicitly.
+   */
   baseUrl?: string;
   /** Repo "owner/name" passed to the adapter. */
   repo?: string;
@@ -26,6 +30,12 @@ export interface RealModeConfig {
   model?: string;
   /** Reuse an existing session by ID. */
   sessionId?: string;
+  /**
+   * One-shot prompt to auto-send as the first user turn when the chat mounts
+   * with a freshly created session (the task typed on the Start page). Consumed
+   * exactly once by the runtime, then cleared, so re-mounts cannot replay it.
+   */
+  pendingPrompt?: string;
   /** Title for newly-created sessions. */
   title?: string;
   /** Turn timeout in ms. Defaults to 180 000. */
@@ -92,4 +102,14 @@ export function getChatMode(): ChatMode {
 
 export function getDemoMode(): boolean {
   return getChatMode() === "demo";
+}
+
+/**
+ * Billing feature flag (Autumn). Off by default — billing is intentionally
+ * hidden until launch. Mirrors the server-side BILLING_ENABLED gate; set
+ * VITE_BILLING_ENABLED="1" to reveal the billing/usage surface (nav entry +
+ * the /settings/usage page, which is otherwise removed and unreachable).
+ */
+export function isBillingEnabled(): boolean {
+  return import.meta.env.VITE_BILLING_ENABLED === "1";
 }

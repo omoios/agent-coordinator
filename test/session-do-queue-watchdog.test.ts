@@ -25,7 +25,7 @@ describe("SessionDO FIFO message queue", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ author_id: "user-1", content: "first-prompt" }),
     });
-    const data1: any = await msg1.json();
+    const data1 = (await msg1.json()) as Record<string, unknown>;
     expect(data1.status).toBe("pending");
 
     const msg2 = await stub.fetch("http://localhost/messages", {
@@ -33,11 +33,11 @@ describe("SessionDO FIFO message queue", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ author_id: "user-1", content: "second-prompt" }),
     });
-    const data2: any = await msg2.json();
+    const data2 = (await msg2.json()) as Record<string, unknown>;
     expect(data2.status).toBe("pending");
 
     const listRes = await stub.fetch("http://localhost/messages");
-    const messages: any[] = await listRes.json();
+    const messages = (await listRes.json()) as Array<Record<string, unknown>>;
 
     const queueContents = messages.filter(
       (m) =>
@@ -63,7 +63,7 @@ describe("SessionDO FIFO message queue", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ author_id: "user-1", content: "queue-me" }),
     });
-    const created: any = await createRes.json();
+    const created = (await createRes.json()) as Record<string, unknown>;
     expect(created.status).toBe("pending");
 
     // Sandbox WS auth will fail (token mismatch) but processMessageQueue
@@ -77,7 +77,7 @@ describe("SessionDO FIFO message queue", () => {
     });
 
     const listRes = await stub.fetch("http://localhost/messages");
-    const messages: any[] = await listRes.json();
+    const messages = (await listRes.json()) as Array<Record<string, unknown>>;
     const queued = messages.find((m) => m.id === created.id);
     expect(queued).toBeDefined();
   });
@@ -86,7 +86,7 @@ describe("SessionDO FIFO message queue", () => {
     const stub = getStub();
     const res = await stub.fetch("http://localhost/stop", { method: "POST" });
     expect(res.status).toBe(409);
-    const data: any = await res.json();
+    const data = (await res.json()) as Record<string, unknown>;
     expect(data.error).toContain("no message is processing");
   });
 });
@@ -101,7 +101,7 @@ describe("SessionDO watchdog alarm", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ author_id: "user-1", content: "timeout-test" }),
     });
-    const created: any = await msg.json();
+    const created = (await msg.json()) as Record<string, unknown>;
 
     // Simulate it being in processing state with an old started_at
     // (This can't be done via the public API, so we use the internal endpoint)
@@ -117,7 +117,7 @@ describe("SessionDO watchdog alarm", () => {
 
     // Verify the message was marked as failed
     const getRes = await stub.fetch(`http://localhost/messages/${created.id}`);
-    const updated: any = await getRes.json();
+    const updated = (await getRes.json()) as Record<string, unknown>;
     expect(updated.status).toBe("failed");
     expect(updated.error_message).toContain("timeout");
   });
@@ -140,7 +140,7 @@ describe("SessionDO watchdog alarm", () => {
     // The sandbox has status 'pending' (not 'connecting'), so the alarm should not
     // trigger the connecting timeout. This verifies the guard condition.
     const stateRes = await stub.fetch("http://localhost/?action=state");
-    const state: any = await stateRes.json();
+    const state = (await stateRes.json()) as Record<string, unknown>;
     expect(state.sandbox).toBeDefined();
     expect(state.sandbox.status).not.toBe("failed");
   });
@@ -154,7 +154,7 @@ describe("SessionDO watchdog alarm", () => {
     await stub.fetch("http://localhost/?action=__trigger_alarm", { method: "POST" });
 
     const stateRes = await stub.fetch("http://localhost/?action=state");
-    const state: any = await stateRes.json();
+    const state = (await stateRes.json()) as Record<string, unknown>;
     expect(state.sandbox).toBeDefined();
     // Status should remain 'pending' — not 'stale' — since last_heartbeat is 0
     expect(state.sandbox.status).not.toBe("stale");
@@ -178,7 +178,7 @@ describe("SessionDO E2E stream flow", () => {
     });
 
     const listRes = await stub.fetch("http://localhost/messages");
-    const messages: any[] = await listRes.json();
+    const messages = (await listRes.json()) as Array<Record<string, unknown>>;
     const streamMsg = messages.find((m) => m.content === "stream-test");
     expect(streamMsg).toBeDefined();
     expect(streamMsg.status).toBe("pending");
@@ -204,7 +204,7 @@ describe("SessionDO E2E stream flow", () => {
     });
 
     const listRes = await stub.fetch("http://localhost/messages");
-    const messages: any[] = await listRes.json();
+    const messages = (await listRes.json()) as Array<Record<string, unknown>>;
     expect(messages.filter((m) => m.content.startsWith("broadcast-")).length).toBe(2);
   });
 
@@ -221,7 +221,7 @@ describe("SessionDO E2E stream flow", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ author_id: "user-1", content: "completion-test" }),
     });
-    const created: any = await createRes.json();
+    const created = (await createRes.json()) as Record<string, unknown>;
     expect(created.status).toBe("pending");
     expect(created.id).toBeDefined();
   });

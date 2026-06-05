@@ -2,6 +2,10 @@ import { eq, and, asc } from "drizzle-orm";
 import { getPgDb } from "../db/pg/pool";
 import { member, organization, team, teamMember } from "../db/pg/auth-schema";
 import { createLogger } from "./logger";
+import type { Context } from "hono";
+import { createSessionRepo } from "./session-repo";
+import { requireAuth, type Bindings, type Variables } from "./route-auth";
+import { requireScope } from "./require-scope";
 
 const log = createLogger("resolve-context");
 
@@ -124,4 +128,41 @@ export async function resolveContext(
   }
 
   return await withTeam(defaultMembership.organizationId);
+}
+
+// ── DO Route Helper — resolves session + optionally checks auth ─────────────────
+// If the session exists in Postgres (real session), requireAuth and verify org.
+// If the session doesn't exist (sandbox), allow passthrough (DO handles auth).
+export async function resolveSessionAndDo(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+  sessionId: string,
+  requiredScope?: string,
+): Promise<
+  { doStub: DurableObjectStub; response: undefined } | { doStub: undefined; response: Response }
+> {
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getOrgBySessionId(sessionId);
+
+  if (sessionRow) {
+    const authError = await requireAuth(c);
+    if (authError) return { doStub: undefined, response: authError };
+    // Defense in depth: verify the authenticated user belongs to the session's org
+    const userOrgId = c.get("organizationId");
+    if (userOrgId !== sessionRow.organizationId) {
+      return { doStub: undefined, response: c.json({ error: "Session not found" }, 404) };
+    }
+    // api-key scope check (gated on a real session — sandbox handshakes carry no
+    // api-key principal and are grandfathered/allowed by requireScope).
+    if (requiredScope) {
+      const scopeError = requireScope(requiredScope)(c);
+      if (scopeError) return { doStub: undefined, response: scopeError };
+    }
+  }
+
+  const doId = sessionRow
+    ? `${sessionRow.organizationId}:${sessionId}`
+    : `sandbox:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  return { doStub, response: undefined };
 }

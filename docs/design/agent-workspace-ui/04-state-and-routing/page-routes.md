@@ -1,5 +1,7 @@
 # Page Routes
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 ## What it is
 
 The URL route map for the agent workspace UI, using Void's file-based routing.

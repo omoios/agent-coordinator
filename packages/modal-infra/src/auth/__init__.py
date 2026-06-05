@@ -1,4 +1,4 @@
-"""Authentication utilities for Open-Inspect.
+"""Authentication utilities for agent-coordinator.
 
 Re-exports from sandbox_runtime.auth for backward compatibility.
 """

@@ -81,18 +81,27 @@ class TestCodexAuthPluginSetup:
         sup.workspace_path.mkdir()
         sup.repo_path = sup.workspace_path / "app"
 
-        plugin_source = tmp_path / "app" / "agent_coordinator_sandbox_runtime" / "plugins" / "codex-auth-plugin.js"
+        # The entrypoint now derives the plugin path from the module-level
+        # _RUNTIME_DIR constant (gap: modal-hardcoded-path). Lay the plugin out
+        # under a fake runtime root and patch the constant to point at it.
+        runtime_dir = tmp_path / "runtime"
+        plugin_source = runtime_dir / "plugins" / "codex-auth-plugin.js"
         plugin_source.parent.mkdir(parents=True)
         plugin_source.write_text("export const CodexAuthProxy = async () => ({});")
 
         fake_proc = MagicMock()
         fake_proc.stdout = None
-
-        original_path = Path
+        # write-auth now runs via asyncio.create_subprocess_exec; communicate()
+        # must be awaitable.
+        fake_proc.communicate = AsyncMock(return_value=(b"ok\n", b""))
+        fake_proc.returncode = 0
 
         with (
             patch.dict("os.environ", {"OPENAI_OAUTH_REFRESH_TOKEN": "rt_real_secret"}, clear=False),
-            patch("agent_coordinator_sandbox_runtime.entrypoint.Path") as mock_path,
+            patch(
+                "agent_coordinator_sandbox_runtime.entrypoint._RUNTIME_DIR",
+                runtime_dir,
+            ),
             patch("agent_coordinator_sandbox_runtime.entrypoint.shutil.copy") as mock_copy,
             patch(
                 "agent_coordinator_sandbox_runtime.entrypoint.asyncio.create_subprocess_exec",
@@ -103,11 +112,6 @@ class TestCodexAuthPluginSetup:
                 side_effect=lambda coro: coro.close(),
             ),
         ):
-            mock_path.side_effect = lambda p: (
-                plugin_source
-                if p == "/app/agent_coordinator_sandbox_runtime/plugins/codex-auth-plugin.js"
-                else original_path(p)
-            )
             sup._setup_openai_oauth = MagicMock()
             sup._install_tools = MagicMock()
             sup._install_skills = MagicMock()

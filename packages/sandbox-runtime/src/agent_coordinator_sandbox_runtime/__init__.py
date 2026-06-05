@@ -1,4 +1,4 @@
-"""Provider-agnostic sandbox runtime for Open-Inspect.
+"""Provider-agnostic sandbox runtime for agent-coordinator.
 
 This package contains the code that runs inside sandboxes regardless of provider
 (Modal, E2B, Daytona, Vercel). It includes:

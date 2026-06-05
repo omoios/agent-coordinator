@@ -1,5 +1,7 @@
 # Workspace Layout — Multi-Panel Design
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 ## What it is
 
 The current chat page is a single-column layout: thread on the left, nothing

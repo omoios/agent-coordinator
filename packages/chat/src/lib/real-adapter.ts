@@ -11,6 +11,7 @@ import {
 } from "@agent-coordinator/assistant-adapter";
 import type { ChatModelAdapter } from "@assistant-ui/react";
 import type { RealModeConfig } from "./config.js";
+import { controlPlaneUrl } from "./control-plane.js";
 
 export interface RealAdapterOptions extends RealModeConfig {}
 
@@ -24,7 +25,7 @@ export function createRealRuntime(opts: RealAdapterOptions): ChatModelAdapter {
 
   const client = new AgentCoordinator({
     apiKey: opts.apiKey,
-    url: opts.baseUrl,
+    url: opts.baseUrl ?? controlPlaneUrl(),
   });
 
   const adapterOpts: AdapterOptions = {

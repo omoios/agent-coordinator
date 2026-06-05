@@ -1,5 +1,8 @@
 # Environments: warm repo-images + profile-driven setup — implementation plan
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
+
 Status: proposed (2026-06-02). Owner: control-plane. Scope: make `environment_profile`
 and prebuilt repo Docker images **actually affect a run**, crossing the integration
 seam where the work stopped. **LiteLLM-independent** (BYOK gateway is being dropped —

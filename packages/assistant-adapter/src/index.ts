@@ -12,12 +12,32 @@
 import type {
   ChatModelAdapter,
   ChatModelRunResult,
+  ThreadAssistantMessagePart,
 } from "@assistant-ui/core";
 import type {
   AgentCoordinator,
   Session,
   StreamEvent,
 } from "@agent-coordinator/sdk";
+
+/**
+ * Custom content part emitted for agent tool calls. It is NOT part of the
+ * stock assistant-ui `ThreadAssistantMessagePart` union — both consumers
+ * (the Ink CLI and the web SPA) register a renderer keyed on
+ * `type: "agentctl-tool"`. Keep these field names in sync with
+ * `packages/chat/src/components/MessageRenderer.tsx` and the CLI renderer.
+ */
+export interface AgentctlToolPart {
+  type: "agentctl-tool";
+  toolCallId: string;
+  toolName: string;
+  argsText: string;
+  result: string;
+  status: string;
+}
+
+/** Every part the adapter can yield: stock assistant-ui parts plus our tool part. */
+export type AdapterMessagePart = ThreadAssistantMessagePart | AgentctlToolPart;
 
 export interface AdapterOptions {
   /** Default repo "owner/name" for newly-created sessions. */
@@ -49,6 +69,13 @@ interface TextPart {
   text: string;
 }
 
+/** Normalize an unknown thrown value into a readable message. */
+function describeError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  return String(err);
+}
+
 function extractTextFromMessageParts(parts: readonly unknown[]): string {
   return parts
     .filter((p): p is TextPart => {
@@ -58,6 +85,99 @@ function extractTextFromMessageParts(parts: readonly unknown[]): string {
     })
     .map((p) => p.text)
     .join("");
+}
+
+/**
+ * Folds a sequence of `StreamEvent`s into ordered assistant-ui content parts:
+ * reasoning first, then tool calls in first-seen order, then the accumulated
+ * text. Single source of truth for the StreamEvent→part mapping — used both
+ * incrementally by the live adapter (`createAdapter` below) and one-shot by
+ * `foldStreamEventsToParts` for history rehydration, so the two cannot drift.
+ * Token/reasoning `accumulated` is last-writer-wins; tool calls merge by callId.
+ */
+export class AssistantPartsBuilder {
+  private text = "";
+  private reasoning = "";
+  private readonly toolCalls = new Map<string, ToolCallState>();
+  private readonly toolCallOrder: string[] = [];
+
+  /**
+   * Apply one event. Returns true when it changed rendered state, so a live
+   * consumer knows to re-yield. `done` reconciles the final text; `step_*` and
+   * `error` events are not rendered as parts and return false.
+   */
+  apply(ev: StreamEvent): boolean {
+    switch (ev.type) {
+      case "token":
+        if (ev.accumulated === this.text) return false;
+        this.text = ev.accumulated;
+        return true;
+      case "reasoning":
+        if (ev.accumulated === this.reasoning) return false;
+        this.reasoning = ev.accumulated;
+        return true;
+      case "tool_call": {
+        const prev = this.toolCalls.get(ev.callId);
+        if (!prev) this.toolCallOrder.push(ev.callId);
+        this.toolCalls.set(ev.callId, {
+          callId: ev.callId,
+          tool: ev.tool || prev?.tool || "",
+          args: ev.args ?? prev?.args ?? {},
+          status: ev.status || prev?.status || "",
+          output: ev.output ?? prev?.output ?? "",
+        });
+        return true;
+      }
+      case "done":
+        if (ev.text && ev.text !== this.text) {
+          this.text = ev.text;
+          return true;
+        }
+        return false;
+      default:
+        return false;
+    }
+  }
+
+  /** True when nothing renderable has been accumulated yet. */
+  isEmpty(): boolean {
+    return !this.text && !this.reasoning && this.toolCallOrder.length === 0;
+  }
+
+  /** Ordered content parts. Always non-empty (falls back to an empty text part). */
+  parts(): AdapterMessagePart[] {
+    const parts: AdapterMessagePart[] = [];
+    if (this.reasoning) parts.push({ type: "reasoning", text: this.reasoning });
+    for (const id of this.toolCallOrder) {
+      const tc = this.toolCalls.get(id);
+      if (!tc) continue;
+      parts.push({
+        type: "agentctl-tool",
+        toolCallId: tc.callId,
+        toolName: tc.tool,
+        argsText:
+          typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args ?? {}),
+        result: tc.output || "",
+        status: tc.status,
+      });
+    }
+    if (this.text) parts.push({ type: "text", text: this.text });
+    if (!parts.length) parts.push({ type: "text", text: "" });
+    return parts;
+  }
+}
+
+/**
+ * One-shot fold of a full event sequence into content parts. Reconstructs a
+ * historical assistant turn from a persisted event log (mapped via the SDK's
+ * `eventRowsToStreamEvents`).
+ */
+export function foldStreamEventsToParts(
+  events: Iterable<StreamEvent>,
+): AdapterMessagePart[] {
+  const builder = new AssistantPartsBuilder();
+  for (const ev of events) builder.apply(ev);
+  return builder.parts();
 }
 
 export function createAdapter(
@@ -85,6 +205,12 @@ export function createAdapter(
         opts.onSessionReady?.(session.id);
       }
       if (!sessionStarted) {
+        // The SDK `Session` has no `ready()` / readiness gate — `start()` is a
+        // fire-and-forget Modal spawn that resolves with `{ status: "spawning" }`
+        // before the sandbox is live. Awaiting it is the only ordering guarantee
+        // available: it ensures the spawn request is accepted before we open the
+        // stream. The DO buffers the first prompt until the sandbox connects, so
+        // streaming immediately after is safe.
         await session.start();
         sessionStarted = true;
       }
@@ -96,72 +222,56 @@ export function createAdapter(
       const prompt = extractTextFromMessageParts(last.content);
       if (!prompt) throw new Error("user message had no text content to send");
 
-      let accumulated = "";
-      let reasoning = "";
-      const toolCalls = new Map<string, ToolCallState>();
-      const toolCallOrder: string[] = [];
+      const builder = new AssistantPartsBuilder();
+      // `agentctl-tool` is a custom part outside the stock assistant-ui union,
+      // so a single widening cast is unavoidable at this boundary. Confined to
+      // one place (was `as never`, which erased all checking).
+      const yieldState = (): ChatModelRunResult => ({
+        content: builder.parts() as readonly ThreadAssistantMessagePart[],
+      });
 
-      const yieldState = (): ChatModelRunResult => {
-        const parts: Array<Record<string, unknown>> = [];
-        if (reasoning) parts.push({ type: "reasoning", text: reasoning });
-        for (const id of toolCallOrder) {
-          const tc = toolCalls.get(id);
-          if (!tc) continue;
-          parts.push({
-            type: "agentctl-tool",
-            toolCallId: tc.callId,
-            toolName: tc.tool,
-            argsText:
-              typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args ?? {}),
-            result: tc.output || "",
-            status: tc.status,
-          });
-        }
-        if (accumulated) parts.push({ type: "text", text: accumulated });
-        if (!parts.length) parts.push({ type: "text", text: "" });
-        return { content: parts as never };
-      };
+      // The SDK stream can throw raw transport/bridge errors out of the async
+      // generator (e.g. BridgeError, WebSocket failures, timeouts). Wrap the
+      // iteration so those surface as a single clean error to the caller
+      // instead of leaking an opaque rejection partway through the generator.
+      let stream: AsyncGenerator<StreamEvent>;
+      try {
+        stream = session.stream(prompt, {
+          authorId: opts.title ?? "agent-coordinator",
+          signal: abortSignal,
+          timeoutMs: turnTimeoutMs,
+        }) as AsyncGenerator<StreamEvent>;
+      } catch (err) {
+        throw new Error(`failed to open agent stream: ${describeError(err)}`);
+      }
 
-      for await (const ev of session.stream(prompt, {
-        authorId: opts.title ?? "agent-coordinator",
-        signal: abortSignal,
-        timeoutMs: turnTimeoutMs,
-      }) as AsyncGenerator<StreamEvent>) {
-        if (ev.type === "token") {
-          if (ev.accumulated !== accumulated) {
-            accumulated = ev.accumulated;
+      try {
+        for await (const ev of stream) {
+          if (ev.type === "token" || ev.type === "reasoning") {
+            if (builder.apply(ev)) yield yieldState();
+          } else if (ev.type === "tool_call") {
+            builder.apply(ev);
             yield yieldState();
+          } else if (ev.type === "error") {
+            // Surface backend/bridge error events as a thrown error rather
+            // than silently swallowing them and ending the turn empty.
+            throw new Error(ev.message || "agent stream reported an error");
+          } else if (ev.type === "done") {
+            // Final reconciliation — `ev.text` may be authoritative even when
+            // we already streamed the same content via tokens.
+            if (builder.apply(ev)) {
+              yield yieldState();
+            } else if (builder.isEmpty()) {
+              yield { content: [{ type: "text", text: "" }] };
+            }
+            return;
           }
-        } else if (ev.type === "reasoning") {
-          if (ev.accumulated !== reasoning) {
-            reasoning = ev.accumulated;
-            yield yieldState();
-          }
-        } else if (ev.type === "tool_call") {
-          const prev = toolCalls.get(ev.callId);
-          const next: ToolCallState = {
-            callId: ev.callId,
-            tool: ev.tool || prev?.tool || "",
-            args: ev.args ?? prev?.args ?? {},
-            status: ev.status || prev?.status || "",
-            output: ev.output ?? prev?.output ?? "",
-          };
-          if (!prev) toolCallOrder.push(ev.callId);
-          toolCalls.set(ev.callId, next);
-          yield yieldState();
-        } else if (ev.type === "done") {
-          // Final reconciliation — `ev.text` may be authoritative even when
-          // we already streamed the same content via tokens.
-          if (ev.text && ev.text !== accumulated) {
-            accumulated = ev.text;
-            yield yieldState();
-          } else if (!accumulated && !reasoning && !toolCallOrder.length) {
-            yield { content: [{ type: "text", text: "" }] };
-          }
-          return;
+          // step_start / step_finish are not surfaced.
         }
-        // step_start / step_finish are not surfaced. Errors throw out of
-        // the SDK as BridgeError before reaching this point.
+      } catch (err) {
+        // An abort is an expected, clean stop — not an error to re-wrap.
+        if (abortSignal?.aborted) return;
+        throw new Error(`agent stream failed: ${describeError(err)}`);
       }
     },
   };

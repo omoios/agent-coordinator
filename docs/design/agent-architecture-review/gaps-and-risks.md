@@ -1,5 +1,9 @@
 # Gaps and Risks vs the Intended Design Pack
 
+> **Status:** Point-in-time architecture review (as-built vs. target design pack). The **living,
+> authoritative** list of open gaps is [`docs/gaps-and-issues/`](../../gaps-and-issues/) — when the
+> two disagree, the catalog wins.
+
 Grouped by category. Each item uses the required shape. Citations are file:line in the current codebase or `docs/design/background-agent-platform/...` for the intent.
 
 > **⟦Refreshed 2026-06-02⟧** Re-verified against current code. The per-item prose below is the **original audit** (retained for its evidence/rationale); where this table conflicts with an item's `Status:` line, **this table is authoritative.** Citations in the table are re-checked as of 2026-06-02.

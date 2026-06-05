@@ -16,10 +16,10 @@ const cli = meow(
 
   Env
     AC_API_KEY   (required)  the x-api-key minted via /api/auth/api-key/create
-    AC_URL       default: https://agent-coordinator.kevin-c73.workers.dev
-    AC_REPO      default: octocat/Hello-World
+    AC_URL       default: http://localhost:8789  (deployments must set AC_URL)
+    AC_REPO      required: owner/name  (no default)
     AC_BRANCH    default: master
-    AC_MODEL     default: fireworks-ai/accounts/fireworks/routers/kimi-k2p5-turbo
+    AC_MODEL     required: provider/model  (no default — provider-neutral)
 
   Examples
     $ AC_API_KEY=… agentctl ask "Reply with one word: pong"

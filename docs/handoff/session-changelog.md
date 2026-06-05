@@ -24,7 +24,7 @@ Everything done this session, so it isn't lost.
 
 - `docs/debugging.md` — trace flow, log envelope, event catalog, `cf-logs` usage.
 - `docs/demo.md` — mock / local / real tiers.
-- `docs/deployment-guide.md` — architecture, the two-package split, rename rationale, **the tunnel resolution (deploy the worker)**, gotchas table.
+- `docs/getting-started.md` — architecture, the two-package split, rename rationale, **the tunnel resolution (deploy the worker)**, gotchas table.
 - `scripts/cf-logs.ts` + `npm run logs` — Workers Observability query CLI (`--trace`/`--session`).
 - `docs/upstream-reference/` — all 13 upstream docs pulled in.
 - Corrected both packages' `DEVIATIONS.md` to reflect real (non-namespace-only) changes.

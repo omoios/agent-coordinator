@@ -1,4 +1,4 @@
-"""Sandbox management for Open-Inspect.
+"""Sandbox management for agent-coordinator.
 
 Re-exports provider-agnostic types from sandbox_runtime and provides lazy
 accessors for Modal-specific manager classes.

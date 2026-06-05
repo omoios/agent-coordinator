@@ -61,8 +61,9 @@ export const agentRuns = pgTable(
     runtimeMs: integer("runtime_ms"),
     /** Accumulated model spend in USD (mirrors the DO's sandbox_state.total_cost). */
     modelSpendUsd: doublePrecision("model_spend_usd").default(0).notNull(),
-    /** Hardwired to 'modal' until the SandboxProvider adapter lands (Slice 7). */
-    sandboxProvider: text("sandbox_provider").default("modal").notNull(),
+    /** Resolved sandbox provider name (e.g. "modal"). Set explicitly by the run
+     *  flush — no DB default (provider-neutrality: the column never assumes Modal). */
+    sandboxProvider: text("sandbox_provider").notNull(),
     /** Whole-stack trace id, for joining the run to its event/log trace. */
     traceId: text("trace_id"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -100,7 +101,11 @@ export const agentRunEvents = pgTable(
       .notNull(),
   },
   (t) => ({
-    runIdx: index("agent_run_events_run_idx").on(t.runId),
+    // (run_id, seq) — design-pack mandate (12-data-models/conceptual-schema.md):
+    // a reader reconstructs a run's timeline by run, ordered by seq, in one index
+    // scan without sorting on created_at ties. UNIQUE so the ingestion-time event
+    // sink can append idempotently via ON CONFLICT (run_id, seq) (Slice 7 / G2).
+    runIdx: uniqueIndex("agent_run_events_run_idx").on(t.runId, t.seq),
     tenantIdx: index("agent_run_events_tenant_idx").on(t.tenantId),
   }),
 );
