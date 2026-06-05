@@ -33,6 +33,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { findRun } from "@/lib/demo-data";
+import { getSdkClient } from "@/lib/sdk";
+import { deriveRunActivity, type RunActivity } from "@/lib/run-activity";
 
 // Demo-only illustrative content for the platform walkthrough. These render
 // ONLY in mock/demo mode (i.e. when a matching DEMO_RUNS entry exists and we are
@@ -86,6 +88,11 @@ export default function RunReviewPage() {
     "Add a regression test for expired sessions too.",
   );
   const [submitting, setSubmitting] = useState(false);
+  // Real run activity derived from the persisted session event log (runId ===
+  // sessionId). Best-effort: a fetch/derive failure leaves panels honest-empty.
+  const [activity, setActivity] = useState<RunActivity | null>(null);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
 
   const isReal = import.meta.env.VITE_CHAT_MODE === "real";
   // Real-mode header data comes from the run record (status + tests). Demo mode
@@ -98,10 +105,42 @@ export default function RunReviewPage() {
     }
   }, [isReal, id, fetchRun]);
 
+  useEffect(() => {
+    if (!isReal) return;
+    const client = getSdkClient();
+    if (!client) return;
+    let cancelled = false;
+    setActivityLoading(true);
+    setActivityError(null);
+    client.sessions
+      .get(id)
+      .history()
+      .then((history) => {
+        if (cancelled) return;
+        setActivity(deriveRunActivity(history));
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setActivityError(
+          err instanceof Error ? err.message : "Failed to load run activity",
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setActivityLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isReal, id]);
+
   // The page renders if we have *any* run reference: a demo run (mock mode) or a
   // fetched run record (real mode). In real mode the record may still be loading,
   // so we don't hard-fail on a missing record until both sources are empty.
   const run = demoRun ?? (runRow ? { id: runRow.runId } : undefined);
+  // Real edits whose tool call actually carried inline change content (old→new,
+  // write content, or a patch body). Drives the Split Diff panel honestly — no
+  // fabricated unified diffs.
+  const activityEdits = activity?.actions.filter((a) => a.detail) ?? [];
 
   async function recordDecision(
     decision: "approved" | "changes_requested" | "discarded",
@@ -261,6 +300,26 @@ export default function RunReviewPage() {
                     {f}
                   </a>
                 ))
+              ) : activityLoading ? (
+                <PanelEmpty message="Loading run activity…" />
+              ) : activityError ? (
+                <PanelEmpty message={`Run activity unavailable: ${activityError}`} />
+              ) : activity && activity.changedFiles.length > 0 ? (
+                activity.changedFiles.map((f) => (
+                  <a
+                    key={f}
+                    href="#diff"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      document
+                        .getElementById("diff")
+                        ?.scrollIntoView({ behavior: "smooth" });
+                    }}
+                    className="rounded-md px-2 py-1.5 font-mono text-xs hover:bg-accent"
+                  >
+                    {f}
+                  </a>
+                ))
               ) : (
                 <PanelEmpty message="No file list available for this run yet." />
               )}
@@ -293,6 +352,42 @@ export default function RunReviewPage() {
                     full hour.
                   </p>
                 </>
+              ) : activityLoading ? (
+                <PanelEmpty message="Loading run activity…" />
+              ) : activityError ? (
+                <PanelEmpty message={`Run activity unavailable: ${activityError}`} />
+              ) : activityEdits.length > 0 ? (
+                <div className="flex flex-col gap-4">
+                  {activityEdits.map((a, i) => (
+                    <div key={`${a.file ?? a.tool}-${i}`}>
+                      <p className="mb-1 font-mono text-xs text-muted-foreground">
+                        {a.file ?? a.tool}
+                      </p>
+                      <div className="overflow-x-auto rounded-md border font-mono text-xs">
+                        {a.detail?.split("\n").map((line, j) => (
+                          <pre
+                            key={j}
+                            className={
+                              line.startsWith("+")
+                                ? "bg-emerald-500/10 px-3 py-1 text-emerald-400"
+                                : line.startsWith("-")
+                                  ? "bg-red-500/10 px-3 py-1 text-red-400"
+                                  : "px-3 py-1 text-muted-foreground"
+                            }
+                          >
+                            {line}
+                          </pre>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  <p className="text-xs text-muted-foreground">
+                    Actual edit content from the agent&apos;s tool calls — not a
+                    reconstructed PR diff.
+                  </p>
+                </div>
+              ) : activity && activity.changedFiles.length > 0 ? (
+                <PanelEmpty message="Files were edited, but the tool calls did not carry inline diff content." />
               ) : (
                 <PanelEmpty message="No diff available for this run yet." />
               )}
@@ -310,6 +405,14 @@ export default function RunReviewPage() {
               {demoRun && !isReal ? (
                 <p className="text-sm leading-relaxed text-muted-foreground">
                   {DEMO_AGENT_SUMMARY}
+                </p>
+              ) : activityLoading ? (
+                <PanelEmpty message="Loading run activity…" />
+              ) : activityError ? (
+                <PanelEmpty message={`Run activity unavailable: ${activityError}`} />
+              ) : activity?.summary ? (
+                <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">
+                  {activity.summary}
                 </p>
               ) : (
                 <PanelEmpty message="No summary available for this run yet." />
