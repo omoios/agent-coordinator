@@ -143,32 +143,30 @@ class TestAuthGating:
 class TestUrlValidation:
     @pytest.mark.asyncio
     async def test_create_sandbox_rejects_bad_url(self):
-        with patch.object(web_api, "require_auth"):
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_create_sandbox.local(
-                    request={
-                        "repo_owner": "a",
-                        "repo_name": "b",
-                        "control_plane_url": "http://evil.com/hook",
-                    },
-                    authorization="Bearer x",
-                )
+        with patch.object(web_api, "require_auth"), pytest.raises(HTTPException) as exc:
+            await web_api.api_create_sandbox.local(
+                request={
+                    "repo_owner": "a",
+                    "repo_name": "b",
+                    "control_plane_url": "http://evil.com/hook",
+                },
+                authorization="Bearer x",
+            )
         assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
     async def test_build_repo_image_rejects_bad_callback_url(self):
         """The gap fix: api_build_repo_image must reject an unlisted callback host."""
-        with patch.object(web_api, "require_auth"):
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_build_repo_image.local(
-                    request={
-                        "repo_owner": "a",
-                        "repo_name": "b",
-                        "build_id": "build-1",
-                        "callback_url": "http://evil.com/hook",
-                    },
-                    authorization="Bearer x",
-                )
+        with patch.object(web_api, "require_auth"), pytest.raises(HTTPException) as exc:
+            await web_api.api_build_repo_image.local(
+                request={
+                    "repo_owner": "a",
+                    "repo_name": "b",
+                    "build_id": "build-1",
+                    "callback_url": "http://evil.com/hook",
+                },
+                authorization="Bearer x",
+            )
         assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
@@ -179,33 +177,32 @@ class TestUrlValidation:
         with (
             patch.object(web_api, "require_auth"),
             patch("src.scheduler.image_builder.build_repo_image", builder),
+            pytest.raises(HTTPException),
         ):
-            with pytest.raises(HTTPException):
-                await web_api.api_build_repo_image.local(
-                    request={
-                        "repo_owner": "a",
-                        "repo_name": "b",
-                        "build_id": "build-1",
-                        "callback_url": "http://evil.com/hook",
-                    },
-                    authorization="Bearer x",
-                )
+            await web_api.api_build_repo_image.local(
+                request={
+                    "repo_owner": "a",
+                    "repo_name": "b",
+                    "build_id": "build-1",
+                    "callback_url": "http://evil.com/hook",
+                },
+                authorization="Bearer x",
+            )
         builder.spawn.aio.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_validate_environment_rejects_bad_callback_url(self):
-        with patch.object(web_api, "require_auth"):
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_validate_environment.local(
-                    request={
-                        "run_id": "r",
-                        "tenant_id": "t",
-                        "repo_owner": "a",
-                        "repo_name": "b",
-                        "callback_url": "http://evil.com/hook",
-                    },
-                    authorization="Bearer x",
-                )
+        with patch.object(web_api, "require_auth"), pytest.raises(HTTPException) as exc:
+            await web_api.api_validate_environment.local(
+                request={
+                    "run_id": "r",
+                    "tenant_id": "t",
+                    "repo_owner": "a",
+                    "repo_name": "b",
+                    "callback_url": "http://evil.com/hook",
+                },
+                authorization="Bearer x",
+            )
         assert exc.value.status_code == 400
 
 
@@ -215,59 +212,53 @@ class TestUrlValidation:
 class TestParameterValidation:
     @pytest.mark.asyncio
     async def test_snapshot_requires_sandbox_id(self):
-        with patch.object(web_api, "require_auth"):
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_snapshot_sandbox.local(
-                    request={}, authorization="Bearer x"
-                )
+        with patch.object(web_api, "require_auth"), pytest.raises(HTTPException) as exc:
+            await web_api.api_snapshot_sandbox.local(
+                request={}, authorization="Bearer x"
+            )
         assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
     async def test_restore_requires_snapshot_image_id(self):
-        with _no_auth_no_url():
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_restore_sandbox.local(
-                    request={"control_plane_url": f"http://{_VALID_HOST}"},
-                    authorization="Bearer x",
-                )
+        with _no_auth_no_url(), pytest.raises(HTTPException) as exc:
+            await web_api.api_restore_sandbox.local(
+                request={"control_plane_url": f"http://{_VALID_HOST}"},
+                authorization="Bearer x",
+            )
         assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
     async def test_build_repo_image_requires_repo_raises_400(self):
-        with _no_auth_no_url():
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_build_repo_image.local(
-                    request={"build_id": "build-1"}, authorization="Bearer x"
-                )
+        with _no_auth_no_url(), pytest.raises(HTTPException) as exc:
+            await web_api.api_build_repo_image.local(
+                request={"build_id": "build-1"}, authorization="Bearer x"
+            )
         assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
     async def test_build_repo_image_requires_build_id(self):
-        with _no_auth_no_url():
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_build_repo_image.local(
-                    request={"repo_owner": "a", "repo_name": "b"},
-                    authorization="Bearer x",
-                )
+        with _no_auth_no_url(), pytest.raises(HTTPException) as exc:
+            await web_api.api_build_repo_image.local(
+                request={"repo_owner": "a", "repo_name": "b"},
+                authorization="Bearer x",
+            )
         assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
     async def test_validate_environment_requires_run_and_tenant(self):
-        with _no_auth_no_url():
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_validate_environment.local(
-                    request={"repo_owner": "a", "repo_name": "b"},
-                    authorization="Bearer x",
-                )
+        with _no_auth_no_url(), pytest.raises(HTTPException) as exc:
+            await web_api.api_validate_environment.local(
+                request={"repo_owner": "a", "repo_name": "b"},
+                authorization="Bearer x",
+            )
         assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
     async def test_delete_provider_image_requires_id(self):
-        with patch.object(web_api, "require_auth"):
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_delete_provider_image.local(
-                    request={}, authorization="Bearer x"
-                )
+        with patch.object(web_api, "require_auth"), pytest.raises(HTTPException) as exc:
+            await web_api.api_delete_provider_image.local(
+                request={}, authorization="Bearer x"
+            )
         assert exc.value.status_code == 400
 
 
@@ -280,18 +271,17 @@ class TestHappyPaths:
         handle = _fake_handle()
         with _no_auth_no_url(), _patched_manager(
             "create_sandbox", create_sandbox=AsyncMock(return_value=handle)
-        ):
-            with patch.object(web_api, "_resolve_clone_token", return_value="tok"):
-                result = await web_api.api_create_sandbox.local(
-                    request={
-                        "session_id": "s-1",
-                        "repo_owner": "a",
-                        "repo_name": "b",
-                        "control_plane_url": f"http://{_VALID_HOST}",
-                        "sandbox_auth_token": "auth",
-                    },
-                    authorization="Bearer x",
-                )
+        ), patch.object(web_api, "_resolve_clone_token", return_value="tok"):
+            result = await web_api.api_create_sandbox.local(
+                request={
+                    "session_id": "s-1",
+                    "repo_owner": "a",
+                    "repo_name": "b",
+                    "control_plane_url": f"http://{_VALID_HOST}",
+                    "sandbox_auth_token": "auth",
+                },
+                authorization="Bearer x",
+            )
         assert result["success"] is True
         assert result["data"]["sandbox_id"] == "sb-test-123"
 
@@ -333,11 +323,10 @@ class TestHappyPaths:
     async def test_snapshot_unknown_sandbox_returns_404(self):
         with patch.object(web_api, "require_auth"), _patched_manager(
             "get_sandbox_by_id", get_sandbox_by_id=AsyncMock(return_value=None)
-        ):
-            with pytest.raises(HTTPException) as exc:
-                await web_api.api_snapshot_sandbox.local(
-                    request={"sandbox_id": "missing"}, authorization="Bearer x"
-                )
+        ), pytest.raises(HTTPException) as exc:
+            await web_api.api_snapshot_sandbox.local(
+                request={"sandbox_id": "missing"}, authorization="Bearer x"
+            )
         assert exc.value.status_code == 404
 
     @pytest.mark.asyncio
@@ -346,18 +335,17 @@ class TestHappyPaths:
         with _no_auth_no_url(), _patched_manager(
             "restore_from_snapshot",
             restore_from_snapshot=AsyncMock(return_value=handle),
-        ):
-            with patch.object(web_api, "_resolve_clone_token", return_value="tok"):
-                result = await web_api.api_restore_sandbox.local(
-                    request={
-                        "snapshot_image_id": "im-1",
-                        "session_config": {"session_id": "s-1"},
-                        "sandbox_id": "sb-1",
-                        "control_plane_url": f"http://{_VALID_HOST}",
-                        "sandbox_auth_token": "auth",
-                    },
-                    authorization="Bearer x",
-                )
+        ), patch.object(web_api, "_resolve_clone_token", return_value="tok"):
+            result = await web_api.api_restore_sandbox.local(
+                request={
+                    "snapshot_image_id": "im-1",
+                    "session_config": {"session_id": "s-1"},
+                    "sandbox_id": "sb-1",
+                    "control_plane_url": f"http://{_VALID_HOST}",
+                    "sandbox_auth_token": "auth",
+                },
+                authorization="Bearer x",
+            )
         assert result["success"] is True
         assert result["data"]["sandbox_id"] == "sb-test-123"
 
@@ -422,18 +410,17 @@ class TestErrorWrapping:
         with _no_auth_no_url(), _patched_manager(
             "create_sandbox",
             create_sandbox=AsyncMock(side_effect=RuntimeError("modal down")),
-        ):
-            with patch.object(web_api, "_resolve_clone_token", return_value="tok"):
-                result = await web_api.api_create_sandbox.local(
-                    request={
-                        "session_id": "s-1",
-                        "repo_owner": "a",
-                        "repo_name": "b",
-                        "control_plane_url": f"http://{_VALID_HOST}",
-                        "sandbox_auth_token": "auth",
-                    },
-                    authorization="Bearer x",
-                )
+        ), patch.object(web_api, "_resolve_clone_token", return_value="tok"):
+            result = await web_api.api_create_sandbox.local(
+                request={
+                    "session_id": "s-1",
+                    "repo_owner": "a",
+                    "repo_name": "b",
+                    "control_plane_url": f"http://{_VALID_HOST}",
+                    "sandbox_auth_token": "auth",
+                },
+                authorization="Bearer x",
+            )
         assert result["success"] is False
         assert "modal down" in result["error"]
 

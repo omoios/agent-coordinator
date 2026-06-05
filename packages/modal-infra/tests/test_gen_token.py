@@ -54,6 +54,8 @@ class TestGetToken:
         assert mock_log.info.call_args.kwargs.get("token") == "Bearer <redacted>"
 
     def test_raises_when_secret_missing(self):
-        with patch.dict("os.environ", {}, clear=True):
-            with pytest.raises(AuthConfigurationError):
-                get_token.local()
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            pytest.raises(AuthConfigurationError),
+        ):
+            get_token.local()

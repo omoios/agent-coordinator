@@ -26,8 +26,7 @@ from sandbox_runtime.log_config import get_logger
 from sandbox_runtime.types import SandboxStatus, SessionConfig
 
 from ..app import app
-from ..images.base import SANDBOX_RUNTIME_DIR
-from ..images.base import base_image
+from ..images.base import SANDBOX_RUNTIME_DIR, base_image
 from ..images.base import base_image as base_image_def
 
 log = get_logger("manager")
