@@ -31,7 +31,7 @@ describe("GET /openapi.json", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("application/json");
 
-    const doc = (await res.json()) as Record<string, any>;
+    const doc = (await res.json()) as Record<string, unknown>;
 
     // Version + required top-level objects.
     expect(doc.openapi).toBe("3.1.0");
@@ -67,7 +67,7 @@ describe("GET /openapi.json", () => {
 
   it("derives component schemas from the Zod contracts", async () => {
     const res = await SELF.fetch("http://localhost/openapi.json");
-    const doc = (await res.json()) as Record<string, any>;
+    const doc = (await res.json()) as Record<string, unknown>;
 
     const schemas = doc.components.schemas;
     // Schema-first markers that only appear if generated from the contracts.

@@ -1,5 +1,7 @@
 # GitHub Repository Entitlement — Design
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 > Status: design only. Read-only synthesis cross-checked against the live code on branch `docs/security-designs`. Every code anchor below was opened and confirmed; see the verification table at the end of `rollout-plan.md` for the holds/refuted ledger.
 
 ## 0. Problem and product framing

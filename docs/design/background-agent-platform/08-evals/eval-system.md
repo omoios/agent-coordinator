@@ -1,5 +1,7 @@
 # Eval System
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 ## Purpose
 
 Evals decide whether an agent run is acceptable.

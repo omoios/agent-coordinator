@@ -1,5 +1,7 @@
 # Command Channel
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 ## Recommended pattern
 
 Sandbox connects outbound to the control plane.

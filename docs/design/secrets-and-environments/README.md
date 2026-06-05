@@ -1,5 +1,7 @@
 # Secrets & Environments Scoping — Design & Plan
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 > Status: **Proposed** (no code changed yet). Authored 2026-06-02.
 > Authoritative target model: `docs/design/background-agent-platform/04-secrets-byok-litellm/secrets-management.md`,
 > `06-environments-and-docker/*`, `12-data-models/conceptual-schema.md`.

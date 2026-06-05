@@ -1,5 +1,8 @@
 # Design notes: API-key least-privilege scopes for the agent-coordinator control plane
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
+
 ## Summary
 Store least-privilege scopes in the existing Better Auth `apikey.permissions` column (already in DB via drizzle/0004:22 and schema at src/db/auth-schema.ts:127) as a `Record<resource, action[]>` — NO migration and NO auth:generate needed. Use a flat resource:action taxonomy mapped to today's routes (sessions:read/write/stop, messages:read/write, files:write, secrets:read/write, audit:read, keys:mint) that forward-migrates cleanly to the pack's richer scopes (agents:runs:create, repos:write_branch, secrets:use_runtime). Enforce with a `requireScope(...)` helper called AFTER requireAuth (src/index.ts:119) that reads scopes the auth layer attaches to the context; human cookie/Bearer sessions are treated as full-scope (mapped to org role), while x-api-key callers are constrained to their stored scopes. Make `/api/me/api-key` (src/index.ts:270) accept a validated `scopes` param defaulting to a least-privilege set and a 90-day default `expiresIn` (both behavior changes). Backward-compat decision: grandfather scope-less keys to full access at runtime so existing callers keep working, with a one-time backfill to make grandfathering explicit. Restrictions beyond scopes (repo allowlist, budgets) are deferred to the GitHub-entitlement design; lifecycle uses Better Auth's enabled/expiresAt/revoke with a noted gap around suspended vs revoked. The WS-upgrade inline-auth path (src/index.ts:444-585) needs the same scope check inlined since it bypasses requireAuth.
 

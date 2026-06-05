@@ -30,6 +30,7 @@ const EnvironmentContract = z.object({
   profileId: z.string(),
   setupCommands: z.array(z.string()).default([]),
   testCommands: z.array(z.string()).default([]),
+  egress: z.enum(["open", "control-plane-only"]).optional(),
 });
 
 /**
@@ -37,7 +38,10 @@ const EnvironmentContract = z.object({
  * run-scoped LiteLLM virtual key out-of-band and calls `baseUrl`.
  */
 const ModelContract = z.object({
-  gateway: z.literal("litellm"),
+  // The gateway ADAPTER name (provider-neutral, no default): "litellm" today,
+  // "portkey"/"own" as we roll our own key-minting gateway. NOT a provider name —
+  // see docs/design/sandboxes-and-snapshots/architecture-ports.md §5.
+  gateway: z.enum(["litellm", "portkey", "own"]),
   baseUrl: z.string().url(),
   defaultRoute: z.string(),
   allowedRoutes: z.array(z.string()).min(1),
@@ -49,7 +53,11 @@ const PolicyContract = z.object({
   blockedPaths: z.array(z.string()).default([]),
   requireApprovalFor: z.array(z.string()).default([]),
   maxRuntimeSeconds: z.number().int().positive(),
-  maxSpendCents: z.number().int().nonnegative(),
+  // Nullable: declared but UNENFORCED today (see policy-enforcement.ts). null = no
+  // cap asserted. Flip to a real cap only when spend tracking enforces it.
+  maxSpendCents: z.number().int().nonnegative().nullable(),
+  agentMode: z.enum(["read_only", "draft_pr", "open_pr"]).optional(),
+  allowNetwork: z.boolean().optional(),
 });
 
 const ObservabilityContract = z.object({
@@ -70,7 +78,11 @@ export const AgentRunContract = z.object({
   // Present in the data model (run-contracts.md) though absent from the JSON example —
   // add as the webhook/event sinks land.
   callbacks: z
-    .object({ webhookUrl: z.string().url().optional() })
+    .object({
+      webhookUrl: z.string().url().optional(),
+      eventsWs: z.string().url().optional(),
+      contractFetchUrl: z.string().url().optional(),
+    })
     .partial()
     .optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),

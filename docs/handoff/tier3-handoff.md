@@ -92,5 +92,5 @@ then set the model." So: write an OpenCode `auth.json` into the sandbox containi
 ## Pointers
 - Session changelog: `docs/handoff/session-changelog.md`
 - `.sisyphus` overview: `docs/handoff/sisyphus-overview.md`
-- Architecture + gotchas: `docs/deployment-guide.md`; trace model: `docs/debugging.md`
+- Architecture + gotchas: `docs/getting-started.md`; trace model: `docs/debugging.md`
 - Upstream docs: `docs/upstream-reference/` (esp. `SETUP_GUIDE.md`, `OPENAI_MODELS.md`)

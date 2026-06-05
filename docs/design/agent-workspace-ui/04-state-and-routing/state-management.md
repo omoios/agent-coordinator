@@ -1,5 +1,7 @@
 # State Management
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 ## What it is
 
 The Zustand store that holds all mutable UI state — messages, thread metadata,

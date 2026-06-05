@@ -22,6 +22,7 @@ import {
   type TokenResolutionContext,
 } from "../lib/github-token-resolver";
 import { modalEndpointUrl } from "../lib/modal";
+import { generateModalToken } from "../lib/modal-auth";
 import { correlationHeaderRecord, type CorrelationContext } from "../lib/correlation";
 import { createLogger, type Logger } from "../lib/logger";
 import { redactSnippet } from "../lib/redact-snippet";
@@ -757,6 +758,39 @@ export class SessionDO implements DurableObject {
     );
   }
 
+  /**
+   * Fatal-error report from the in-sandbox supervisor (the previously-dead
+   * POST /sandbox/:id/error path, now /api/sessions/:id/sandbox-error). Sandbox-
+   * authenticated via the bridge token hash. Persists + broadcasts the error so
+   * a supervisor-level failure surfaces to the client instead of being lost.
+   * Lifecycle status is left to the WS-close / alarm watchdog.
+   */
+  private async handleSandboxError(request: Request): Promise<Response> {
+    const token = (request.headers.get("Authorization") ?? "").replace("Bearer ", "");
+    const sandbox = this.getSandboxState();
+    if (!token || (await this.sha256(token)) !== sandbox.auth_token_hash) {
+      return new Response(JSON.stringify({ error: "Invalid token" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const body = await request
+      .json<{ error?: string; fatal?: boolean }>()
+      .catch(() => ({}) as { error?: string; fatal?: boolean });
+    const message =
+      typeof body.error === "string" ? body.error : "unknown sandbox error";
+    const fatal = body.fatal === true;
+    this.persistEvent({ type: "error", error: message, fatal, source: "supervisor" });
+    this.broadcastToClients({
+      type: "sandbox_event",
+      event: { type: "error", error: message, fatal, source: "supervisor" },
+    });
+    this.log.error("sandbox.fatal_reported", { error: message, fatal });
+    return new Response(JSON.stringify({ recorded: true }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   private handleAck(event: Record<string, unknown>): void {
     const ackId = event.ackId as string | undefined;
     if (ackId) {
@@ -1085,6 +1119,9 @@ export class SessionDO implements DurableObject {
           }
           if (segments.length === 1 && segments[0] === "start") {
             return this.handleStart();
+          }
+          if (segments.length === 1 && segments[0] === "sandbox-error") {
+            return this.handleSandboxError(request);
           }
           if (segments.length === 1 && segments[0] === "smoke-test") {
             return this.handleSmokeTest(request);
@@ -2490,24 +2527,6 @@ export class SessionDO implements DurableObject {
 
   }
 
-  private async generateModalToken(env: Env): Promise<string> {
-    const secret = env.MODAL_API_SECRET;
-    if (!secret) {
-      throw new Error("MODAL_API_SECRET not configured");
-    }
-    const timestamp = String(Date.now());
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      "raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" },
-      false, ["sign"],
-    );
-    const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(timestamp));
-    const hex = Array.from(new Uint8Array(signature))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    return `Bearer ${timestamp}.${hex}`;
-  }
-
   private async callModalCreateSandbox(
     config: Record<string, unknown>,
     env: Env,
@@ -2517,7 +2536,7 @@ export class SessionDO implements DurableObject {
       throw new Error("Modal API not configured");
     }
 
-    const authToken = await this.generateModalToken(env);
+    const authToken = await generateModalToken(env.MODAL_API_SECRET);
 
     const response = await fetch(modalEndpointUrl(modalApiUrl, "api_create_sandbox"), {
       method: "POST",
@@ -2767,7 +2786,7 @@ export class SessionDO implements DurableObject {
     try {
       const modalApiUrl = env.MODAL_API_URL;
       if (modalApiUrl && env.MODAL_API_SECRET) {
-        const authToken = await this.generateModalToken(env);
+        const authToken = await generateModalToken(env.MODAL_API_SECRET);
         await fetch(modalEndpointUrl(modalApiUrl, "api_stop_sandbox"), {
           method: "POST",
           headers: {

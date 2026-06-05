@@ -124,12 +124,20 @@ describe("AgentRunContract (Slice 6 — signed run contract)", () => {
     ).toThrow(/not in allowedRoutes/);
   });
 
-  it("rejects a non-litellm gateway (gateway-only, provider-neutral)", () => {
-    const result = AgentRunContract.safeParse({
+  it("accepts known gateways (litellm/portkey/own) but rejects a non-gateway value", () => {
+    for (const gateway of ["litellm", "portkey", "own"]) {
+      const ok = AgentRunContract.safeParse({
+        ...validContract,
+        model: { ...validContract.model, gateway },
+      });
+      expect(ok.success, `gateway "${gateway}" should be accepted`).toBe(true);
+    }
+    // A provider name ("anthropic") is not a gateway adapter name.
+    const bad = AgentRunContract.safeParse({
       ...validContract,
       model: { ...validContract.model, gateway: "anthropic" },
     });
-    expect(result.success).toBe(false);
+    expect(bad.success).toBe(false);
   });
 
   it("rejects a malformed payload (missing repo)", () => {

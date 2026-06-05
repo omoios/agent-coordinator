@@ -1,5 +1,7 @@
 # Agent notes: 1-frontend — Frontend (React/Vite UI) vs design pack
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 ## Two frontends, divergent maturity
 
 - `packages/chat` — Void+React, assistant-ui based, the "design-reference" look. Single page surface: `packages/chat/pages/index.tsx` (mounts `<Thread/>` after hydration) + `pages/layout.tsx`. No router, no other pages. Default runtime = **mock** (`packages/chat/src/lib/config.ts:44-49` — falls back to `"mock"` unless `VITE_CHAT_MODE=real` or `VITE_DEMO_MODE=true`). `dev:real`/`dev:demo` scripts set those flags (`packages/chat/package.json:9-10`).

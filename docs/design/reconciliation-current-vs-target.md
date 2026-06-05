@@ -1,5 +1,8 @@
 # Reconciliation: current state vs. target — and what's actually still open
 
+> **Status:** Point-in-time reconciliation (current vs. target). Verify against the working tree; the living gap list is `docs/gaps-and-issues/`.
+
+
 Grounding note for the next-steps fan-out. Single-author (strong-model) pass so
 the weaker exploration models don't waste cycles re-deriving work that is already
 merged. Date: 2026-06-02, against `main` @ PR #19 + #20 merged.

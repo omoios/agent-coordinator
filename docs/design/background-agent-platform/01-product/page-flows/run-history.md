@@ -1,5 +1,7 @@
 # Run History Page
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 ## Purpose
 
 Run history provides auditability, replayability, and operational visibility.

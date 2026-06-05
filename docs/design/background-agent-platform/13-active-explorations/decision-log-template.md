@@ -1,5 +1,7 @@
 # Architecture Decision Record Template
 
+> **Status:** Open questions / unresolved — do not read these as settled decisions.
+
 ## Title
 
 ADR-NNN: Decision name

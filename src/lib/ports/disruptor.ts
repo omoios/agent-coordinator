@@ -1,0 +1,163 @@
+/**
+ * Chaos layer — fault-injecting wrappers for the core run-flow ports.
+ *
+ * Each wrapper delegates to an inner adapter but fails on a configured seam, so
+ * a composed flow (Controller → Provider/Agent/Sink) can be driven once clean
+ * and once per disrupted seam, asserting it fails CLOSED — typed error or a
+ * captured `error` event, never silent corruption (interaction-flows.md §6).
+ *
+ * Wrappers are transparent when no disruption is configured, so the same wiring
+ * proves both the happy path and each fault.
+ */
+
+import type { AgentRunContract } from "../../contracts/agent-run-contract";
+import type { AgentEvent, CodingAgent } from "../agent/coding-agent";
+import type { EventSink } from "../controller/event-sink";
+import type {
+  CreateOpts,
+  SandboxHandle,
+  SandboxProvider,
+  SandboxStatus,
+  SnapshotReason,
+  SnapshotRef,
+} from "../sandbox/provider";
+
+/** Seam names a DisruptingProvider can fail on (SandboxProvider methods). */
+export type ProviderSeam =
+  | "create"
+  | "restore"
+  | "snapshot"
+  | "reattach"
+  | "stop"
+  | "destroy"
+  | "getStatus";
+
+/** A SandboxProvider that delegates to `inner` but throws on any seam in `failOn`. */
+export class DisruptingProvider implements SandboxProvider {
+  readonly name: string;
+  readonly #inner: SandboxProvider;
+  readonly #failOn: ReadonlySet<ProviderSeam>;
+
+  constructor(inner: SandboxProvider, failOn: readonly ProviderSeam[] = []) {
+    this.#inner = inner;
+    this.#failOn = new Set(failOn);
+    this.name = `disrupting(${inner.name})`;
+  }
+
+  #trip(seam: ProviderSeam): void {
+    if (this.#failOn.has(seam)) {
+      throw new Error(`disrupted: SandboxProvider.${seam}`);
+    }
+  }
+
+  async create(contract: AgentRunContract, opts: CreateOpts): Promise<SandboxHandle> {
+    this.#trip("create");
+    return this.#inner.create(contract, opts);
+  }
+  async restore(
+    contract: AgentRunContract,
+    snapshot: SnapshotRef,
+    opts: CreateOpts,
+  ): Promise<SandboxHandle> {
+    this.#trip("restore");
+    return this.#inner.restore(contract, snapshot, opts);
+  }
+  async snapshot(handle: SandboxHandle, reason: SnapshotReason): Promise<SnapshotRef> {
+    this.#trip("snapshot");
+    return this.#inner.snapshot(handle, reason);
+  }
+  async reattach(handle: SandboxHandle): Promise<SandboxHandle | null> {
+    this.#trip("reattach");
+    return this.#inner.reattach(handle);
+  }
+  async stop(handle: SandboxHandle): Promise<void> {
+    this.#trip("stop");
+    return this.#inner.stop(handle);
+  }
+  async destroy(handle: SandboxHandle): Promise<void> {
+    this.#trip("destroy");
+    return this.#inner.destroy(handle);
+  }
+  async getStatus(handle: SandboxHandle): Promise<SandboxStatus> {
+    this.#trip("getStatus");
+    return this.#inner.getStatus(handle);
+  }
+}
+
+/** How a DisruptingCodingAgent misbehaves. */
+export interface AgentDisruption {
+  /** startSession throws. */
+  readonly failStartSession?: boolean;
+  /** prompt yields a token then a terminal `error` event (graceful failure). */
+  readonly errorMidStream?: boolean;
+  /** prompt yields a token then throws mid-iteration (ungraceful failure). */
+  readonly throwMidStream?: boolean;
+}
+
+export class DisruptingCodingAgent implements CodingAgent {
+  readonly name: string;
+  readonly #inner: CodingAgent;
+  readonly #d: AgentDisruption;
+
+  constructor(inner: CodingAgent, disruption: AgentDisruption = {}) {
+    this.#inner = inner;
+    this.#d = disruption;
+    this.name = `disrupting(${inner.name})`;
+  }
+
+  async startSession(handle: SandboxHandle): Promise<{ agentSessionId: string }> {
+    if (this.#d.failStartSession) {
+      throw new Error("disrupted: CodingAgent.startSession");
+    }
+    return this.#inner.startSession(handle);
+  }
+
+  async *prompt(input: {
+    content: string;
+    model: string | null;
+    messageId: string;
+  }): AsyncIterable<AgentEvent> {
+    if (this.#d.errorMidStream) {
+      yield { kind: "token", messageId: input.messageId, seq: 1, payload: { text: "partial" } };
+      yield {
+        kind: "error",
+        messageId: input.messageId,
+        seq: 2,
+        payload: { error: "disrupted: model error mid-stream" },
+      };
+      return;
+    }
+    if (this.#d.throwMidStream) {
+      yield { kind: "token", messageId: input.messageId, seq: 1, payload: { text: "partial" } };
+      throw new Error("disrupted: CodingAgent.prompt threw mid-stream");
+    }
+    yield* this.#inner.prompt(input);
+  }
+
+  async stop(reason: string): Promise<void> {
+    return this.#inner.stop(reason);
+  }
+  async status(): Promise<{ healthy: boolean; detail?: string }> {
+    return this.#inner.status();
+  }
+}
+
+export class DisruptingEventSink implements EventSink {
+  readonly #inner: EventSink;
+  readonly #failAppend: boolean;
+
+  constructor(inner: EventSink, opts: { readonly failAppend?: boolean } = {}) {
+    this.#inner = inner;
+    this.#failAppend = opts.failAppend ?? false;
+  }
+
+  async append(runId: string, tenantId: string, event: AgentEvent): Promise<void> {
+    if (this.#failAppend) {
+      throw new Error("disrupted: EventSink.append");
+    }
+    return this.#inner.append(runId, tenantId, event);
+  }
+  async resumeFrom(runId: string): Promise<number> {
+    return this.#inner.resumeFrom(runId);
+  }
+}

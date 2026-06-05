@@ -1,5 +1,7 @@
 # Page Flows Overview
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 The first real product surface should be the Chat Workspace.
 
 Later, the system can grow into five main pages:

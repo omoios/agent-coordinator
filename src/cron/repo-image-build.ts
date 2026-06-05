@@ -2,24 +2,9 @@ import type { Env } from "../env";
 import { modalEndpointUrl } from "../lib/modal";
 import { createLogger, type Logger } from "../lib/logger";
 import { correlationHeaderRecord } from "../lib/correlation";
+import { generateModalToken } from "../lib/modal-auth";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-async function generateModalToken(env: Env): Promise<string> {
-  const secret = env.MODAL_API_SECRET;
-  if (!secret) throw new Error("MODAL_API_SECRET not configured");
-  const timestamp = String(Date.now());
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" },
-    false, ["sign"],
-  );
-  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(timestamp));
-  const hex = Array.from(new Uint8Array(signature))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-  return `Bearer ${timestamp}.${hex}`;
-}
 
 /**
  * Run a read query whose table/columns may not exist in the current D1 schema.
@@ -200,7 +185,7 @@ async function triggerRepoImageBuild(
     throw new Error("Modal API not configured");
   }
 
-  const authToken = await generateModalToken(env);
+  const authToken = await generateModalToken(env.MODAL_API_SECRET);
 
   // Record pending image in database
   const db = env.DB;
@@ -411,7 +396,7 @@ async function deleteModalImage(env: Env, providerImageId: string, log: Logger):
     return;
   }
 
-  const authToken = await generateModalToken(env);
+  const authToken = await generateModalToken(env.MODAL_API_SECRET);
 
   try {
     const response = await fetch(modalEndpointUrl(modalApiUrl, "api_delete_image"), {

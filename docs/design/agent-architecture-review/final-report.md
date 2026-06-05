@@ -1,5 +1,7 @@
 # Final Architecture Report
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 > **Refreshed 2026-06-02.** Re-verified against the current code via a 5-way subsystem fan-out (data layer · model access · auth/keys/security · sandbox/runtime/env · product/evals/obs). The original audit (committed on branch `docs/architecture-review-complete-pack`, ~15h earlier) is **superseded**: between it and this refresh the codebase added PostgreSQL + a durable run store, the model gateway + run-scoped virtual keys, API-key scopes + rate limiting, the GitHub org→repo entitlement gate, environment profiles, teams/RBAC, and 4 of the 5 product pages. This document is the authoritative current state; the prior version is in git history. Every status below carries `file:line` evidence re-checked on 2026-06-02.
 
 ## Summary

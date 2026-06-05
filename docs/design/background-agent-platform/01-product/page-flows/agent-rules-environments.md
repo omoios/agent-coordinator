@@ -1,5 +1,7 @@
 # Agent Rules / Environment Settings Page
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 ## Purpose
 
 Configure repo-specific and inherited rules for how agents behave.

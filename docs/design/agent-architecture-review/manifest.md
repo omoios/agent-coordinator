@@ -1,5 +1,7 @@
 # Manifest
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 This is the only summary of filesystem changes. All review output is contained under `docs/design/agent-architecture-review/`. No source/application/config/schema/migration/Docker file was created, edited, or deleted.
 
 This review compares the codebase to the COMPLETE design pack at `docs/design/background-agent-platform/`, produced per its `prompts/codebase-architecture-review-prompt.md` via a 6-specialist fan-out + coordinator (10/10 cross-checks hold).

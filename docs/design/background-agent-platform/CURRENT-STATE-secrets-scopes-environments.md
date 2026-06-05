@@ -1,5 +1,7 @@
 # Current State — Secrets, Scopes, Environments, Identity
 
+> **Status:** Current-state snapshot — verify against the working tree; it may have drifted.
+
 > ⚠️ **The `.sisyphus` tracker is STALE — do not trust its checkboxes.** `.sisyphus/plans/secrets-and-environments-scoping-plan.md` still shows 0/41 and the design `README.md` still says "teams disabled", but those were written **before** PR **#20 `secrets-env/teams-rbac` (9 commits) merged to `main`** (handoff: `docs/handoff/secrets-env-teams-rbac-handoff.md`). Reality on main: **Phases 1, 2(partial), 3, 6 are DONE** — Teams enabled + RBAC wired + `environment_profile` entity/CRUD/SDK/page. **Still open: Phase 4 (generalized secret scope model — the keystone), team-context threading, and Phase 5 (BYOK, deferred).** This doc's *body* below is a fresh 2026-06-02 audit verified against the merged code — trust it over the plan/README.
 
 > **BYOK model gateway is DEFERRED** (built but parked, 2026-06-02) — see memory `byok-gateway-deferred`. Note: the gateway layer (`src/lib/model-gateway/`, LiteLLM+Bifrost) was actually *built* since the plan was written, so it runs ahead of the plan's deferred Phase 5. **Current focus: secret manager + scope system, scoped by teams / repos / orgs.**

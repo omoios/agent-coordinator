@@ -1,5 +1,8 @@
 # Coordinator cross-check (claims verified against the code)
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
+
 | Verdict | Claim | Detail |
 |---|---|---|
 | holds | The `apikey.permissions` column exists in the DB and the Better Auth apiKey plugin can store/return our scopes — so scopes need NO migration/auth:generate. | Column declared at drizzle/0004_add_apikey_table.sql:22 (`permissions` text,) and in the generated schema src/db/auth-schema.ts:127 (permissions: text("permissions")). Better Auth @better-auth/api-key@1.6.9: create/verify zod schemas use z.record(z.string(), z.array(z.string())) (index.mjs:583,1772); verifyApiKey returns parsed permissions via safeJSONParse (index.mjs:1834, Mode A — no permissions in body); role(statements).authorize(request,'AND') is an every()/includes() subset check exported from better-auth/dist/plugins/access (access.mjs:5-31,46; index.mjs:2). permissions is server-only on createApiKey: throws SERVER_ONLY_PROPERTY when (ctx.request\|\|ctx.headers) and permissions!==undefined (index.mjs:724-725), and POST /api/me/api-key calls auth.api.createApiKey({body}) with no headers (src/index.ts:299-307) so it CAN set them. expiresIn defaults null/max 365/min 1 day (index.mjs:2095-2098). All verified by reading the files. |

@@ -103,6 +103,7 @@ class SandboxSupervisor:
 
         # Logger
         session_id = self.session_config.get("session_id", "")
+        self.session_id = session_id
         logger_ctx = {"sandbox_id": self.sandbox_id, "session_id": session_id}
         if self.trace_id:
             logger_ctx["trace_id"] = self.trace_id
@@ -1064,13 +1065,13 @@ class SandboxSupervisor:
         """Report a fatal error to the control plane."""
         self.log.error("supervisor.fatal", message=message)
 
-        if not self.control_plane_url:
+        if not self.control_plane_url or not self.session_id:
             return
 
         try:
             async with httpx.AsyncClient() as client:
                 await client.post(
-                    f"{self.control_plane_url}/sandbox/{self.sandbox_id}/error",
+                    f"{self.control_plane_url}/api/sessions/{self.session_id}/sandbox-error",
                     json={"error": message, "fatal": True},
                     headers={"Authorization": f"Bearer {self.sandbox_token}"},
                     timeout=5.0,

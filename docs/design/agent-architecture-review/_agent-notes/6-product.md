@@ -1,5 +1,7 @@
 # Agent notes: 6-product — Product & UX review (actor fit, page flows, demoability, missing states)
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 ## Scope
 Read-only product/UX lens over packages/chat, packages/web, packages/sdk vs pack docs 00-overview/{executive-summary,system-context-implied}, 01-product/{product-thesis,actor-map,user-pain-before-after,demo-wow-moments,page-flows/*}, 08-evals/{eval-system,quality-gates}, 14-iteration-plan/iterative-complete-app-roadmap.md.
 

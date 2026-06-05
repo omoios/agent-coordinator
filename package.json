@@ -14,6 +14,7 @@
     "deploy:chat": "bash deploy.sh chat",
     "deploy:all": "bash deploy.sh all",
     "cf-typegen": "wrangler types",
+    "protocol:gen": "uv run --project packages/sandbox-runtime python packages/sandbox-runtime/tests/harness/protocol.py --ts > src/schemas/bridge-protocol.generated.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",

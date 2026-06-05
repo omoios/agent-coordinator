@@ -1,5 +1,7 @@
 # Current Architecture — `agent-coordinator` (as built)
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 > Read-only review. Branch `docs/architecture-review-complete-pack`. Every claim below was re-verified against the code; file:line citations are load-bearing.
 
 > **⟦Refreshed 2026-06-02⟧** Re-verified against current code. The paragraphs and the "solid vs missing" list below are corrected inline with ⟦2026-06-02⟧ markers; the original snapshot is in git history (branch `docs/architecture-review-complete-pack`). **The Mermaid diagram below reflects the ORIGINAL snapshot** (direct-BYOK / no-gateway / no-org-gate) and is retained for provenance — see the markers and `final-report.md` for the current wiring.

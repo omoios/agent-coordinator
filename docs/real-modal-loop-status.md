@@ -1,5 +1,8 @@
 # Real-Modal Governed Run Loop — Status & Runbook
 
+> **Status snapshot (2026-06-02) — verify against the working tree before relying on it.**
+> This file decays; for the living gap list see [`gaps-and-issues/`](./gaps-and-issues/).
+
 _Last updated: 2026-06-02. The GitHub App now drives cloning (no `GITHUB_CLONE_TOKEN`
 bypass). This captures what's proven, the two environment blockers we hit, and how
 to run the full loop end-to-end._

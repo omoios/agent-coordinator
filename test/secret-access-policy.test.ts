@@ -18,7 +18,7 @@ const SFX = "acl-" + crypto.randomUUID().slice(0, 8);
 const ORG = `org-${SFX}`;
 const USER = `user-${SFX}`;
 const KEY = env.ENCRYPTION_KEY;
-const repo = createSecretRepo(getPgDb((env as any).HYPERDRIVE?.connectionString ?? ""));
+const repo = createSecretRepo(getPgDb((env as { HYPERDRIVE?: { connectionString?: string } }).HYPERDRIVE?.connectionString ?? ""));
 const ctx = { userId: USER, organizationId: ORG };
 
 async function seed() {

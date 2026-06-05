@@ -1,5 +1,7 @@
 # Target Architecture — Secrets & Environments Scoping
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 > Deep schema and semantics reference. Read `./README.md` first for context and
 > the gap matrix. Execution lives in
 > `.sisyphus/plans/secrets-and-environments-scoping-plan.md`.

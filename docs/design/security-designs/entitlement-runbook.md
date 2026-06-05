@@ -1,5 +1,7 @@
 # Entitlement Enforcement — Operational Runbook
 
+> **Status:** Proposed design — designed but not current reality. See the paired plan in `.sisyphus/plans/` and the live `docs/gaps-and-issues/` catalog for what is actually built.
+
 > Companion to `github-entitlement.md` (the design). This is the **operational
 > guide**: how the GitHub App, OAuth, and `ENTITLEMENT_ENFORCE` fit together, how
 > to roll enforcement out start-to-finish, and how to diagnose/fix the

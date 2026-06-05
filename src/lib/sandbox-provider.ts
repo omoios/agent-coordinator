@@ -1,16 +1,8 @@
 /**
- * SandboxProvider — one interface for Modal / Daytona / Kubernetes / Local Docker
- * (Slice 7, provider-adapter-contract). Ported from the
- * `provider-adapter-contract` skill starter artifact.
- *
- * Spec: docs/design/background-agent-platform/05-sandboxes-and-agent-controller/
- *   provider-adapters.md · agent-controller.md · command-channel.md · sandbox-lifecycle.md
- *
- * The Modal spawn path currently lives inline in src/do/session-do.ts. Refactoring it
- * behind a ModalAdapter implementing this interface is a tracked follow-up; this module
- * is the build-imported, tested contract the future adapter must satisfy. No
- * Modal-specific schema should live outside the eventual adapter.
+ * @deprecated Use `src/lib/sandbox/provider.ts` instead — this module is the pre-reconciliation
+ * stub and will be removed once all callers migrate to the reconciled SandboxProvider interface.
  */
+
 
 /** 12-state lifecycle from sandbox-lifecycle.md — superset of the current DO states. */
 export type SandboxState =

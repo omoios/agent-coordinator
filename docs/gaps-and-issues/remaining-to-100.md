@@ -1,5 +1,9 @@
 # Remaining to "100% complete" (2026-06-04 goal session)
 
+> **Status snapshot (2026-06-04) — verify against the working tree.** Point-in-time roadmap from
+> one session; it is allowed to go stale. The living, authoritative gap list is
+> [`gaps-and-issues.md`](./gaps-and-issues.md).
+
 ## What this session delivered (verified, pushed to `integration/known-gaps-7`)
 
 The chat now **functions end-to-end and streams**, and the app is honest (no fabricated data).

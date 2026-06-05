@@ -1,5 +1,7 @@
 # Subsystem Map — current vs intended
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 Maturity legend: **solid** (production-grade, matches pack intent) · **partial** (works but materially incomplete vs pack) · **thin** (minimal/edge-only) · **absent** (not built).
 
 > **⟦Refreshed 2026-06-02⟧** Re-verified against current code. The maturity table below is the **original audit**; the rows that changed are corrected here and this banner is **authoritative** on conflict. The Mermaid "real wiring" diagram further down reflects the **original snapshot** (direct-BYOK / no-gateway / no-org-gate) — retained for provenance; see `final-report.md` for current wiring.

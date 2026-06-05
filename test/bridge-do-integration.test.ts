@@ -112,7 +112,7 @@ describe("Bridge-to-DO WebSocket integration", () => {
       "http://localhost/messages/test-msg-1/events",
     );
     expect(eventsRes.status).toBe(200);
-    const events: any[] = await eventsRes.json();
+    const events = (await eventsRes.json()) as Array<Record<string, unknown>>;
     expect(events.length).toBeGreaterThanOrEqual(1);
     expect(events[0].type).toBe("token");
 
@@ -137,7 +137,7 @@ describe("Bridge-to-DO WebSocket integration", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ author_id: "user-1", content: "test prompt" }),
     });
-    const msg: any = await msgRes.json();
+    const msg = (await msgRes.json()) as Record<string, unknown>;
     expect(msg.status).toBe("pending");
 
     // Set it as processing with an old timestamp via the test endpoint
@@ -157,7 +157,7 @@ describe("Bridge-to-DO WebSocket integration", () => {
 
     // Verify the message was marked as failed by the watchdog
     const getRes = await stub.fetch(`http://localhost/messages/${msg.id}`);
-    const updated: any = await getRes.json();
+    const updated = (await getRes.json()) as Record<string, unknown>;
     expect(updated.status).toBe("failed");
     expect(updated.error_message).toContain("timeout");
 

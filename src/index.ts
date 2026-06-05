@@ -1030,6 +1030,27 @@ app.get("/api/sessions/:id/ws", async (c) => {
   return doStub.fetch(c.req.raw);
 });
 
+// Fatal-error report from the in-sandbox supervisor. Sandbox-authenticated: the
+// DO verifies the bridge token hash (same as the sandbox WS). Routed to the same
+// DO as the sandbox WS (org from session_index, fallback sandbox:{id}).
+app.post("/api/sessions/:id/sandbox-error", async (c) => {
+  const sessionId = c.req.param("id");
+  const auth = c.req.header("Authorization") ?? "";
+  const bodyText = await c.req.text();
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const repo = createSessionRepo(db);
+  const sessionRow = await repo.getOrgBySessionId(sessionId);
+  const doId = sessionRow
+    ? `${sessionRow.organizationId}:${sessionId}`
+    : `sandbox:${sessionId}`;
+  const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+  return doStub.fetch("http://do/sandbox-error", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: auth },
+    body: bodyText,
+  });
+});
+
 app.get("/api/sessions", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;

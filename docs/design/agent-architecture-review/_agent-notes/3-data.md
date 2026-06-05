@@ -1,5 +1,7 @@
 # Agent notes: 3-data — Data &amp; Persistence (Agent 3)
 
+> **Status:** As-built review — point-in-time analysis of the current codebase. Verify against the working tree; the living, authoritative gap list is `docs/gaps-and-issues/`.
+
 ## Data store inventory (current)
 
 ### D1 (Drizzle) — `src/db/`

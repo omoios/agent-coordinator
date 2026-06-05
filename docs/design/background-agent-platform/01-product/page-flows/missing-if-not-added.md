@@ -1,5 +1,7 @@
 # Things Missing If You Do Not Add Them
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 ## API key scopes
 
 Without scopes, platform keys become dangerous master credentials.

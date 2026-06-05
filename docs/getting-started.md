@@ -1,4 +1,4 @@
-# Deployment guide — running the agent end-to-end
+# Getting Started — running the agent end-to-end
 
 This is the hard-won runbook for getting a real agent running: control plane
 (Cloudflare Worker) → Modal data plane → sandbox → OpenCode → LLM, traced by one

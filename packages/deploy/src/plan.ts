@@ -9,7 +9,7 @@ import type { DeployStep, Flags, TargetName } from "./types.js";
  *
  * For *redeploys* there is no hard artifact dependency between the units — the
  * control-plane <-> Modal handshake is secret/config that is set once (see
- * `docs/deployment-guide.md` for first-time setup, which is modal-first).
+ * `docs/getting-started.md` for first-time setup, which is modal-first).
  */
 export const ALL_ORDER: readonly TargetName[] = [
   "control-plane",

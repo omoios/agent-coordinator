@@ -1,5 +1,7 @@
 # Scenario-Driven Page Flows and Browser Testing Precursor
 
+> **Status:** Target design — describes the intended system, not current implementation. Measure against the as-built review in `docs/design/agent-architecture-review/` and the live `docs/gaps-and-issues/` catalog.
+
 > **Implementation reality (2026-06-04) — read before building tests.**
 > This document describes the *target* design. The shipped app (`packages/chat`,
 > a `@void/react` file-based SPA) currently exposes **15 routes**, not the route

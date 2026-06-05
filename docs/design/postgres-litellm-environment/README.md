@@ -57,7 +57,7 @@ PROD (wrangler deploy)
         └── fetch LITELLM_BASE_URL=https://<hosted-litellm>/v1  (hosting TBD; secret master key)
 ```
 
-Boundary lesson carried over from `docs/deployment-guide.md`: the **sandbox** (Modal) reaching LiteLLM has the same "must be a public URL" constraint as `CONTROL_PLANE_URL` over WSS. Local LiteLLM (`localhost:4000`) is reachable by the **Worker** in `wrangler dev`, but **not** by a real Modal sandbox. So the *control-plane-side* LiteLLM work (route/key management) is fully exercisable locally; the *sandbox→LiteLLM* leg needs a publicly reachable proxy (deferred with the hosting decision). Call this out wherever the two are conflated.
+Boundary lesson carried over from `docs/getting-started.md`: the **sandbox** (Modal) reaching LiteLLM has the same "must be a public URL" constraint as `CONTROL_PLANE_URL` over WSS. Local LiteLLM (`localhost:4000`) is reachable by the **Worker** in `wrangler dev`, but **not** by a real Modal sandbox. So the *control-plane-side* LiteLLM work (route/key management) is fully exercisable locally; the *sandbox→LiteLLM* leg needs a publicly reachable proxy (deferred with the hosting decision). Call this out wherever the two are conflated.
 
 ## 4. Files to create / change
 
