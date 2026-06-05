@@ -1,6 +1,6 @@
 import type { RunRow } from "@agent-coordinator/sdk";
 import { Check, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AppShell, PageBody } from "@/components/app-shell";
 import { RunStatusBadge, mapRunStatus } from "@/components/run-status-badge";
@@ -31,9 +31,14 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { setChatMode } from "@/lib/config";
 import { DEMO_RUNS, type DemoRun } from "@/lib/demo-data";
+import { deriveRunActivity, type RunActivity } from "@/lib/run-activity";
+import { buildRunReport } from "@/lib/run-report";
+import { getSdkClient } from "@/lib/sdk";
 import { cn } from "@/lib/utils";
 import { useRunsStore } from "@/store/runs-store";
+import { useSessionsStore } from "@/store/sessions-store";
 
 // Unified display shape rendered by both the table and the detail sheet.
 // In mock mode this is the `DemoRun` itself; in real mode each `RunRow` is
@@ -125,6 +130,47 @@ const FILTER_RESET = new Set([
   "Any time",
 ]);
 
+// Trigger a client-side download of text content as a file (no backend). Builds
+// a Blob, clicks a transient <a download>, then revokes the object URL.
+function downloadTextFile(filename: string, content: string, mime = "text/markdown"): void {
+  const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// The original task of a run = the first non-empty inbound message's content.
+// `messages()` (and thus history) returns oldest-first, so the first user
+// message is the task that started the run.
+async function fetchOriginalTask(runId: string): Promise<string | undefined> {
+  const client = getSdkClient();
+  if (!client) return undefined;
+  const history = await client.sessions.get(runId).history();
+  for (const { message } of history) {
+    const content = message.content.trim();
+    if (content.length > 0) return content;
+  }
+  return undefined;
+}
+
+// Best-effort derivation of a run's real activity for the exported report.
+// Returns undefined when history can't be fetched so the report stays honest
+// (metadata only) rather than fabricating activity.
+async function fetchActivity(runId: string): Promise<RunActivity | undefined> {
+  const client = getSdkClient();
+  if (!client) return undefined;
+  try {
+    return deriveRunActivity(await client.sessions.get(runId).history());
+  } catch {
+    return undefined;
+  }
+}
+
 export default function RunsPage() {
   const { runs: storeRuns, loading, error, fetchRuns } = useRunsStore();
   const [selected, setSelected] = useState<DisplayRun | null>(null);
@@ -151,6 +197,73 @@ export default function RunsPage() {
       return true;
     });
   }, [storeRuns, filters]);
+
+  const isReal = import.meta.env.VITE_CHAT_MODE === "real";
+
+  // Export report: build a markdown report from the run's REAL metadata (the
+  // backing RunRow) plus its best-effort derived activity, then download it
+  // client-side. Mock/demo keeps its "coming soon" toast (no real run data).
+  const handleExport = useCallback(
+    async (run: DisplayRun) => {
+      if (!isReal) {
+        toast.info("Report export coming soon.");
+        return;
+      }
+      const runRow = storeRuns.find((r) => r.runId === run.id);
+      if (!runRow) {
+        toast.error("Run data is unavailable for export.");
+        return;
+      }
+      try {
+        const activity = await fetchActivity(run.id);
+        downloadTextFile(`run-${run.id}.md`, buildRunReport(runRow, activity));
+        toast.success(`Exported run-${run.id}.md`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to export report.");
+      }
+    },
+    [isReal, storeRuns],
+  );
+
+  // Fork run: re-run with the SAME inputs. Recover the original task (first user
+  // message of the run's history), create a NEW session on the same repo, stash
+  // the task for the chat runtime to auto-send, and navigate into it. If the
+  // task can't be recovered, fall back honestly to the Start page with the repo
+  // preselected. Mock/demo keeps its "coming soon" toast.
+  const handleFork = useCallback(
+    async (run: DisplayRun) => {
+      if (!isReal) {
+        toast.info("Run forking coming soon.");
+        return;
+      }
+      const runRow = storeRuns.find((r) => r.runId === run.id);
+      const repo =
+        runRow?.repoOwner && runRow.repoName
+          ? `${runRow.repoOwner}/${runRow.repoName}`
+          : undefined;
+      try {
+        const task = await fetchOriginalTask(run.id);
+        if (!task) {
+          // Honest fallback: no recoverable task → Start page, repo preselected.
+          toast.info("Original task unavailable — opening Start with the repo preselected.");
+          const query = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+          window.location.href = `/start${query}`;
+          return;
+        }
+        const title = `Fork of ${run.id}`;
+        const session = await useSessionsStore
+          .getState()
+          .createSession({ title, ...(repo ? { repo } : {}) });
+        await session.start();
+        window.sessionStorage.setItem(`ac:start-prompt:${session.id}`, task);
+        setChatMode("real", { sessionId: session.id, title, ...(repo ? { repo } : {}) });
+        window.location.href = `/?sessionId=${session.id}`;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to fork run.");
+      }
+    },
+    [isReal, storeRuns],
+  );
 
   return (
     <AppShell active="runs" title="Run History">
@@ -335,16 +448,10 @@ export default function RunsPage() {
                 <Button asChild variant="outline">
                   <a href={`/runs/${selected.id}/review`}>Open diff</a>
                 </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => toast.info("Report export coming soon.")}
-                >
+                <Button variant="outline" onClick={() => void handleExport(selected)}>
                   Export report
                 </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => toast.info("Run forking coming soon.")}
-                >
+                <Button variant="outline" onClick={() => void handleFork(selected)}>
                   Fork run
                 </Button>
               </SheetFooter>

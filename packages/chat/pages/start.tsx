@@ -52,6 +52,14 @@ export default function StartPage() {
     };
   }, [fetchRuns, fetchRepos]);
 
+  // Honest fork fallback: when a run can't be re-run inline (its original task
+  // couldn't be recovered) the Runs page sends the user here with `?repo=` so
+  // the repo is preselected and they only need to (re)type the task.
+  useEffect(() => {
+    const preselect = new URLSearchParams(window.location.search).get("repo");
+    if (preselect) setRepo(preselect);
+  }, []);
+
   const handleStart = useCallback(async () => {
     if (!task.trim()) {
       setSubmitError("Please describe what the agent should do");
