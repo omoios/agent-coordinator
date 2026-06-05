@@ -1952,6 +1952,144 @@ app.put("/api/secrets/:key", async (c) => {
   return new Response(null, { status: 200 });
 });
 
+// Enable/disable a secret WITHOUT deleting it. Exposes secretRepo.setStatus for
+// the active<->disabled transition only (revoke is a separate op). Auth + scope
+// validation mirror PUT /api/secrets/:key exactly; the value is never touched.
+app.put("/api/secrets/:key/status", async (c) => {
+  const authError = await requireAuth(c);
+  if (authError) return authError;
+  const scopeError = requireScope("secrets:write")(c);
+  if (scopeError) return scopeError;
+  const roleError = await requireCapability(c, "secret", "update");
+  if (roleError) return roleError;
+
+  // Internal control-plane config keys are managed via their own endpoints.
+  if (c.req.param("key") === MODEL_DEFAULT_SECRET_KEY) {
+    return c.json({ error: "Reserved key. Use PUT /api/models/defaults." }, 400);
+  }
+
+  let body: { status?: unknown };
+  try {
+    body = await c.req.json<{ status?: unknown }>();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  // Only active<->disabled is exposed here; revoke is intentionally not reachable.
+  // Narrowing `unknown` against the literals yields the typed status union.
+  const status = body.status;
+  if (status !== "active" && status !== "disabled") {
+    return c.json({ error: "status must be one of: active, disabled" }, 400);
+  }
+
+  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+  const secretRepo = createSecretRepo(db);
+
+  const repoParam = c.req.query("repo");
+  let repoOwner: string | undefined;
+  let repoName: string | undefined;
+  if (repoParam) {
+    const parsed = parseRepoSlug(repoParam);
+    if (!parsed) {
+      return c.json({ error: "Malformed repo parameter. Expected 'owner/name'." }, 400);
+    }
+    [repoOwner, repoName] = parsed;
+  }
+
+  // Non-repo scopes: ?scope=team|environment|user&scope_id=<id>, validated to
+  // belong to the org (run-scope is not writable; org/repo are the default path).
+  let scope: { type: ScopeType; id: string } | undefined;
+  const scopeParam = c.req.query("scope");
+  if (scopeParam && scopeParam !== "org" && scopeParam !== "repo") {
+    if (repoParam) {
+      return c.json({ error: "Cannot combine ?repo= with ?scope=" }, 400);
+    }
+    if (!["team", "environment", "user"].includes(scopeParam)) {
+      return c.json(
+        { error: "scope must be one of: org, repo, team, environment, user" },
+        400,
+      );
+    }
+    const scopeId = c.req.query("scope_id");
+    if (!scopeId) {
+      return c.json({ error: `scope_id is required for scope=${scopeParam}` }, 400);
+    }
+    const orgId = c.get("organizationId");
+    if (scopeParam === "team") {
+      const t = await db.query.team.findFirst({
+        where: and(eq(team.id, scopeId), eq(team.organizationId, orgId)),
+      });
+      if (!t) return c.json({ error: "team not found in this organization" }, 404);
+    } else if (scopeParam === "environment") {
+      const conn = c.env.HYPERDRIVE?.connectionString;
+      if (!conn) return c.json({ error: "Environment store unavailable" }, 503);
+      const e = await withPgDb(conn, (pg) =>
+        pg.query.environmentProfile.findFirst({
+          where: and(
+            eq(environmentProfile.id, scopeId),
+            eq(environmentProfile.tenantId, orgId),
+          ),
+        }),
+      );
+      if (!e) {
+        return c.json({ error: "environment profile not found in this organization" }, 404);
+      }
+    } else {
+      const m = await db.query.member.findFirst({
+        where: and(eq(member.userId, scopeId), eq(member.organizationId, orgId)),
+      });
+      if (!m) return c.json({ error: "user is not a member of this organization" }, 404);
+    }
+    scope = { type: scopeParam as ScopeType, id: scopeId };
+  }
+
+  const ctx = {
+    userId: c.get("userId"),
+    organizationId: c.get("organizationId"),
+  };
+  const secretKey = c.req.param("key");
+  const changed = await secretRepo.setStatus(ctx, secretKey, status, {
+    repoOwner,
+    repoName,
+    scopeType: scope?.type,
+    scopeScopeId: scope?.id,
+  });
+  if (!changed) return c.json({ error: "Secret not found" }, 404);
+
+  // Audit the status change (key name + scope + new status only — never the
+  // value). Awaited-but-swallowed: must not fail the change that already landed.
+  try {
+    await createAuditLogger(db, c.get("correlation")?.trace_id).log({
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      action: AuditActions.SECRET_UPDATED,
+      targetType: "secret",
+      targetId: secretKey,
+      metadata: JSON.stringify({
+        status,
+        repoOwner: repoOwner ?? null,
+        repoName: repoName ?? null,
+        scope: scope ? `${scope.type}:${scope.id}` : null,
+      }),
+    });
+  } catch {
+    // audit must not block the status change
+  }
+
+  // Live platform event — key NAME + scope only, never the value.
+  await pushOrgEvent(c.env, {
+    type: EventTypes.SecretUpdated,
+    orgId: ctx.organizationId,
+    data: {
+      key: secretKey,
+      scope: scope ? `${scope.type}:${scope.id}` : null,
+    },
+    timestamp: new Date().toISOString(),
+  });
+
+  return new Response(null, { status: 200 });
+});
+
 app.delete("/api/secrets/:key", async (c) => {
   const authError = await requireAuth(c);
   if (authError) return authError;

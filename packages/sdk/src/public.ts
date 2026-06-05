@@ -60,6 +60,7 @@ export type {
 	ListSecretsOptions,
 	SecretScope,
 	SecretScopeOptions,
+	SecretStatus,
 	SetSecretOptions,
 } from "./secrets.js";
 export { SecretsResource } from "./secrets.js";

@@ -135,11 +135,16 @@ export interface SecretSummary {
   repoOwner?: string | null;
   repoName?: string | null;
   excludedRepos?: string | null;
+  status?: "active" | "disabled" | "revoked" | null;
 }
 
 export interface SetSecretBody {
   value: string;
   excluded_repos?: string[];
+}
+
+export interface SetSecretStatusBody {
+  status: "active" | "disabled";
 }
 
 export interface SecretQuery {

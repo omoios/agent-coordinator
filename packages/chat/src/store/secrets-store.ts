@@ -17,6 +17,11 @@ export interface SecretsStoreState {
 		opts?: { repo?: string },
 	) => Promise<void>;
 	deleteSecret: (key: string, opts?: { repo?: string }) => Promise<boolean>;
+	setSecretStatus: (
+		key: string,
+		status: "active" | "disabled",
+		opts?: { repo?: string },
+	) => Promise<void>;
 	addSecret: (secret: SecretSummary) => void;
 	updateSecret: (secret: SecretSummary) => void;
 	removeSecret: (key: string) => void;
@@ -157,6 +162,43 @@ export const useSecretsStore = create<SecretsStoreState>()(
 									: "Failed to delete secret",
 						});
 						return false;
+					}
+				},
+
+				async setSecretStatus(key, status, opts) {
+					if (DEMO_MODE) {
+						set((state) => ({
+							secrets: state.secrets.map((secret) =>
+								secret.key === key ? { ...secret, status } : secret,
+							),
+							loading: false,
+							error: null,
+						}));
+						return;
+					}
+
+					const client = getSdkClient();
+					if (!client) {
+						set({ loading: false, error: null });
+						return;
+					}
+
+					set({ loading: true, error: null });
+
+					try {
+						await client.secrets.setStatus(key, status, opts);
+						// Re-list so the row reflects the persisted status.
+						const secrets = await client.secrets.list();
+						set({ secrets, loading: false, error: null });
+					} catch (error) {
+						set({
+							loading: false,
+							error:
+								error instanceof Error
+									? error.message
+									: "Failed to update secret status",
+						});
+						throw error;
 					}
 				},
 

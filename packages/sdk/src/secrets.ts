@@ -4,6 +4,9 @@ import type { SecretSummary } from "./types.js";
 /** Non-repo, non-org scope types for scoped secrets. */
 export type SecretScope = "team" | "environment" | "user";
 
+/** Lifecycle status reachable via the enable/disable endpoint. */
+export type SecretStatus = "active" | "disabled";
+
 /**
  * Query options for listing secrets.
  *
@@ -136,5 +139,37 @@ export class SecretsResource {
       }
       throw e;
     }
+  }
+
+  /**
+   * Flip a secret's lifecycle status between active and disabled WITHOUT
+   * deleting it. A disabled secret is excluded from value reads (it stops being
+   * injected into runs) but its row and version history are preserved, so it can
+   * be re-enabled. Scope targeting matches set()/delete(). Revoke is a separate,
+   * non-reversible op and is intentionally not reachable here.
+   */
+  async setStatus(
+    key: string,
+    status: SecretStatus,
+    options?: SecretScopeOptions,
+  ): Promise<void> {
+    const qs = buildScopeQuery(options);
+    await this.client._call(
+      `/api/secrets/${encodeURIComponent(key)}/status${qs}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ status }),
+      },
+    );
+  }
+
+  /** Disable a secret (excluded from value reads; re-enable with enable()). */
+  disable(key: string, options?: SecretScopeOptions): Promise<void> {
+    return this.setStatus(key, "disabled", options);
+  }
+
+  /** Re-enable a previously disabled secret. */
+  enable(key: string, options?: SecretScopeOptions): Promise<void> {
+    return this.setStatus(key, "active", options);
   }
 }

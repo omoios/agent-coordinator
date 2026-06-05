@@ -41,6 +41,7 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
+import type { SecretSummary } from "@agent-coordinator/sdk";
 import {
 	DEMO_SECRETS,
 	type DemoSecret,
@@ -65,6 +66,13 @@ function StatusBadge({ status }: { status: DemoSecret["status"] }) {
 			</Badge>
 		);
 	}
+	if (status === "disabled") {
+		return (
+			<Badge variant="outline" className="text-muted-foreground">
+				disabled
+			</Badge>
+		);
+	}
 	return <Badge variant="destructive">missing</Badge>;
 }
 
@@ -84,6 +92,7 @@ export default function SecretsPage() {
 		fetchSecrets,
 		setSecret,
 		deleteSecret,
+		setSecretStatus,
 	} = useSecretsStore();
 	const [selected, setSelected] = useState<DemoSecret | null>(null);
 	const [scopeFilter, setScopeFilter] = useState<string>("all");
@@ -109,11 +118,22 @@ export default function SecretsPage() {
 				({
 					name: secret.key,
 					scope: secret.repoName ? "repo" : ("org" as SecretScope),
-					status: "active" as SecretStatus,
+					status:
+						secret.status === "disabled"
+							? ("disabled" as SecretStatus)
+							: ("active" as SecretStatus),
 					lastUsed: secret.createdAt || "never",
 					usedBy: "-",
 				}) satisfies DemoSecret,
 		);
+	}, [storeSecrets]);
+
+	// Underlying summaries keyed by secret name, so a status toggle can target the
+	// exact scope (repo slug) the row came from — the DemoSecret view drops it.
+	const summaryByName = useMemo(() => {
+		const map = new Map<string, SecretSummary>();
+		for (const secret of storeSecrets) map.set(secret.key, secret);
+		return map;
 	}, [storeSecrets]);
 
 	const displaySecrets = useMemo(() => {
@@ -183,6 +203,30 @@ export default function SecretsPage() {
 		} catch (err) {
 			toast.error(
 				err instanceof Error ? err.message : "Failed to delete secret",
+			);
+		}
+	}
+
+	async function handleToggleStatus() {
+		if (!selected) return;
+		const next = selected.status === "disabled" ? "active" : "disabled";
+		try {
+			const summary = summaryByName.get(selected.name);
+			const repoOpt =
+				summary?.repoOwner && summary?.repoName
+					? { repo: `${summary.repoOwner}/${summary.repoName}` }
+					: undefined;
+			await setSecretStatus(selected.name, next, repoOpt);
+			// Reflect the new status in the open drawer without a re-select.
+			setSelected({ ...selected, status: next });
+			toast.success(
+				next === "disabled"
+					? `Secret ${selected.name} disabled`
+					: `Secret ${selected.name} enabled`,
+			);
+		} catch (err) {
+			toast.error(
+				err instanceof Error ? err.message : "Failed to update secret status",
 			);
 		}
 	}
@@ -419,16 +463,17 @@ export default function SecretsPage() {
 									>
 										Rotate
 									</Button>
-									{/* TODO(secrets-crud): Disable needs PATCH /api/secrets/:key/status
-									    (backend secretRepo.setStatus exists, but no route/SDK method). */}
+									{/* Enable/disable toggles secretRepo.setStatus via
+									    PUT /api/secrets/:key/status. A disabled secret is excluded
+									    from value reads (not injected into runs) but is preserved
+									    and can be re-enabled here. */}
 									<Button
 										variant="outline"
 										size="sm"
-										onClick={() =>
-											toast.info("Disable — endpoint not yet available.")
-										}
+										disabled={loading}
+										onClick={handleToggleStatus}
 									>
-										Disable
+										{selected.status === "disabled" ? "Enable" : "Disable"}
 									</Button>
 									<Button
 										variant="destructive"
