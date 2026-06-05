@@ -104,11 +104,10 @@ describe("deriveRunActivity", () => {
 
   it("surfaces the actual edit content the tool call carried (old→new)", () => {
     const { actions } = deriveRunActivity(sampleHistory());
-    expect(actions[0].detail).toBe(
-      "- expiresIn: 3600\n+ expiresIn: 3600 * 1000",
-    );
+    expect(actions[0].removed).toBe("expiresIn: 3600");
+    expect(actions[0].added).toBe("expiresIn: 3600 * 1000");
     // write tool carries content, not old/new
-    expect(actions[1].detail).toBe("test('expiry', () => {})");
+    expect(actions[1].content).toBe("test('expiry', () => {})");
   });
 
   it("lists distinct changed files from file-editing tools only", () => {
@@ -175,7 +174,8 @@ describe("deriveRunActivity", () => {
     ];
     const { actions, changedFiles } = deriveRunActivity(history);
     expect(actions).toHaveLength(1);
-    expect(actions[0].detail).toBe("- x\n+ y");
+    expect(actions[0].removed).toBe("x");
+    expect(actions[0].added).toBe("y");
     expect(changedFiles).toEqual(["src/a.ts"]);
   });
 

@@ -21,12 +21,12 @@ export interface RunAction {
   tool: string;
   /** Resolved file path, for tools whose args carried one. */
   file?: string;
-  /**
-   * The actual change/content the tool call carried (old→new for edits, file
-   * content for writes), when present. Never a fabricated diff — only what the
-   * event payload actually contained.
-   */
-  detail?: string;
+  /** Removed text — the `old` side of an edit. Rendered as a red block. */
+  removed?: string;
+  /** Added text — the `new` side of an edit. Rendered as a green block. */
+  added?: string;
+  /** Written/patch body (write/patch tools). Rendered neutral (not a diff). */
+  content?: string;
 }
 
 /** The agent's real, derived activity for a run. */
@@ -53,22 +53,28 @@ function str(v: unknown): string | undefined {
   return typeof v === "string" && v.length > 0 ? v : undefined;
 }
 
-// The actual change a file-edit call carried (old→new strings, write content,
-// or a patch body), or undefined when the event payload carried none. Never
-// fabricated — only what was present. Multi-variant key resolution covers
+// The actual change a file-edit call carried, as STRUCTURED parts (never a
+// pre-formatted "+/-" string — the renderer colors whole removed/added blocks,
+// so edit content whose own lines start with +/- can't be mis-signaled). Only
+// what the event payload contained; never fabricated. Multi-variant keys cover
 // opencode camelCase and Claude-style snake_case tool inputs.
-function resolveDetail(args: Record<string, unknown>): string | undefined {
-  const oldText =
+function resolveChange(args: Record<string, unknown>): {
+  removed?: string;
+  added?: string;
+  content?: string;
+} {
+  const removed =
     str(args.oldString) ?? str(args.old_string) ?? str(args.oldStr) ?? str(args.old);
-  const newText =
+  const added =
     str(args.newString) ?? str(args.new_string) ?? str(args.newStr) ?? str(args.new);
-  if (oldText !== undefined || newText !== undefined) {
-    const lines: string[] = [];
-    if (oldText !== undefined) lines.push(`- ${oldText}`);
-    if (newText !== undefined) lines.push(`+ ${newText}`);
-    return lines.join("\n");
+  if (removed !== undefined || added !== undefined) {
+    return {
+      ...(removed !== undefined ? { removed } : {}),
+      ...(added !== undefined ? { added } : {}),
+    };
   }
-  return str(args.content) ?? str(args.patchText) ?? str(args.patch);
+  const content = str(args.content) ?? str(args.patchText) ?? str(args.patch);
+  return content !== undefined ? { content } : {};
 }
 
 /**
@@ -98,11 +104,11 @@ export function deriveRunActivity(history: readonly MessageHistory[]): RunActivi
           ? (ev.args as Record<string, unknown>)
           : {};
       const file = str(args.filePath) ?? str(args.file_path) ?? str(args.path) ?? str(args.file);
-      const detail = resolveDetail(args);
+      const change = resolveChange(args);
       const action: RunAction = {
         tool: ev.tool,
         ...(file ? { file } : {}),
-        ...(detail ? { detail } : {}),
+        ...change,
       };
 
       // A call may be persisted multiple times (pending → completed); the later

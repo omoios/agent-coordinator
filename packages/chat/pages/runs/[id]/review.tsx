@@ -140,7 +140,11 @@ export default function RunReviewPage() {
   // Real edits whose tool call actually carried inline change content (old→new,
   // write content, or a patch body). Drives the Split Diff panel honestly — no
   // fabricated unified diffs.
-  const activityEdits = activity?.actions.filter((a) => a.detail) ?? [];
+  const activityEdits =
+    activity?.actions.filter(
+      (a) =>
+        a.removed !== undefined || a.added !== undefined || a.content !== undefined,
+    ) ?? [];
 
   async function recordDecision(
     decision: "approved" | "changes_requested" | "discarded",
@@ -364,20 +368,33 @@ export default function RunReviewPage() {
                         {a.file ?? a.tool}
                       </p>
                       <div className="overflow-x-auto rounded-md border font-mono text-xs">
-                        {a.detail?.split("\n").map((line, j) => (
-                          <pre
-                            key={j}
-                            className={
-                              line.startsWith("+")
-                                ? "bg-emerald-500/10 px-3 py-1 text-emerald-400"
-                                : line.startsWith("-")
-                                  ? "bg-red-500/10 px-3 py-1 text-red-400"
-                                  : "px-3 py-1 text-muted-foreground"
-                            }
-                          >
-                            {line}
-                          </pre>
-                        ))}
+                        {a.removed !== undefined &&
+                          a.removed.split("\n").map((line, j) => (
+                            <pre
+                              key={`r${j}`}
+                              className="bg-red-500/10 px-3 py-1 text-red-400"
+                            >
+                              {`- ${line}`}
+                            </pre>
+                          ))}
+                        {a.added !== undefined &&
+                          a.added.split("\n").map((line, j) => (
+                            <pre
+                              key={`a${j}`}
+                              className="bg-emerald-500/10 px-3 py-1 text-emerald-400"
+                            >
+                              {`+ ${line}`}
+                            </pre>
+                          ))}
+                        {a.content !== undefined &&
+                          a.content.split("\n").map((line, j) => (
+                            <pre
+                              key={`c${j}`}
+                              className="px-3 py-1 text-muted-foreground"
+                            >
+                              {line}
+                            </pre>
+                          ))}
                       </div>
                     </div>
                   ))}

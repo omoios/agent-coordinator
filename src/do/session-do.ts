@@ -1424,7 +1424,7 @@ export class SessionDO implements DurableObject {
 
   private async getMessageEvents(messageId: string): Promise<Response> {
     const stmt = this.sql.exec(
-      "SELECT id, type, data, created_at FROM events WHERE message_id = ? ORDER BY created_at ASC",
+      "SELECT id, type, data, created_at FROM events WHERE message_id = ? ORDER BY created_at ASC, rowid ASC",
       messageId,
     );
     const rows = [...stmt];
