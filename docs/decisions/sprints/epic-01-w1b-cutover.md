@@ -6,7 +6,7 @@
 >
 > **Planning artifact — contracts + exit lines only, no implementation steps.**
 > Read with: `AGENTS.md` → Known gaps (adapter inventory), `.opencode/rules/architectural-rules.md`,
-> `docs/decisions/handoff-controller-cutover.md` (the live S1 handoff).
+> `docs/decisions/handoff-controller-cutover.md` (the S1 handoff, now superseded).
 
 ## Epic lines
 
@@ -29,7 +29,7 @@ This is ADR-0004's "interface stable, adapter swappable."
 
 ## Sprints
 
-### S1 — Prove controller mode through the REAL SessionDO (all fakes)   [IN FLIGHT]
+### S1 — Prove controller mode through the REAL SessionDO (all fakes)   [DONE]
 - 📐 Contracts: `AgentController` (DoAgentController), `EventSink`
   (DoEventBroadcaster), `CodingAgent` (EchoCodingAgent), `SandboxProvider`
   (FakeProvider) — all behind their interfaces; `AgentRunContract` parsed real.
@@ -42,7 +42,7 @@ This is ADR-0004's "interface stable, adapter swappable."
 - Parallel-safe: T1/T2 are `test/`-only (concurrent); T3 dedup serializes on
   `session-do.ts`.
 - Research-needed: NO.
-- Depends on: none. *(Being landed now via the background agent + handoff plan.)*
+- Depends on: none. *(Landed 2026-06-05.)*
 
 ### S2 — Real EventSink adapter (DO SQLite, queryable seq)   [READY]
 - 📐 Contracts: `EventSink.append(runId, tenantId, event)` + `resumeFrom(runId)`;

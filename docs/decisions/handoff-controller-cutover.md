@@ -1,6 +1,10 @@
 # Handoff Plan — Land the Controller-Mode Cutover (W1b)
 
 > **Status:** DRAFT handoff for a parallelizing agent. Created 2026-06-05.
+  
+> **⚠ Superseded.** S1 landed 2026-06-05 (controller-mode cutover through real DO with fakes;
+> all tests green; committed). See [`epic-01-w1b-cutover.md`](sprints/epic-01-w1b-cutover.md)
+> for the implementation plan. This handoff is retained for audit trail.
 > **Branch:** `integration/known-gaps-7`. **No commits made by this plan.**
 > **Read first:** `docs/decisions/README.md` → `current-state.md` →
 > `.opencode/rules/architectural-rules.md` (port invariants) before touching code.

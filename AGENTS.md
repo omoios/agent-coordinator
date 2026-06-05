@@ -53,7 +53,8 @@ everyone else: read on the trigger). Violating them can break tenant isolation o
 |---|---|---|
 | `.opencode/rules/multi-tenant-invariants.md` | DO-ID format, `resolveContext` as sole org resolver, `RESERVED_SYSTEM_KEYS` merge order, per-tenant AES-GCM, GitHub-App tokens, log-no-secrets | auth, secrets, spawn/env-var build, DO routing, crypto, logging |
 | `.opencode/rules/provider-neutrality.md` | **no** default provider/model anywhere; `provider = model.split("/")[0]`; bare model → `"unknown"` never `"anthropic"` | model/provider routing, sandbox config, `bridge.py`/`entrypoint.py`/`types.py`, Modal API |
-| `.opencode/rules/cross-file-sync.md` | bridge protocol (both sides), duplicated Modal HMAC generator, generated files, `modal deploy deploy.py` only | bridge events, auth/env/DB schema, Modal auth/deploy |
+ | `.opencode/rules/architectural-rules.md` | skeleton-vs-motion separation, port/adapter invariants, event-sourced state, idempotent effects, registry bijection, deterministic domain | port interfaces, adapters, controller, event sink, state machines, DI wiring, cutover |
+ | `.opencode/rules/cross-file-sync.md` | bridge protocol (both sides), duplicated Modal HMAC generator, generated files, `modal deploy deploy.py` only | bridge events, auth/env/DB schema, Modal auth/deploy |
 
 ## Architecture (the parts that span multiple files)
 
@@ -168,6 +169,26 @@ Grounded in the code, prioritized. (See `.sisyphus/plans/server-modernization-pl
 - **Design-pack slices** (`.claude/skills/`: governing-agent-runs, agent-run-contract, provider-adapter-contract, tenant-data-boundary, environment-profiles) are checklists + starter artifacts, **not wired into the build**.
 - **E2E / browser-test harness is in place.** `packages/chat` has Playwright E2E (`packages/chat/e2e/`, mock mode, `npm run test:e2e`), Vitest-4 browser mode + visual regression (`npm run test:browser`), and a generated-spec tool at `tools/test-gen/` (`npm run test-gen -- smoke|capture|gen ...`; `npm run test-gen:setup` to install). **GOTCHA:** the app is Void-SSR'd, so a Playwright test must wait for hydration before interacting (`packages/chat/e2e/hydration.ts`) — a click/type before hydration is a silent no-op (NOT a trusted-event incompatibility).
 - **dev:real prod-leak footguns fixed** — the SDK requires an explicit `url` (no hardcoded prod default), chat stores resolve via `controlPlaneUrl()`, and `dev:local --real` pins/​warns on `VITE_BASE_URL`/`VITE_API_KEY` (see `.opencode/rules/browser-testing.md`).
+- **Hexagonal port/adapter layer built; S1 bridgehead landed (the "W1b" cutover)** — `src/lib/ports/{registry,disruptor}.ts` + 15 ports across 5 planes under `src/lib/{sandbox,agent,controller,transport,session,record,scm,secrets,gateway,identity,ingress,blob,observability,metering}/*.ts`, each with an in-memory **Fake** + a **fault catalog**. Proven in isolation (12/12 green): `test/integration/walking-skeleton.test.ts` (full run lifecycle in-memory, zero infra — no Modal/LLM/network/PG), `test/integration/disruption.test.ts` (break each seam → assert **fail-closed**), `test/ports/conformance-registry.test.ts` (rename/drop a fake or add a port without fake+faults = **RED BUILD**). **S1 landed 2026-06-05:** `DoAgentController` is now constructed in the DO with all-fake adapters behind a `SANDBOX_RUNTIME=controller` flag; contract + disruption tests pass through the real SessionDO. **Production still runs the old inline Modal spawn path** — the flag is absent in prod. Remaining: swap real adapters one port at a time (S2–S7), then flip the gate (S8). Real adapters partial (`modal-provider`, `daytona-provider`, `opencode-agent`, `sqlite-event-sink`); still missing: `DoSqliteSessionState`, `WebSocketChannel`, real D1/PG `Repository`, `LiteLLMGateway`.
+
+## Agent memory & continuity
+
+**Durable project state lives in THIS file** (auto-loaded every session, in both OMP and Claude Code) — treat it as the source of truth, not the memory backend. The OMP memory backend (**Hindsight**, remote `https://hindsight.omoios.dev`, `per-project-tagged`) only auto-injects a small generic slice at *session start* and does **not** re-query mid-session, so **proactively `recall`/`reflect` when starting a work segment or shifting topic** — don't trust the auto-injected `<mental_models>`/`<memories>` block to hold recent specifics. Memory is **split-brain**: OMP→Hindsight (sessions in `~/.omp/agent/sessions/`), Claude Code→claude-mem (raw transcripts in `~/.claude/projects/-Users-kevinhill-Coding-Projects-agent-coordinator/*.jsonl`); the two stores don't see each other, so "what did we do recently" means checking **both** (recall/reflect **and** mining the JSONL).
+
+## Decisions packet — read FIRST when working on the architecture rewrite
+
+**`docs/decisions/` is the living source of truth** for the hexagonal rewrite (the move off
+super-coupled/Modal-hardwired toward ports-&-adapters). Read order: `docs/decisions/README.md`
+→ `current-state.md` → the relevant ADR — **before** touching code. The non-negotiable rules
+(staged in `docs/decisions/rules-for-agents.md`, graduating here as they harden):
+
+- **A port is a bundle**, not an interface: `(interface, ≥1 real adapter, 1 fake adapter, 1 contract test, 1 fault catalog)`. **DoD = passing contract + fault tests, never prose.**
+- **Never weaken a fail-closed/negative test to go green** — esp. cross-tenant reads. After a hard pass, re-introduce a known fault and confirm a test goes red.
+- **Interface stable, adapter swappable** — swap Modal/LiteLLM by writing a new adapter, never by changing the core's shape. Modal is being demoted to one adapter; **local-disk adapter first** (ADR-0004).
+- **Repo docs (L1) are authoritative over any memory store; cloud memory is a mirror, never the only copy.** Write durable facts the session they're decided (ADR → `decision-log.md`, action → `action-log.md`).
+- **Verify platform facts against live docs, not memory** (CF DO observability export, Modal lifecycle, gateway routing).
+
+Source decisions are recovered in `docs/design/architecture-retrospective/` (the 7-file pack: system frame, M1–M7 mistakes, principles, 14-port registry, conformance model, action sequence). The load-bearing faults are in `docs/decisions/fault-catalog.md`.
 
 ## Deeper references (load on demand)
 

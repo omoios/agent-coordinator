@@ -268,6 +268,24 @@ describe("controller-mode disruption — every seam fails closed through the rea
       })
       .filter((p): p is Record<string, unknown> => p !== null);
 
+    // Positive assertions: the clean path MUST produce a token echo stream
+    // and a terminal sandbox_event execution_complete. If the controller
+    // silently no-ops, these assertions fail (the timeout-based collector
+    // would return an empty frame list, not a passing one).
+    const sandboxEvents = parsed.filter((p) => p.type === "sandbox_event");
+    const tokens = sandboxEvents.filter(
+      (p) => (p.event as Record<string, unknown>)?.type === "token",
+    );
+    expect(tokens.length).toBeGreaterThan(0);
+
+    const terminal = sandboxEvents.find(
+      (p) => (p.event as Record<string, unknown>)?.type === "execution_complete",
+    );
+    expect(terminal).toBeDefined();
+    // Happy-path execution_complete carries no success field — success is
+    // implicit when the event reaches the client. The fail-closed path
+    // broadcasts a top-level {type:"execution_complete", success:false}.
+
     // The clean path: the terminal frame is a sandbox_event execution_complete,
     // NOT a top-level execution_complete{success:false} fail-closed frame.
     const failClosed = parsed.find(

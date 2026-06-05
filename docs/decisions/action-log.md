@@ -4,6 +4,13 @@
 > agent reads to answer "what did we just do / where did we leave off." Keep it factual;
 > decisions go to ADRs, this records *actions*.
 
+
+## 2026-06-05 (late night) — controller-cutover W1b S1 executed
+
+- **Phase A — Verify (all GREEN):** `controller-mode-do.test.ts` (1/1), `controller-mode-disruption-do.test.ts` (4/4), regression trio (12/12), full suite (1075 passed, 8 skipped), typecheck clean.
+- **Phase B-opt — harden control case:** added positive assertions to disruption control test (token count > 0, terminal execution_complete exists). Previously only asserted negatives — a silent no-op would have passed via collector timeout.
+- **Phase C — handoff-integrity check (ADR-0002 discipline):** temporarily commented out the fail-closed `broadcastToClients({type:"execution_complete", success:false})` in `#drainControllerPrompt` catch block. The `provider.create disruption` test went RED: `expected null not to be null` at line 204. Reverted immediately; test back to GREEN. The negative tests bite.
+- **Working tree is clean:** no uncommitted source changes beyond B-opt (test-only) and the reverted throwaway edit.
 ## 2026-06-05 (night) — controller-cutover handoff plan written
 
 - **Wrote `docs/decisions/handoff-controller-cutover.md`** — a parallelizing-agent handoff to
