@@ -10,11 +10,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # ── TypeScript (Cloudflare Workers / Postgres via Neon + vitest-pool-workers) ──
+  # ── TypeScript (Cloudflare Workers / Postgres + vitest-pool-workers) ──
 
   typescript-tests:
     name: TypeScript tests
     runs-on: ubuntu-latest
+    # App Postgres for the suite. pg-global-setup connects to TEST_DATABASE_URL
+    # and replays the drizzle-pg migrations from scratch into this empty DB (the
+    # deferred-FK loop tolerates 0006's ordering). postgres:18 matches local pg0.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agent_coordinator_test
+        ports:
+          - 5440:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
 
@@ -30,14 +47,19 @@ jobs:
 
       - name: Run vitest + redaction check
         env:
-          TEST_DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
+          # Postgres service above (empty agent_coordinator_test); pg-global-setup
+          # replays the schema. Set explicitly (not a secret) so the suite is
+          # self-contained and never targets an external DB.
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
         run: |
           npm test 2>&1 | tee /tmp/ts-test-output.txt
+          test_rc=${PIPESTATUS[0]}
           if grep -q 'SHOULD_NOT_APPEAR_IN_LOGS' /tmp/ts-test-output.txt; then
             echo "::error::Sentinel string SHOULD_NOT_APPEAR_IN_LOGS found in test output"
             exit 1
           fi
           echo "No sentinel secrets detected."
+          exit "$test_rc"
 
   # ── sandbox-runtime Python ──
 
@@ -62,7 +84,9 @@ jobs:
         run: uv sync --frozen --extra dev
 
       - name: Run pytest
-        run: uv run pytest tests/ -x --ignore=tests/test_codex_auth_plugin_setup.py 2>&1 | tee /tmp/sandbox-pytest-output.txt
+        run: |
+          set -o pipefail
+          uv run pytest tests/ -x --ignore=tests/test_codex_auth_plugin_setup.py 2>&1 | tee /tmp/sandbox-pytest-output.txt
 
       - name: Redaction check
         run: |
@@ -118,7 +142,9 @@ jobs:
         run: uv sync --frozen --extra dev
 
       - name: Run pytest
-        run: uv run pytest tests/ -x 2>&1 | tee /tmp/modal-pytest-output.txt
+        run: |
+          set -o pipefail
+          uv run pytest tests/ -x 2>&1 | tee /tmp/modal-pytest-output.txt
 
       - name: Redaction check
         run: |
@@ -181,7 +207,9 @@ jobs:
 
       - name: Run smoke test
         if: ${{ env.AC_API_KEY != '' }}
-        run: npx vitest run packages/sdk/test/smoke.test.ts 2>&1 | tee /tmp/smoke-output.txt
+        run: |
+          set -o pipefail
+          npx vitest run packages/sdk/test/smoke.test.ts 2>&1 | tee /tmp/smoke-output.txt
 
       - name: Redaction check
         if: ${{ env.AC_API_KEY != '' }}
