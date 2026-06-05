@@ -30,20 +30,9 @@ import { isProductionBlockedDebugAction } from "../lib/debug-action-gate";
 import { pushOrgEvent } from "../lib/push-org-event";
 import { EventTypes } from "../schemas/platform-event";
 
-import { DoAgentController } from "../lib/controller/controller-impl";
-import type { DoAgentControllerDeps } from "../lib/controller/controller-impl";
-import { DoEventBroadcaster } from "../lib/controller/do-broadcast-sink";
-import { FakeProvider } from "../lib/sandbox/fake-provider";
-import { EchoCodingAgent } from "../lib/agent/echo-coding-agent";
-import {
-  DisruptingProvider,
-  DisruptingCodingAgent,
-  DisruptingEventSink,
-} from "../lib/ports/disruptor";
+import type { DoAgentController } from "../lib/controller/controller-impl";
+import { buildControllerRuntime } from "../lib/controller/create-controller";
 import type { AgentEvent } from "../lib/agent/coding-agent";
-import type { EventSink } from "../lib/controller/event-sink";
-import type { SandboxProvider } from "../lib/sandbox/provider";
-import type { CodingAgent } from "../lib/agent/coding-agent";
 import { parseRunContract } from "../contracts/agent-run-contract";
 import type { AgentRunContract } from "../contracts/agent-run-contract";
 
@@ -1682,37 +1671,11 @@ export class SessionDO implements DurableObject {
   }
 
   #buildController(): DoAgentController {
-    const session = this.getSession();
-    if (!session) throw new Error("no session — cannot build controller");
-
-    // Bind persistEvent + broadcastToClients so controller events land on the
-    // frontend broadcast path (same channel processSandboxEvent uses for sandbox
-    // events). Wrapping with DisruptingEventSink lets a test force a sink.append
-    // failure and observe fail-closed behavior.
-    let sink: EventSink = new DoEventBroadcaster(
-      (e) => this.persistEvent(e),
-      (m) => this.broadcastToClients(m),
-    );
-    if (this.disruptionSeams.has("sink.append")) {
-      sink = new DisruptingEventSink(sink, { failAppend: true });
-    }
-
-    let provider: SandboxProvider = new FakeProvider();
-    if (this.disruptionSeams.has("provider.create")) {
-      provider = new DisruptingProvider(provider, ["create"]);
-    }
-
-    let agent: CodingAgent = new EchoCodingAgent();
-    if (this.disruptionSeams.has("agent.error")) {
-      // throwMidStream (not errorMidStream): an ungraceful agent failure must
-      // surface fail-closed at the DO — the prompt pump rejects, the message is
-      // marked failed, and execution_complete{success:false} is broadcast. A
-      // graceful errorMidStream would stream an `error` event and still complete
-      // the success path, which is NOT what the agent.error seam asserts.
-      agent = new DisruptingCodingAgent(agent, { throwMidStream: true });
-    }
-
-    return new DoAgentController({ provider, agent, sink });
+    return buildControllerRuntime({
+      persist: (e) => this.persistEvent(e),
+      broadcast: (m) => this.broadcastToClients(m),
+      disruptionSeams: this.disruptionSeams,
+    });
   }
 
   /**

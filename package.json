@@ -30,6 +30,7 @@
     "void:prepare": "void prepare",
     "void:build": "void build",
     "typecheck": "void prepare && tsc --noEmit",
+    "check:composition-root": "node scripts/check-composition-root.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage.enabled --coverage.provider=istanbul --coverage.include='src/**' --coverage.exclude='**/*.config.*' --coverage.exclude='**/*.d.ts' --coverage.exclude='test/**' --coverage.exclude='packages/**' --coverage.exclude='drizzle/**' --coverage.reporter=text-summary --coverage.reporter=html --coverage.reporter=json-summary --coverage.reportsDirectory=./coverage",
