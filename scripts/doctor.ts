@@ -303,9 +303,10 @@ async function main(): Promise<number> {
     }
   }
 
-  // 7b. DATABASE_URL safety: `npm run pg:migrate:local` honors an ambient
-  //     DATABASE_URL, so a non-local value silently points local migration
-  //     commands at a remote DB. Warn loudly (never fails the run).
+  // 7b. DATABASE_URL safety: pg:migrate:local now hardcodes the loopback pg0 URL
+  //     (ignores ambient DATABASE_URL, like db:reset:local). But pg:migrate:remote
+  //     and raw drizzle-kit still honor ambient — a non-local value silently points
+  //     them at a remote DB. Warn loudly (never fails the run).
   const dbUrl = process.env.DATABASE_URL;
   if (dbUrl) {
     let host: string | null = null;
@@ -319,7 +320,7 @@ async function main(): Promise<number> {
     if (host && !isLocal) {
       info(
         "DATABASE_URL points at a non-local host",
-        `${host} \u2014 npm run pg:migrate:local would target it; unset DATABASE_URL for local work`,
+        `${host} \u2014 pg:migrate:remote / raw drizzle-kit would target it; unset DATABASE_URL for local work`,
       );
     }
   }
