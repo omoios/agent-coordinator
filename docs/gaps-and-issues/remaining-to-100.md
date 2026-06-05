@@ -36,29 +36,37 @@ backend/data-plane/product/deploy scope.
   backend/data-plane/product/deploy scope.
 
 ### Backend / data-plane (multi-week or blocked)
-- **Run review diff / summary / test-plan / eval-results.** Honest empty states today because
-  `RunRow`/`RunDetail` have no columns for them **and the agent doesn't emit them**. Needs: new
-  backend columns + SessionDO flush enrichment + SDK contract bump + the sandbox agent producing the
-  diff/summary. Blocked on the data plane until the agent emits this.
-- **Start "Env" + "Mode" selectors are cosmetic.** dev/staging/prod and read-only/suggest-patch/
-  draft-PR are only concatenated into the title — selecting "read-only" does NOT constrain the agent.
-  Real wiring = the **agent-run-contract `policy` block** (Slice 6: allowedPaths/requireApprovalFor/
-  maxRuntimeSeconds/maxSpendCents) threaded into the run. Until then, hide/label them or wire the contract.
-- **"Coming soon" CTAs** (honestly labeled, need backends): Run review "Rerun Tests"; Runs "Export
-  report" / "Fork run"; Secret "Disable" / "Test connection" / "View usage"; Repo "Auto-detect setup";
-  Org settings rows. Each needs its endpoint.
+- **Run review — summary / changed files / real edit content: ✅ DONE (`b85d6b2`).** Derived from the
+  persisted event log (no agent change): final assistant text = summary; file-edit tool_call events
+  = changed files + real old→new/write/patch content (honestly labeled, not a fabricated PR diff).
+  RESIDUAL: structured **test-plan / eval-results / risk** stay honest-empty because the agent emits
+  no structured test/eval data — that genuinely needs the sandbox agent to produce + emit it
+  (data-plane + a format decision). "Rerun Tests" needs a live Modal re-run.
+- **Start "Env" + "Mode" selectors are cosmetic.** Selecting "read-only" does NOT constrain the agent.
+  Real wiring = the **agent-run-contract `policy` block** (Slice 6) threaded into the run (data-plane
+  + a product decision on enforcement). Until then, hide or wire the contract.
+- **Remaining "coming soon" CTAs — need NEW backends (+ product decisions on behavior):** Runs
+  "Export report" / "Fork run", Run review "Rerun Tests", Secret "Test connection" / "View usage",
+  Repo "Auto-detect setup" (the environment-profiles autodiscovery slice), Org settings rows. None
+  has an existing backend method to wire (unlike Secret enable/disable, now shipped — see below); each
+  is a feature + a product call.
+- **Secret enable/disable: ✅ DONE (`e5d413e`).** Was a "coming soon" toast; now a real
+  `PUT /api/secrets/:key/status` route + SDK `setStatus`/`disable`/`enable` + UI toggle + status badge,
+  route test 6/6. ("Test connection"/"View usage" stay honest — no backend exists.)
 
 ### Product / deploy decisions (need the user)
-- **Single-tenant `VITE_API_KEY` model.** SDK/streaming identity is a build-time baked key; sign-in is
-  cookie-based with no runtime key minting → coherent only for single-tenant/self-host. Multi-user needs
-  a runtime key-mint-after-login flow (a product decision).
+- **Single-tenant `VITE_API_KEY` model.** Build-time baked key; sign-in is cookie-based with no runtime
+  key minting → coherent only for single-tenant/self-host. Multi-user needs a key-mint-after-login flow
+  (a product decision).
 - **Deploy target + secrets.** `wrangler.jsonc:73/76/77` default to a personal CF account; keep prod
-  `DATABASE_URL` out of the auto-loaded local `.env`; a Void deploy must scrub baked `vars` (see
-  `void-migration-findings.md`).
+  `DATABASE_URL` out of the auto-loaded local `.env`; a Void deploy must scrub baked `vars`.
 
 ## Bottom line
 
-Chat is **functioning + streaming + honest + regression-guarded**. Literal "100%" requires the
-data-plane work (agent emitting run artifacts), the agent-run-contract policy, the remaining feature
-backends, and product/deploy decisions — a scoped roadmap, not a bounded fix. Recommended next bounded
-step: **message rehydration**. The rest needs prioritization.
+Chat is **functioning + streaming + honest + regression-guarded**, and the dominant "feels incomplete"
+surfaces (run-review empty panels, session re-entry blank thread, secret-disable toast) are now closed
+with **real data**. Every **bounded, unblocked, verifiable** item is done. Literal "100%" now requires
+only: the sandbox agent emitting structured test/eval data + the agent-run-contract policy (data-plane),
+the remaining feature backends (Export/Fork/Rerun/Test-connection/View-usage/auto-detect/org — each a
+feature + product call), and the deploy/multi-tenant decisions. None is autonomously completable from
+the control plane; they need the live data plane or your prioritization.
