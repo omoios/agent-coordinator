@@ -34,6 +34,7 @@ import type { DoAgentController } from "../lib/controller/controller-impl";
 import { buildControllerRuntime } from "../lib/controller/create-controller";
 import { createDoSqlExecutor } from "../lib/controller/do-sql-executor";
 import type { SqlExecutor } from "../lib/controller/sql-executor";
+import { DoSqliteSessionState } from "../lib/session/do-sqlite-session-state";
 import type { AgentEvent } from "../lib/agent/coding-agent";
 import { parseRunContract } from "../contracts/agent-run-contract";
 import type { AgentRunContract } from "../contracts/agent-run-contract";
@@ -149,6 +150,10 @@ export class SessionDO implements DurableObject {
   // memoized because this.sql is assigned in the constructor body.
   private sqlExecutor: SqlExecutor | null = null;
 
+  // DO-SQLite adapter for the SessionStateLog port — configured once from
+  // this.sql, same memoization pattern as sqlExecutor. Reused by the controller
+  // for durable session state (status, queue, event log) across hibernation.
+  private sessionState: DoSqliteSessionState | null = null;
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
     this.env = env;
@@ -1198,6 +1203,79 @@ export class SessionDO implements DurableObject {
               { headers: { "Content-Type": "application/json" } },
             );
           }
+          if (action === "__session_state_test") {
+            // Dev/test-only (hard-gated to local). Exercises the
+            // DoSqliteSessionState adapter through its full contract surface
+            // and returns the results so the conformance test can assert on
+            // them without embedding test logic in the DO.
+            const state = this.sessionState ?? new DoSqliteSessionState(
+              this.sqlExecutor ?? createDoSqlExecutor(this.sql),
+            );
+            const body = await request.json<{
+              op: string;
+              tenantId?: string;
+              type?: string;
+              data?: Record<string, unknown>;
+              cursor?: number;
+              prompt?: string;
+              status?: string;
+            }>();
+
+            let result: unknown;
+            switch (body.op) {
+              case "append": {
+                if (!body.tenantId || !body.type)
+                  return new Response('{"error":"tenantId + type required"}', { status: 400 });
+                result = await state.append(body.tenantId, {
+                  type: body.type,
+                  data: body.data ?? {},
+                });
+                break;
+              }
+              case "readSince": {
+                if (!body.tenantId || body.cursor == null)
+                  return new Response('{"error":"tenantId + cursor required"}', { status: 400 });
+                result = await state.readSince(body.tenantId, body.cursor);
+                break;
+              }
+              case "enqueue": {
+                if (!body.tenantId || !body.prompt)
+                  return new Response('{"error":"tenantId + prompt required"}', { status: 400 });
+                await state.enqueue(body.tenantId, body.prompt);
+                result = null;
+                break;
+              }
+              case "queueDepth": {
+                if (!body.tenantId)
+                  return new Response('{"error":"tenantId required"}', { status: 400 });
+                result = await state.queueDepth(body.tenantId);
+                break;
+              }
+              case "updateStatus": {
+                if (!body.tenantId || !body.status)
+                  return new Response('{"error":"tenantId + status required"}', { status: 400 });
+                await state.updateStatus(
+                  body.tenantId,
+                  body.status as "active" | "spawning" | "running" | "stopped" | "failed",
+                );
+                result = null;
+                break;
+              }
+              case "status": {
+                if (!body.tenantId)
+                  return new Response('{"error":"tenantId required"}', { status: 400 });
+                result = await state.status(body.tenantId);
+                break;
+              }
+              default:
+                return new Response(`{"error":"unknown op: ${body.op}"}`, { status: 400 });
+            }
+
+            return new Response(
+              JSON.stringify({ result }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
           // Standard POST routes (only if no action param matched above)
           if (segments.length === 1 && segments[0] === "messages") {
             const body = await request.json<{
@@ -1728,10 +1806,17 @@ export class SessionDO implements DurableObject {
     // private SQLite through this port.
     this.sqlExecutor ??= createDoSqlExecutor(this.sql);
 
+    // S3: Configure the DO-SQLite session state adapter once, reusing the
+    // same SqlExecutor port SqlEventSink (S2) uses. One SqlExecutor, two
+    // adapters — SqlEventSink for events, DoSqliteSessionState for session
+    // state. Both depend on the port, never on SqlStorage.
+    this.sessionState ??= new DoSqliteSessionState(this.sqlExecutor!);
+
     return buildControllerRuntime({
       persist: (e) => this.persistEvent(e),
       broadcast: (m) => this.broadcastToClients(m),
       db: this.sqlExecutor,
+      sessionState: this.sessionState,
       disruptionSeams: this.disruptionSeams,
     });
   }

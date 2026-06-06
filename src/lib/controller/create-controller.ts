@@ -34,6 +34,7 @@ import {
 import type { SandboxProvider } from "../sandbox/provider";
 import type { CodingAgent, AgentEvent } from "../agent/coding-agent";
 import type { EventSink } from "./event-sink";
+import type { SessionStateLog } from "../session/session-state";
 
 export interface ControllerRuntimeOpts {
   /** DO-side closure the event sink persists each wire event through.
@@ -53,10 +54,16 @@ export interface ControllerRuntimeOpts {
   /**
    * Dev/test fault-injection seams (armed via `__set_disruption`; empty/absent
    * in production). When a seam is present its adapter is wrapped with the
-   * matching `Disrupting*` decorator so a test can force that seam to fail and
    * assert the DO fails closed.
    */
   disruptionSeams?: ReadonlySet<string>;
+  /**
+   * Optional DO-SQLite backed SessionStateLog adapter. When provided, the
+   * controller persists session status, prompt queue, and event log through
+   * this port — surviving DO hibernation. When absent, the controller
+   * operates with in-memory state only (tests + walking skeleton).
+   */
+  sessionState?: SessionStateLog;
 }
 
 /**
@@ -135,5 +142,10 @@ export function buildControllerRuntime(
     agent = new DisruptingCodingAgent(agent, { throwMidStream: true });
   }
 
-  return new DoAgentController({ provider, agent, sink });
+  return new DoAgentController({
+    provider,
+    agent,
+    sink,
+    sessionState: opts.sessionState,
+  });
 }

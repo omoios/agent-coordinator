@@ -111,9 +111,9 @@ Bridge-protocol changes must land in **both** `packages/sandbox-runtime/` and `s
 - **Audit writes are non-blocking**: `audit.log()` failures are caught and swallowed — never make the primary operation depend on audit success.
 - **`session-do.ts` is large (~1500+ lines) on purpose** — single actor; schema/queue/spawn/event-processing share private state. Add helpers inside the class; don't extract modules without a stable boundary.
 
-## Project skills — design-pack routing
+## Project skills — design-pack routing + workflow
 
-Five project-scoped skills in `.claude/skills/` encode the `docs/design/background-agent-platform/` contracts, mapped to the `docs/design/agent-architecture-review/` slices. Claude Code auto-loads by keyword; **other harnesses use this table** — read the skill's `SKILL.md` first when the work matches. They're thin pointers (checklist + one copy-into-`src/` starter artifact, **not wired into the build**); the design pack is the source of truth and `.opencode/rules/*.md` still owns the always-on invariants.
+Seven project-scoped skills in `.claude/skills/`. Five encode the design-pack contracts (slices 1–7, §06); two are workflow skills (phase-review gate and session-state orientation). Claude Code auto-loads by keyword; **other harnesses use this table** — read the skill's `SKILL.md` first when the work matches. They're thin pointers (checklist + one copy-into-`src/` starter artifact, **not wired into the build**); the design pack is the source of truth and `.opencode/rules/*.md` still owns the always-on invariants.
 
 | Working on… | Skill | Slice |
 |---|---|---|
@@ -122,6 +122,8 @@ Five project-scoped skills in `.claude/skills/` encode the `docs/design/backgrou
 | adding/swapping a sandbox provider, lifecycle/heartbeat/cleanup | `provider-adapter-contract` (+ `sandbox-provider.ts`) | 7 |
 | `src/db/schema.ts`, migrations, run/event data placement (Postgres vs D1) | `tenant-data-boundary` (+ `agent-runs.schema.ts`, `adr-0001-*.md`) | 4 |
 | making a repo agent-runnable: env profiles, setup autodiscovery | `environment-profiles` | §06 |
+| **Workflow**: iterative review gate after each phase (ask→approve→commit vs iterate) | `phase-review` | all |
+| **Workflow**: session bootstrap — read state file, re-orient, track steps, verify | `project-orientation` (+ `session-state.json`) | all |
 
 Skill management: use the **skill-freezer** skill to move skills in/out of cold storage (e.g. "pull in wiki skills", "freeze the ads stuff").
 

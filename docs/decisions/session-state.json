@@ -1,0 +1,95 @@
+{
+  "snapshot_date": "2026-06-06T19:00:00Z",
+  "active_phase": {
+    "id": "S3",
+    "name": "Real SessionState port (DO SQLite)",
+    "status": "awaiting_review",
+    "description": "DoSqliteSessionState adapter, conformance test (15 tests), wired at composition root, self-contained SQLite tables"
+  },
+  "steps": [
+    {
+      "id": "s3-adapter",
+      "name": "Build DoSqliteSessionState adapter",
+      "status": "done",
+      "status_reason": "Adapter complete at src/lib/session/do-sqlite-session-state.ts",
+      "description": "Real SessionStateLog adapter over SqlStorage. Three self-contained tables: session_state_events (append/readSince), session_state_queue (enqueue/queueDepth), session_state_status (updateStatus/status). No dependency on DO's existing session/messages tables.",
+      "composition_notes": "Constructor injection: takes SqlStorage directly. Same pattern as createDoSqlExecutor — inject connection, return configured port. DIP: consumers depend on SessionStateLog interface, never on SqlStorage. Three dedicated tables keep the port contract cleanly separated from the DO's legacy tables.",
+      "files": ["src/lib/session/do-sqlite-session-state.ts"],
+      "verification": "15/15 conformance tests green, typecheck clean, guard OK"
+    },
+    {
+      "id": "s3-conformance-test",
+      "name": "Write conformance + fault tests for DoSqliteSessionState",
+      "status": "done",
+      "status_reason": "15 conformance tests pass; fault tests deferred to S3-faults follow-up",
+      "description": "Conformance test drives the __session_state_test DO action. Covers: append (increasing cursors, data preservation, tenant independence), readSince (cursor filtering, gap tolerance, -1 returns all, unknown tenant), enqueue/queueDepth (growth, defaults, tenant independence), updateStatus/status (defaults to active, full lifecycle, unknown tenant, tenant independence).",
+      "composition_notes": "Test uses DO integration pattern: SELF.fetch → session → env.SESSION_DO stub → __session_state_test action. Each op is a separate HTTP call — clean RPC-like contract between test and adapter.",
+      "files": ["test/session/do-sqlite-session-state.test.ts", "src/do/session-do.ts (__session_state_test action)"],
+      "verification": "15/15 green; runs in 3.2s alongside other DO integration tests"
+    },
+    {
+      "id": "s3-wiring",
+      "name": "Wire SessionState into composition root and controller",
+      "status": "done",
+      "status_reason": "sessionState flows from DO → buildControllerRuntime → DoAgentController deps",
+      "description": "Added sessionState?: SessionStateLog to ControllerRuntimeOpts and DoAgentControllerDeps. DO constructs DoSqliteSessionState in #buildController() (same ??= memoization as sqlExecutor). Controller stores it as #sessionState for future use.",
+      "composition_notes": "Optional dependency pattern (matching db in S2). When present, injected; when absent, controller operates with in-memory state. Controller stores but doesn't yet USE sessionState — the adapter is built, tested, and wired; consumption is S3 follow-up.",
+      "files": ["src/lib/controller/create-controller.ts", "src/lib/controller/controller-impl.ts", "src/do/session-do.ts"],
+      "verification": "236/236 tests green; typecheck clean; composition-root guard OK"
+    },
+    {
+      "id": "s3-register",
+      "name": "Register in conformance registry and update guard",
+      "status": "done",
+      "status_reason": "No changes needed — DoSqliteSessionState not in ROOT_ONLY/DO_FORBIDDEN guard scope, port registry already lists it",
+      "description": "The PORT_REGISTRY already lists DoSqliteSessionState as a real adapter for SessionStateLog. The composition-root guard doesn't need updating because the adapter is a session-level concern, not a controller adapter (ROOT_ONLY scope).",
+      "composition_notes": "Port registry already has the entry — S3 makes it real. Guard scope is correct: session adapters are below the controller layer.",
+      "files": [],
+      "verification": "Guard already passed; no changes needed"
+    }
+  ],
+  "decisions": [
+    {
+      "id": "s3-data-boundary",
+      "question": "Should DoSqliteSessionState use the DO's existing session/messages tables or its own?",
+      "answer": "Own tables (session_state_events, session_state_queue, session_state_status)",
+      "rationale": "SessionStateLog port contract has its own shape (SessionEvent, per-tenant). Mixing with DO's existing events/messages tables creates coupling and makes the port contract harder to test independently. Three dedicated tables keep the port clean."
+    },
+    {
+      "id": "s3-multitenant",
+      "question": "The port contract is multi-tenant (tenantId param). The DO is single-tenant. How to handle?",
+      "answer": "Adapter supports multi-tenant within single DO SQLite (tenant_id column in all tables)",
+      "rationale": "Contract fidelity. The port says multi-tenant, the adapter honors it — even though the DO itself only has one tenant per instance. This means the conformance test passes verbatim without special-casing the DO."
+    },
+    {
+      "id": "s3-controller-usage",
+      "question": "What should the controller USE SessionState for?",
+      "answer": "The adapter is built, tested, and injected into the controller deps — but the controller doesn't yet consume it",
+      "rationale": "S3 builds the plumbing. The controller's #runs Map still tracks run state. When the controller needs durable session state (status across hibernation, prompt queue persistence), it calls #sessionState. That's a follow-up — S3 proves the adapter works."
+    },
+    {
+      "id": "s3-test-infra",
+      "question": "How to test DoSqliteSessionState? SqlStorage only exists in DO context.",
+      "answer": "DO integration test via __session_state_test action (RPC-like op dispatch)",
+      "rationale": "Same pattern as __controller_events in S2. Each op (append, readSince, etc.) is an HTTP POST to the DO stub. The test file contains all assertions. Clean separation: DO action is a thin dispatcher; test file is the conformance suite."
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "s3-faults",
+      "question": "Fault tests (hibernation-mid-write, concurrent-writers, cursor-gap, status-race) not yet written",
+      "context": "Port catalog lists 4 fault modes for SessionStateLog. These need DisruptingSessionState decorator + fault tests. Deferred to S3-faults follow-up — the adapter itself is proven via conformance."
+    },
+    {
+      "id": "s3-controller-consuming",
+      "question": "When should the controller start consuming sessionState for status tracking?",
+      "context": "S4 (WebSocketChannel) may benefit from sessionState for connection state. S5 (real SandboxProvider) needs status tracking. Wire consumption when the need is clear."
+    }
+  ],
+  "verification_checklist": [
+    { "label": "Cutover surface tests (26 files)", "command": "npm test -- test/integration test/ports test/controller test/session", "status": "pass", "result": "236 passed" },
+    { "label": "Typecheck", "command": "npx tsc --noEmit", "status": "pass", "result": "clean" },
+    { "label": "Composition-root guard", "command": "npx tsx scripts/check-composition-root.ts", "status": "pass", "result": "OK" },
+    { "label": "DoSqliteSessionState conformance (15 tests)", "command": "npx vitest run test/session/do-sqlite-session-state.test.ts", "status": "pass", "result": "15 passed" }
+  ]
+}

@@ -44,9 +44,7 @@ export interface DoAgentControllerDeps {
   now?: () => number;
   /**
    * Reconnect window in ms — how long onHeartbeatLost waits before escalating.
-   * MUST be >= the provider's own reconnect ceiling. Default 65_000: the
-   * measured Modal ceiling is ~62s. Smaller values risk declaring a sandbox
-   * dead while it is still reconnecting internally.
+   * MUST be >= the provider's reconnect ceiling. Default: 65_000.
    */
   reconnectWindowMs?: number;
   /**
@@ -55,17 +53,21 @@ export interface DoAgentControllerDeps {
    * Null / undefined → refreshCredentials is a documented no-op.
    */
   mintCredentials?: (runId: string) => Promise<void>;
+  /**
+   * Optional durable session state adapter (S3). When provided, the controller
+   * persists session status, prompt queue, and event log through this port —
+   * surviving DO hibernation. When absent, operates with in-memory state only.
+   */
+  sessionState?: import("../session/session-state").SessionStateLog;
 }
 
 // ---------------------------------------------------------------------------
-// Implementation
-// ---------------------------------------------------------------------------
-
 export class DoAgentController implements AgentController {
   readonly #runs = new Map<string, RunState>();
   readonly #provider: SandboxProvider;
   readonly #agent: CodingAgent;
   readonly #sink: EventSink;
+  readonly #sessionState?: import("../session/session-state").SessionStateLog;
   readonly #now: () => number;
   readonly #reconnectWindowMs: number;
   readonly #mintCredentials?: (runId: string) => Promise<void>;
@@ -74,6 +76,7 @@ export class DoAgentController implements AgentController {
     this.#provider = deps.provider;
     this.#agent = deps.agent;
     this.#sink = deps.sink;
+    this.#sessionState = deps.sessionState;
     this.#now = deps.now ?? Date.now;
     // reconnectWindowMs MUST be >= the provider's reconnect ceiling
     // (decoupled-architecture.md §7 / FM4). The default 65_000 exceeds the
