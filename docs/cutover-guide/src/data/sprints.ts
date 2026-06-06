@@ -108,7 +108,7 @@ export const SPRINTS: Sprint[] = [
   {
     id: "S5",
     slug: "s5",
-    status: "later",
+    status: "next",
     title: "Real SandboxProvider — Modal",
     port: "SandboxProvider",
     summary:
