@@ -32,6 +32,8 @@ import { EventTypes } from "../schemas/platform-event";
 
 import type { DoAgentController } from "../lib/controller/controller-impl";
 import { buildControllerRuntime } from "../lib/controller/create-controller";
+import { createDoSqlExecutor } from "../lib/controller/do-sql-executor";
+import type { SqlExecutor } from "../lib/controller/sql-executor";
 import type { AgentEvent } from "../lib/agent/coding-agent";
 import { parseRunContract } from "../contracts/agent-run-contract";
 import type { AgentRunContract } from "../contracts/agent-run-contract";
@@ -141,6 +143,11 @@ export class SessionDO implements DurableObject {
   // Prod path is untouched (the flag is absent in production).
   private controllerRuntime: DoAgentController | null = null;
   private disruptionSeams: Set<string> = new Set();
+  // DO-SQLite adapter for the SqlExecutor port — configured once from this.sql
+  // (Drizzle-style factory) and reused by every consumer needing the DO's
+  // private SQLite (the durable SqlEventSink now; SessionState next). Lazily
+  // memoized because this.sql is assigned in the constructor body.
+  private sqlExecutor: SqlExecutor | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -285,6 +292,18 @@ export class SessionDO implements DurableObject {
         message_id TEXT,
         ack_id TEXT,
         created_at INTEGER DEFAULT (unixepoch('subsecond'))
+      )
+    `);
+
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS agent_run_events (
+        run_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        data TEXT,
+        seq INTEGER NOT NULL,
+        created_at INTEGER DEFAULT (unixepoch('subsecond')),
+        UNIQUE(run_id, seq)
       )
     `);
 
@@ -1146,6 +1165,39 @@ export class SessionDO implements DurableObject {
               headers: { "Content-Type": "application/json" },
             });
           }
+          if (action === "__controller_events") {
+            // Dev/test-only (hard-gated to local). Reads back BOTH event stores
+            // so a test can prove controller events persist durably in
+            // agent_run_events (the S2 EventSink rung, written via the DO
+            // SqlExecutor) AND still land in the legacy `events` table (the
+            // source buildRunRecord flushes to PG and getMessageEvents serves).
+            // Exercises the DO SqlExecutor read path against real DO SQLite.
+            const durable = [
+              ...this.sql.exec(
+                "SELECT run_id, type, seq FROM agent_run_events ORDER BY seq ASC",
+              ),
+            ].map((r) => ({
+              runId: String(r.run_id),
+              type: String(r.type),
+              seq: Number(r.seq),
+            }));
+            const maxRow = [
+              ...this.sql.exec("SELECT max(seq) as maxSeq FROM agent_run_events"),
+            ][0];
+            const legacyTypes = [
+              ...this.sql.exec(
+                "SELECT type FROM events ORDER BY created_at ASC, rowid ASC",
+              ),
+            ].map((r) => String(r.type));
+            return new Response(
+              JSON.stringify({
+                durable,
+                durableMaxSeq: maxRow?.maxSeq != null ? Number(maxRow.maxSeq) : -1,
+                legacyTypes,
+              }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
           // Standard POST routes (only if no action param matched above)
           if (segments.length === 1 && segments[0] === "messages") {
             const body = await request.json<{
@@ -1671,9 +1723,15 @@ export class SessionDO implements DurableObject {
   }
 
   #buildController(): DoAgentController {
+    // Configure the DO-SQLite executor once (the factory injects the
+    // connection), then reuse it — the durable SqlEventSink writes the DO's
+    // private SQLite through this port.
+    this.sqlExecutor ??= createDoSqlExecutor(this.sql);
+
     return buildControllerRuntime({
       persist: (e) => this.persistEvent(e),
       broadcast: (m) => this.broadcastToClients(m),
+      db: this.sqlExecutor,
       disruptionSeams: this.disruptionSeams,
     });
   }

@@ -21,7 +21,7 @@ const DO_FILE = "src/do/session-do.ts";
 
 // Modules only the composition root may import (the controller's concrete
 // adapters + fault decorators). These are imported nowhere else in src/ today.
-const ROOT_ONLY = ["echo-coding-agent", "do-broadcast-sink", "ports/disruptor"];
+const ROOT_ONLY = ["echo-coding-agent", "do-broadcast-sink", "sqlite-event-sink", "ports/disruptor"];
 // The SessionDO must additionally never import ANY sandbox/agent concrete
 // adapter — it routes through buildControllerRuntime(). (fake-provider /
 // modal-provider / daytona-provider are scoped to the DO so the pre-existing

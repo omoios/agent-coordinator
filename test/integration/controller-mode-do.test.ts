@@ -164,5 +164,40 @@ describe("controller-mode cutover — prompt → echo tokens through the real DO
     const kinds = sandboxEvents.map((e) => e.event.type);
     expect(kinds).toContain("execution_complete");
     expect(kinds.at(-1)).toBe("execution_complete");
+
+    // S2 — the run we just watched stream must ALSO be durably persisted.
+    // Read both event stores back through a test-only DO action:
+    //   - agent_run_events: the durable SqlEventSink rung, written via the DO
+    //     SqlExecutor — proves the real DO-SQLite write + read path.
+    //   - events: the legacy table buildRunRecord flushes to PG and
+    //     getMessageEvents serves — proves the composite still persists there
+    //     (S2 is a strict superset of S1, not a replacement).
+    const persistRes = await stub.fetch(
+      "http://localhost/?action=__controller_events",
+      { method: "POST" },
+    );
+    expect(persistRes.status).toBe(200);
+    const persisted = (await persistRes.json()) as {
+      durable: { runId: string; type: string; seq: number }[];
+      durableMaxSeq: number;
+      legacyTypes: string[];
+    };
+
+    // Durable store: the agent's events landed, ordered by monotonic seq.
+    const durableTypes = persisted.durable.map((e) => e.type);
+    expect(durableTypes).toContain("token");
+    expect(durableTypes).toContain("execution_complete");
+    const seqs = persisted.durable.map((e) => e.seq);
+    expect(seqs.length).toBeGreaterThan(0);
+    // seq is strictly ascending (the EventSink ordering invariant).
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    // durableMaxSeq is read back via the DO SqlExecutor query() leg.
+    expect(persisted.durableMaxSeq).toBe(seqs.at(-1));
+
+    // Legacy table: the agent events are ALSO here — this is what the PG flush
+    // (buildRunRecord) and GET /messages/:id/events read. If the composite
+    // dropped the persist leg (the S1 regression), these would be MISSING.
+    expect(persisted.legacyTypes).toContain("token");
+    expect(persisted.legacyTypes).toContain("execution_complete");
   });
 });

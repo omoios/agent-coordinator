@@ -47,18 +47,20 @@ infra — then grow it outward rung by rung (ADR-0006), swapping Modal off the c
   (ADR-0003)
 - **Layered memory, repo docs authoritative**, cloud at most a mirror. (ADR-0005)
 
-## Where to pick up — NEXT SPRINT: S2 (Real EventSink)
 
-S1 (controller-mode bridgehead through real DO with fakes) landed 2026-06-05. All controller
-seams proven via contract + disruption tests through the real SessionDO; ADR-0007 promoted to
-Accepted. The old numbered path (0–4) is superseded by the sprint plan in
-`docs/decisions/sprints/epic-01-w1b-cutover.md`.
+## Where to pick up — NEXT SPRINT: S3 (Real SessionState port)
 
-**Next: S2 — Real EventSink adapter** (DO SQLite with monotonic `(runId, seq)`).
-Then S3 (Real SessionState port), S4 (Real WebSocketChannel), S5–7 (real Modal, OpenCode,
-LiteLLM adapters), and finally S8 (the flip — delete inline Modal path).
+S1 (controller-mode bridgehead through real DO with fakes) landed 2026-06-05. S2 (Real
+EventSink — durable DO SQLite with monotonic `(runId, seq)`, broadcast preserved) landed
+2026-06-06. All controller seams proven via contract + disruption tests through the real
+SessionDO; ADR-0007 promoted to Accepted. The old numbered path (0–4) is superseded by the
+sprint plan in `docs/decisions/sprints/epic-01-w1b-cutover.md`.
 
-### Backlog (after S2–S4 land)
+**Next: S3 — Real SessionState port** (DO SQLite with hibernate→wake round-trip).
+Then S4 (Real WebSocketChannel), S5–7 (real Modal, OpenCode, LiteLLM adapters), and
+finally S8 (the flip — delete inline Modal path).
+
+### Backlog (after S3–S4 land)
 - Fakes for cross-cutting ports without one (identity, blob, observability, metering).
 - Frontend reach (Phase D) — (c) from ADR-0007 follow-ups, deferred.
 

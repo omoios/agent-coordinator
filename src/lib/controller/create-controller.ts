@@ -22,6 +22,8 @@
 import { DoAgentController } from "./controller-impl";
 import { DoEventBroadcaster } from "./do-broadcast-sink";
 import type { PersistFn, BroadcastFn } from "./do-broadcast-sink";
+import { SqlEventSink } from "./sqlite-event-sink";
+import type { SqlExecutor } from "./sql-executor";
 import { FakeProvider } from "../sandbox/fake-provider";
 import { EchoCodingAgent } from "../agent/echo-coding-agent";
 import {
@@ -30,14 +32,24 @@ import {
   DisruptingEventSink,
 } from "../ports/disruptor";
 import type { SandboxProvider } from "../sandbox/provider";
-import type { CodingAgent } from "../agent/coding-agent";
+import type { CodingAgent, AgentEvent } from "../agent/coding-agent";
 import type { EventSink } from "./event-sink";
 
 export interface ControllerRuntimeOpts {
-  /** DO-side closure the event sink persists each wire event through. */
+  /** DO-side closure the event sink persists each wire event through.
+   *  When `db` is also provided, persistence goes through the durable
+   *  SqlEventSink and this closure is only used for the legacy events table. */
   persist: PersistFn;
   /** DO-side closure the event sink broadcasts each wire event through. */
   broadcast: BroadcastFn;
+  /**
+   * Optional DO SQLite handle. When provided, events are durably persisted
+   * via SqlEventSink (the S2 real adapter, ordered by monotonic (runId, seq))
+   * IN ADDITION to the legacy persist+broadcast pipeline above — so the PG
+   * flush, the message-events endpoint, and the live client stream all keep
+   * working unchanged while gaining the durable rung.
+   */
+  db?: SqlExecutor;
   /**
    * Dev/test fault-injection seams (armed via `__set_disruption`; empty/absent
    * in production). When a seam is present its adapter is wrapped with the
@@ -45,6 +57,45 @@ export interface ControllerRuntimeOpts {
    * assert the DO fails closed.
    */
   disruptionSeams?: ReadonlySet<string>;
+}
+
+/**
+ * Composite EventSink for controller mode: the durable rung in front of the
+ * legacy persist+broadcast pipeline.
+ *
+ * `durable` (SqlEventSink) writes the ordered, monotonic (runId, seq) store
+ * (DO `agent_run_events`). `legacy` (DoEventBroadcaster) does exactly what S1
+ * did — persists each event to the DO's `events` table (the source
+ * `buildRunRecord` flushes to Postgres and `getMessageEvents` serves) AND
+ * broadcasts it to connected clients. Writing both keeps S2 a strict superset
+ * of S1: nothing the PG flush / message-events endpoint read is dropped, and
+ * the new durable rung is added. `resumeFrom` reads the ordered durable store.
+ *
+ * Order matters for fail-closed: durable first, then legacy — a durable-write
+ * failure throws before anything is persisted-to-legacy or broadcast, so the
+ * prompt fails closed (the DisruptingEventSink seam wraps the whole composite).
+ */
+class CompositeDurableSink implements EventSink {
+  readonly #durable: EventSink;
+  readonly #legacy: EventSink;
+
+  constructor(durable: EventSink, legacy: EventSink) {
+    this.#durable = durable;
+    this.#legacy = legacy;
+  }
+
+  async append(
+    runId: string,
+    tenantId: string,
+    event: AgentEvent,
+  ): Promise<void> {
+    await this.#durable.append(runId, tenantId, event);
+    await this.#legacy.append(runId, tenantId, event);
+  }
+
+  async resumeFrom(runId: string): Promise<number> {
+    return this.#durable.resumeFrom(runId);
+  }
 }
 
 /**
@@ -57,10 +108,19 @@ export function buildControllerRuntime(
 ): DoAgentController {
   const seams = opts.disruptionSeams;
 
-  // Bind persist + broadcast so controller events land on the DO's frontend
-  // broadcast path (the same channel processSandboxEvent uses for sandbox
-  // events). DisruptingEventSink lets a test force a sink.append failure.
-  let sink: EventSink = new DoEventBroadcaster(opts.persist, opts.broadcast);
+  // S2 (Real EventSink): when `db` is provided, durably persist via
+  // SqlEventSink (ordered, monotonic (runId, seq)) AND keep the S1
+  // persist+broadcast pipeline (DoEventBroadcaster → legacy `events` table
+  // that the PG flush + getMessageEvents read, plus the client broadcast).
+  // Without `db`, fall back to the S1 sink alone.
+  let sink: EventSink;
+  if (opts.db) {
+    const durable = new SqlEventSink(opts.db, { table: "agent_run_events" });
+    const legacy = new DoEventBroadcaster(opts.persist, opts.broadcast);
+    sink = new CompositeDurableSink(durable, legacy);
+  } else {
+    sink = new DoEventBroadcaster(opts.persist, opts.broadcast);
+  }
   if (seams?.has("sink.append")) {
     sink = new DisruptingEventSink(sink, { failAppend: true });
   }
@@ -72,11 +132,6 @@ export function buildControllerRuntime(
 
   let agent: CodingAgent = new EchoCodingAgent();
   if (seams?.has("agent.error")) {
-    // throwMidStream (not errorMidStream): an ungraceful agent failure must
-    // surface fail-closed at the DO — the prompt pump rejects, the message is
-    // marked failed, and execution_complete{success:false} is broadcast. A
-    // graceful errorMidStream would stream an `error` event and still complete
-    // the success path, which is NOT what the agent.error seam asserts.
     agent = new DisruptingCodingAgent(agent, { throwMidStream: true });
   }
 

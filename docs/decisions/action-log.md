@@ -5,6 +5,15 @@
 > decisions go to ADRs, this records *actions*.
 
 
+## 2026-06-06 (later) — S2 review + P1 regression fix (silent data-loss)
+
+- **Ran an independent `reviewer` pass on the S2 wiring before declaring done** (owner asked for a completeness review). It caught a **P1 silent-data-loss regression** the green tests missed: the first `CompositeDurableSink` persisted only to the durable `agent_run_events` and broadcast — it **dropped the `persist` leg**, so controller agent events (token/tool_call/step_finish/execution_complete) stopped landing in the legacy `events` table. Both readers of that table silently lost them: `buildRunRecord` (the Postgres run-log flush that "survives DO reclamation", session-do.ts:1335) and `getMessageEvents` (`GET /api/sessions/:id/messages/:messageId/events`, session-do.ts:1532). This regressed S1 (`DoEventBroadcaster` persisted) — the broadcast stream was unaffected, so it was invisible to the existing tests.
+- **Fix (boring/superset):** recomposed `CompositeDurableSink(durable, legacy)` to delegate persist+broadcast to a `DoEventBroadcaster` (reuse, not reimplement) with the durable `SqlEventSink` rung in front — durable first (fail-closed), then legacy persist+broadcast. S2 is now a strict superset of S1: nothing the PG flush / message-events endpoint read is dropped; the durable rung is added. Migrating those two readers onto `agent_run_events` is a later step (PG Repository port), explicitly out of S2.
+- **Closed the coverage gap (reviewer P2):** the DO `SqlExecutor` read leg + real-DO-SQLite persistence had ZERO coverage (conformance uses a fake executor; the DO test asserted only broadcast). Added a test-only `__controller_events` DO action and extended `controller-mode-do.test.ts` to assert agent events land in BOTH `agent_run_events` (durable, with ascending seq + `durableMaxSeq` read back via the `query()` leg) AND the legacy `events` table.
+- **Integrity check (precise):** surgically dropped the `persist` leg (`DoEventBroadcaster.append`) → the new persistence assertion went RED (`expected ['user_message','prompt_dispatched'] to include 'token'`) while the broadcast/token assertions stayed GREEN — proving the new test isolates the exact P1. Reverted → all GREEN.
+- **Composability refactor (owner review):** extracted the DO `SqlExecutor` from an inline object literal in `#buildController()` into a Drizzle-style factory `createDoSqlExecutor(sql)` (`src/lib/controller/do-sql-executor.ts`) — inject the connection once, return a configured port object. Memoized on `this.sqlExecutor` so it's built once per DO and **reused by S3's `DoSqliteSessionState`**. DIP/open-closed: swapping the SQL backend = a new factory, never touching consumers. 188/188 still green; guard + typecheck clean.
+- **Verify:** controller-mode-do 1/1, full cutover surface 21 files / 188 tests green, composition-root guard OK, typecheck clean.
+
 ## 2026-06-05 (late night) — controller-cutover W1b S1 executed
 
 - **Phase A — Verify (all GREEN):** `controller-mode-do.test.ts` (1/1), `controller-mode-disruption-do.test.ts` (4/4), regression trio (12/12), full suite (1075 passed, 8 skipped), typecheck clean.
@@ -12,6 +21,25 @@
 - **Phase C — handoff-integrity check (ADR-0002 discipline):** temporarily commented out the fail-closed `broadcastToClients({type:"execution_complete", success:false})` in `#drainControllerPrompt` catch block. The `provider.create disruption` test went RED: `expected null not to be null` at line 204. Reverted immediately; test back to GREEN. The negative tests bite.
 - **Working tree is clean:** no uncommitted source changes beyond B-opt (test-only) and the reverted throwaway edit.
 ## 2026-06-05 (night) — controller-cutover handoff plan written
+
+## 2026-06-06 — S2 landed: Real EventSink (DO SQLite with monotonic seq)
+
+- **Extracted `SqlExecutor` interface** to `src/lib/controller/sql-executor.ts` — standalone so `session-do.ts` can import only the interface (not the concrete `SqlEventSink`), keeping the composition-root guard happy.
+- **Added `agent_run_events` table** to `initSchema()`: `(run_id, tenant_id, type, data, seq, created_at, UNIQUE(run_id, seq))` — additive, non-breaking for existing DOs.
+- **Built DO `SqlExecutor` adapter** in `#buildController()` — a closure wrapping `this.sql` (CF DO `SqlStorage`) that satisfies the duck-type so `SqlEventSink` can persist durably.
+- **Composite EventSink** (`CompositeDurableSink` in `create-controller.ts`): persists durably via `SqlEventSink` (→ `agent_run_events`) AND delegates the S1 persist+broadcast to `DoEventBroadcaster` (→ legacy `events` table + client stream). Strict superset of S1. Resume delegates to the durable sink. (Corrected after review — see 2026-06-06 review entry at top; the first cut dropped the legacy-persist leg.)
+- **Wired at composition root**: when `opts.db` is provided, `buildControllerRuntime()` constructs the composite sink; otherwise falls back to `DoEventBroadcaster` (the S1 path).
+- **Updated composition-root guard**: added `"sqlite-event-sink"` to `ROOT_ONLY` + `DO_FORBIDDEN`.
+- **Handoff integrity check**: injected fault in `CompositeDurableSink.append()` → controller-mode DO test RED (0 tokens). Reverted → GREEN.
+- **Tests: all 21 cutover files (188 tests) green** including S2 conformance (6/6), controller-mode DO (1/1), controller-mode disruption (4/4, sink.append seam bites correctly), walking-skeleton, disruption, conformance-registry, fault-injection.
+- **Typecheck clean.**
+
+Files changed:
+- `src/lib/controller/sql-executor.ts` — NEW (extracted interface)
+- `src/lib/controller/sqlite-event-sink.ts` — import from new location + re-export
+- `src/lib/controller/create-controller.ts` — `db?` opt + `CompositeDurableSink` + wiring
+- `src/do/session-do.ts` — `agent_run_events` table + DO `SqlExecutor` adapter in `#buildController()`
+- `scripts/check-composition-root.ts` — `"sqlite-event-sink"` added to ROOT_ONLY + DO_FORBIDDEN
 
 - **Wrote `docs/decisions/handoff-controller-cutover.md`** — a parallelizing-agent handoff to
   land the W1b controller-mode cutover (prove `SANDBOX_RUNTIME=controller` through the REAL
