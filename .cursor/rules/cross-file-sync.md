@@ -1,0 +1,1 @@
+../../.opencode/rules/cross-file-sync.md

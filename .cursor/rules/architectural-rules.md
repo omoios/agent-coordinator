@@ -1,0 +1,1 @@
+../../.opencode/rules/architectural-rules.md
