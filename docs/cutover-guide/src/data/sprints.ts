@@ -8,6 +8,14 @@ export interface Sprint {
   port: string;
   summary: string;
   whatItLooksLike: string;
+  /** Populated when sprint is done — what was built, patterns, results. */
+  whatWasDone?: string;
+  /** Why layering/build-up over big-bang. */
+  whyThisWay?: string;
+  /** SOLID/DI patterns used. */
+  patterns?: string;
+  /** Test results. */
+  tests?: string;
   doThis: string[];
   expect: string[];
   where: { file: string; note: string }[];
@@ -15,179 +23,104 @@ export interface Sprint {
 
 export const SPRINTS: Sprint[] = [
   {
-    id: "S1",
-    slug: "s1",
-    status: "done",
+    id: "S1", slug: "s1", status: "done",
     title: "Controller through the real DO with fakes",
     port: "all (bridgehead)",
-    summary:
-      "The decoupled controller runs the prompt loop inside the real SessionDO with all-fake adapters, behind SANDBOX_RUNTIME=controller. Adapter construction is consolidated into one composition root.",
-    whatItLooksLike:
-      "Type a prompt, watch echo tokens stream back through the real Durable Object — no Modal, no LLM, no network beyond the WebSocket. Break a seam on purpose and it fails closed.",
-    doThis: [
-      "Wire DoAgentController into the DO behind the controller flag.",
-      "Prove it with a contract test (echo round-trip) and a disruption test (each seam fails closed).",
-      "Consolidate adapter construction into buildControllerRuntime(); add the composition-root guard.",
-    ],
-    expect: [
-      "Production untouched — the flag is absent in prod, so the old Modal path still runs.",
-      "1075 tests green; the guard fails the build if any other file imports an adapter.",
-    ],
-    where: [
-      { file: "src/lib/controller/create-controller.ts", note: "the composition root" },
-      { file: "src/do/session-do.ts", note: "#buildController delegates here" },
-      { file: "test/integration/controller-mode-do.test.ts", note: "the echo round-trip proof" },
-    ],
+    summary: "The decoupled controller runs the prompt loop inside the real SessionDO with all-fake adapters, behind SANDBOX_RUNTIME=controller.",
+    whatItLooksLike: "Type a prompt, watch echo tokens stream back through the real Durable Object — no Modal, no LLM, no network beyond the WebSocket. Break a seam on purpose and it fails closed.",
+    whatWasDone: "Built the composition root (`src/lib/controller/create-controller.ts`) — the single file that constructs all adapters and wires them into the controller. Controller runs the prompt loop inside the real DO with all-fake adapters (EchoCodingAgent, FakeProvider, InProcessChannel). Gated behind `SANDBOX_RUNTIME=controller`.",
+    whyThisWay: "Start with all fakes, one real piece (the DO). Prove the composition root works before swapping any adapter.",
+    patterns: "SOLID composition root. DIP: controller imports port interfaces only. DO passes callbacks (persist, broadcast) through buildControllerRuntime.",
+    tests: "Walking-skeleton (full lifecycle), disruption (every seam fail-closed), conformance registry. 12/12 green.",
+    doThis: ["Wire DoAgentController into the DO behind the controller flag.", "Prove with contract + disruption tests.", "Consolidate adapter construction into buildControllerRuntime()."],
+    expect: ["Production untouched — flag absent in prod.", "1075 tests green; guard fails build on adapter import outside root."],
+    where: [{ file: "src/lib/controller/create-controller.ts", note: "composition root" }, { file: "src/do/session-do.ts", note: "#buildController delegates here" }],
   },
   {
-    id: "S2",
-    slug: "s2",
-    status: "done",
+    id: "S2", slug: "s2", status: "done",
     title: "Real EventSink — durable, ordered",
     port: "EventSink",
-    summary:
-      "Swap DoEventBroadcaster's in-the-moment behavior for a durable sink keyed by a monotonic (runId, seq), with duplicate sequences rejected.",
-    whatItLooksLike:
-      "Events survive a hibernation/reclaim and replay in order. A reconnecting client resumes from the last seq it saw instead of losing the stream.",
-    doThis: [
-      "Write a DoSqliteEventSink adapter that implements the EventSink interface (append + resumeFrom).",
-      "Give it its own conformance test (append→read in order, duplicate seq rejected, resumeFrom returns last seq) and a fault test (write failure → fail closed).",
-      "Swap one line in buildControllerRuntime() to use it; the controller test must stay green.",
-    ],
-    expect: [
-      "Monotonic (runId, seq) enforced — a duplicate seq is rejected, not silently written.",
-      "The controller never changes shape; only the adapter behind the EventSink port changes.",
-    ],
-    where: [
-      { file: "src/lib/controller/event-sink.ts", note: "the EventSink interface + MemoryEventSink/PgEventSink to mirror" },
-      { file: "src/lib/controller/do-broadcast-sink.ts", note: "today's fake; the new sink sits beside it" },
-      { file: "src/lib/controller/create-controller.ts", note: "the one line you change to swap it in" },
-    ],
+    summary: "Swap in-memory event broadcast for a durable sink keyed by monotonic (runId, seq), with duplicate sequences rejected.",
+    whatItLooksLike: "Events survive hibernation and replay in order. A reconnecting client resumes from the last seq it saw.",
+    whatWasDone: "Extracted `SqlExecutor` port. Built `createDoSqlExecutor(sql)` Drizzle-style factory. Built `SqlEventSink` over `SqlExecutor`. Added `agent_run_events` table. `CompositeDurableSink(durable, legacy)` — strict superset of S1. Memoized `this.sqlExecutor ??= createDoSqlExecutor(this.sql)` on the DO.",
+    whyThisWay: "Extract the SQL port first (SqlExecutor), then build adapters on it. Drizzle-style factory: inject connection once, return configured port. One factory, two consumers.",
+    patterns: "Drizzle-style factory. `??=` memoization. Composite pattern (durable + legacy).",
+    tests: "SqlEventSink conformance, controller-mode-do persistence, integrity check (drop persist → RED → revert → GREEN). 188/188 green.",
+    doThis: ["Write DoSqliteEventSink implementing EventSink.", "Conformance + fault test.", "Swap one line in buildControllerRuntime()."],
+    expect: ["Monotonic (runId, seq) enforced — duplicate seq rejected.", "Controller unchanged; only adapter behind port changes."],
+    where: [{ file: "src/lib/controller/event-sink.ts", note: "EventSink interface" }, { file: "src/lib/controller/sql-executor.ts", note: "SqlExecutor port" }, { file: "src/lib/controller/sqlite-event-sink.ts", note: "the real adapter" }],
   },
   {
-    id: "S3",
-    slug: "s3",
-    status: "done",
+    id: "S3", slug: "s3", status: "done",
     title: "Real SessionState port",
     port: "SessionState",
-    summary:
-      "Move run/session state behind a port so the controller reads and writes it through an interface — and it survives the DO hibernating and waking.",
-    whatItLooksLike:
-      "Hibernate the DO mid-run, wake it, and the run picks up exactly where it left off — state round-trips cleanly.",
-    doThis: [
-      "Define the minimal SessionState interface the controller actually needs.",
-      "Implement DoSqliteSessionState; conformance + fault tests; wire at the root.",
-    ],
+    summary: "Move run/session state behind a port so the controller reads and writes it through an interface — and it survives DO hibernation.",
+    whatItLooksLike: "Hibernate the DO mid-run, wake it, and the run picks up exactly where it left off.",
+    whatWasDone: "Built `DoSqliteSessionState` over `SqlExecutor` (reusing same `this.sqlExecutor` as SqlEventSink). Three self-contained tables. `DisruptingSessionState` decorator with 6 fault seams. 15 conformance tests via `__session_state_test` DO action. 8 fault tests. Wired into ControllerRuntimeOpts + DoAgentControllerDeps.",
+    whyThisWay: "Same SqlExecutor port as S2 — one executor, two adapters. Self-contained tables keep port contract cleanly separable from DO legacy tables.",
+    patterns: "Drizzle-style factory reuse. DisruptingSessionState decorator. `??=` memoization.",
+    tests: "15 conformance + 8 fault tests. 236/236 green across 26 files.",
+    doThis: ["Define minimal SessionState interface.", "Implement DoSqliteSessionState; conformance + fault tests; wire at root."],
     expect: ["Hibernation round-trip preserved; no state read/written outside the port."],
-    where: [
-      { file: "src/do/session-do.ts", note: "where state currently lives (private SQLite)" },
-      { file: "src/lib/controller/controller-impl.ts", note: "the consumer that should read state via a port" },
-    ],
+    where: [{ file: "src/lib/session/session-state.ts", note: "SessionStateLog port" }, { file: "src/lib/session/do-sqlite-session-state.ts", note: "the real adapter" }],
   },
   {
-    id: "S4",
-    slug: "s4",
-    status: "next",
+    id: "S4", slug: "s4", status: "done",
     title: "Real WebSocketChannel",
     port: "Transport",
-    summary:
-      "Put the client+sandbox WebSocket hub behind the Transport port, with at-least-once delivery: critical events are re-sent until the client ACKs.",
-    whatItLooksLike:
-      "Drop a socket mid-stream, reconnect, and the terminal execution_complete still arrives — it was retained until acknowledged.",
-    doThis: [
-      "Implement a real WebSocketChannel against the Transport interface.",
-      "Conformance (broadcast reaches client; ackId resend until ACK) + fault (dropped socket → fail closed).",
-      "Make controller terminal events join the critical-ack set.",
-    ],
+    summary: "Put the client+sandbox WebSocket hub behind the Transport port, with at-least-once delivery for critical events.",
+    whatItLooksLike: "A shared contract harness proves any TransportChannel implementation. A fake WebSocket hub records frames for assertions.",
+    whatWasDone: "Built `DoWebSocketChannel` over injectable `WebSocketHub` seam. Mirrors InProcessChannel's buffer/idempotency/eviction/critical-pinning. `replayPending()` for reconnection. Shared `runChannelContract()` harness: 11 parametric tests. 6 fault tests.",
+    whyThisWay: "Adapter is orphaned — built and proven as standalone unit (same pattern as S3). WebSocketHub seam keeps it testable with fake hub. Cutover (wiring into webSocketMessage) is separate phase.",
+    patterns: "WebSocketHub injection seam. Shared contract harness (parameterized). Idempotent send + critical-event pinning. Buffer overflow eviction. Reconnection replay.",
+    tests: "17 tests: 11 contract (shared harness) + 6 fault. 101 files / 1115 tests green.",
+    doThis: ["Implement DoWebSocketChannel against Transport interface.", "Conformance + fault tests.", "Wire at root once green."],
     expect: ["ws-streaming tests green; unacked critical events resend on reconnect."],
-    where: [
-      { file: "src/lib/transport/transport.ts", note: "the Transport port" },
-      { file: "src/do/session-do.ts", note: "broadcastToClients + the CRITICAL_EVENT_TYPES / pendingAcks logic" },
-    ],
+    where: [{ file: "src/lib/transport/transport.ts", note: "TransportChannel port" }, { file: "src/lib/transport/do-websocket-channel.ts", note: "the real adapter" }],
   },
   {
-    id: "S5",
-    slug: "s5",
-    status: "next",
-    title: "Real SandboxProvider — Modal",
+    id: "S5", slug: "s5", status: "done",
+    title: "Real SandboxProvider — LocalProvider (layer 1)",
     port: "SandboxProvider",
-    summary:
-      "Bring Modal back as ONE adapter behind the SandboxProvider port, validated against the lifecycle state machine.",
-    whatItLooksLike:
-      "The controller drives a real spawn through the same create/snapshot/restore/stop/destroy interface the fake implements — Modal is just one implementation now.",
-    doThis: [
-      "Finish ModalProvider against the SandboxProvider interface.",
-      "Conformance vs the lifecycle FSM + fault tests (create-fail, heartbeat-lost, reattach→restore).",
-      "Swap it in at the root once green.",
-    ],
-    expect: ["Modal is demoted to an adapter; the DO never calls Modal endpoints directly."],
-    where: [
-      { file: "src/lib/sandbox/provider.ts", note: "the SandboxProvider interface (lifecycle contract)" },
-      { file: "src/lib/sandbox/fake-provider.ts", note: "the fake to match behavior against" },
-      { file: "src/lib/sandbox/modal-provider.ts", note: "the real adapter you finish" },
-    ],
+    summary: "Build a filesystem/in-memory SandboxProvider that exercises the full 13-state lifecycle machine — layer 1 of 3 (local → sandbox → Modal).",
+    whatItLooksLike: "The controller drives a real lifecycle through the same create/snapshot/restore/stop/destroy interface the fake implements — with real I/O, not just memory.",
+    whatWasDone: "Built `LocalProvider` with pluggable `SandboxStore` seam. `MemorySandboxStore` for CI/tests, `FsSandboxStore` for local dev. Full 13-state lifecycle machine (NEXT + TERMINAL tables). 20 conformance + lifecycle tests. Same port interface as FakeProvider.",
+    whyThisWay: "Layer 1 of 3: local (no external deps) → sandbox-runtime → Modal. Each layer proves the port before adding complexity. The SandboxStore seam (same Drizzle-style pattern) keeps the adapter testable in Workers pool while using real filesystem in dev.",
+    patterns: "SandboxStore injection seam (DIP). Drizzle-style: inject store, swap backend. Same state machine as FakeProvider. `??=` for FsSandboxStore root directory.",
+    tests: "20 tests: create, restore, stop/destroy, snapshot, reattach, pause/resume, archive, fork, resize, transitions. 102 files / 1135 tests green.",
+    doThis: ["Build LocalProvider with SandboxStore seam.", "Conformance vs lifecycle FSM.", "Prove against FakeProvider contract."],
+    expect: ["Full lifecycle exercised with real I/O.", "Same port interface — swap LocalProvider for ModalProvider later."],
+    where: [{ file: "src/lib/sandbox/provider.ts", note: "SandboxProvider contract" }, { file: "src/lib/sandbox/local-provider.ts", note: "the real adapter (layer 1)" }, { file: "src/lib/sandbox/fake-provider.ts", note: "the fake to match behavior against" }],
   },
   {
-    id: "S6",
-    slug: "s6",
-    status: "later",
+    id: "S6", slug: "s6", status: "later",
     title: "Real CodingAgent — OpenCode",
     port: "CodingAgent",
-    summary:
-      "Replace the echo agent with the real OpenCode bridge behind the CodingAgent port — and finally exercise the never-idle hang.",
-    whatItLooksLike:
-      "A real agent streams real tokens; a stalled agent trips the execution-timeout alarm instead of hanging forever.",
-    doThis: [
-      "Implement opencode-agent against the CodingAgent interface.",
-      "Conformance (golden event sequence) + fault (mid-stream error, reconnect-resume from seq, AND a stall that must fire the timeout alarm).",
-      "Swap it in at the root.",
-    ],
-    expect: ["Golden sequence parity; a stall surfaces a timeout, never a silent hang."],
-    where: [
-      { file: "src/lib/agent/coding-agent.ts", note: "the CodingAgent interface" },
-      { file: "src/lib/agent/echo-coding-agent.ts", note: "the fake it replaces" },
-      { file: "src/do/session-do.ts", note: "the alarm() watchdog the stall test must trip" },
-    ],
+    summary: "Replace the echo agent with the real OpenCode bridge behind the CodingAgent port.",
+    whatItLooksLike: "A real agent streams real tokens; a stalled agent trips the execution-timeout alarm.",
+    doThis: ["Implement opencode-agent against CodingAgent interface.", "Conformance (golden event sequence) + fault tests.", "Swap at root."],
+    expect: ["Golden sequence parity; stall surfaces timeout, not silent hang."],
+    where: [{ file: "src/lib/agent/coding-agent.ts", note: "CodingAgent interface" }, { file: "src/lib/agent/echo-coding-agent.ts", note: "the fake" }],
   },
   {
-    id: "S7",
-    slug: "s7",
-    status: "later",
+    id: "S7", slug: "s7", status: "later",
     title: "Real Gateway — LiteLLM",
     port: "Gateway",
-    summary:
-      "Route model calls through a run-scoped LiteLLM virtual key behind the Gateway port, so routing/budget faults are handled, not hidden.",
-    whatItLooksLike:
-      "Each run gets a scoped key; a 429/5xx/budget error becomes a retry, a fallback, or a surfaced error — never a silent no-op.",
-    doThis: [
-      "Implement LiteLLMGateway against the Gateway interface (mint per-run virtual key).",
-      "Conformance (route within allowedRoutes; default route ∈ allowedRoutes) + fault (429/5xx/budget → retry · fallback · surface).",
-    ],
-    expect: ["No vendor lock-in: swap gateways by writing a new adapter against the same interface."],
-    where: [
-      { file: "src/lib/model-gateway/index.ts", note: "selectModelGateway — the existing two-real-arm selector to mirror" },
-    ],
+    summary: "Route model calls through run-scoped LiteLLM virtual keys behind the Gateway port.",
+    whatItLooksLike: "Each run gets a scoped key; 429/5xx/budget errors become retries or surfaced errors.",
+    doThis: ["Implement LiteLLMGateway against Gateway interface.", "Conformance + fault tests (429/5xx/budget)."],
+    expect: ["No vendor lock-in; swap gateways by writing new adapter."],
+    where: [{ file: "src/lib/model-gateway/index.ts", note: "existing selector to mirror" }],
   },
   {
-    id: "S8",
-    slug: "s8",
-    status: "later",
+    id: "S8", slug: "s8", status: "later",
     title: "The flip",
     port: "all (composition root)",
-    summary:
-      "The composition root builds DoAgentController with REAL adapters (S2–S7). Invert the SANDBOX_RUNTIME gate, keep the inline path one release for rollback, then delete it after a soak.",
-    whatItLooksLike:
-      "Controller mode becomes the default; the old inline Modal path is dead code you remove once you trust the new one.",
-    doThis: [
-      "Invert the gate FIRST (controller default, inline path one release for config rollback).",
-      "Full suite + a real-Modal smoke green; re-introduce a fault → a test goes red (discipline).",
-      "Delete the dead inline path in a follow-up after a soak window.",
-    ],
-    expect: ["Reversible by config until the soak passes; golden/replay equivalence vs the old path."],
-    where: [
-      { file: "src/lib/controller/create-controller.ts", note: "where the real adapters get named" },
-      { file: "src/do/session-do.ts", note: "the gate you invert, then the inline path you delete" },
-    ],
+    summary: "Build DoAgentController with REAL adapters (S2–S7). Invert the gate, keep inline path one release for rollback.",
+    whatItLooksLike: "Controller mode becomes default; old inline Modal path is dead code after soak.",
+    doThis: ["Invert gate (controller default, inline for rollback).", "Full suite + real-Modal smoke green.", "Delete inline path after soak."],
+    expect: ["Reversible by config until soak passes.", "Golden/replay equivalence vs old path."],
+    where: [{ file: "src/lib/controller/create-controller.ts", note: "where real adapters get named" }, { file: "src/do/session-do.ts", note: "the gate you invert" }],
   },
 ];
 
