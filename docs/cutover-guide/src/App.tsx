@@ -19,8 +19,14 @@ const groups = [
       { to: "/logging", ic: "▤", t: "See what's happening" },
     ],
   },
+  {
+    label: "Inspect",
+    items: [
+      { to: "/system-status", ic: "◉", t: "System status" },
+      { to: "/inspector", ic: "▶", t: "Live inspector" },
+    ],
+  },
 ];
-
 export default function App() {
   const loc = useLocation();
   useEffect(() => {

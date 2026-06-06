@@ -3,6 +3,12 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
-  server: { port: 5275, host: true },
-  preview: { port: 5275 },
+  server: {
+    port: 5175,
+    host: true,
+    proxy: {
+      "/api": "http://localhost:8789",
+    },
+  },
+  preview: { port: 5175 },
 });
