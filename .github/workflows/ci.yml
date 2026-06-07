@@ -48,6 +48,19 @@ jobs:
       - name: Architectural gate — composition root (hard)
         run: npm run check:composition-root
 
+      - name: Node lane — bridge transport over real WebSocket (hard)
+        # LocalSandboxBridge + WsBridgeTransport ↔ FakeControlPlane over a real
+        # socket: round-trip, reconnect-resume, fatal-handshake exit. Cannot run
+        # in the Workers pool (needs a Node WS client/server).
+        run: npm run test:node
+
+      - name: Architectural gate — adapter coverage (hard)
+        # Every real adapter REACHABLE from a composition root must be run
+        # through a conformance suite or carry a written waiver. Scaffolded-but-
+        # unwired adapters are tracked WIP (non-fatal) and auto-escalate to a
+        # red build the instant a composition root constructs them uncovered.
+        run: npm run check:adapter-coverage
+
       - name: Architectural rules report (R2/R32/R33 — non-blocking)
         continue-on-error: true
         run: npm run check:architectural-rules

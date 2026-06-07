@@ -44,3 +44,5 @@ scripts/*
 !scripts/generate-sdk-contracts.ts
 !scripts/check-composition-root.ts
 !scripts/check-single-transport.ts
+!scripts/check-adapter-coverage.ts
+!scripts/check-architectural-rules.ts
