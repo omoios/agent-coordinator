@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdirSync, rmSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import type { AgentRunContract } from "../../contracts/agent-run-contract";
 import { LocalProvider, MemorySandboxStore, type SandboxStore } from "./local-provider";
 import type {
@@ -27,6 +28,16 @@ import type {
   SnapshotReason,
   SnapshotRef,
 } from "./provider";
+
+/**
+ * Absolute path to the sandbox runtime entry, resolved from THIS module's
+ * location — never the spawned child's cwd. Each sandbox runs in an isolated
+ * per-sandbox workdir (see #spawnFor), so a *relative* script arg would resolve
+ * against that empty dir and ENOENT. Keep this absolute.
+ */
+const DEFAULT_RUNTIME_SCRIPT = fileURLToPath(
+  new URL("../../../scripts/local-sandbox-runtime.ts", import.meta.url).href,
+);
 
 export interface SpawnSpec {
   command: string;
@@ -182,7 +193,7 @@ export class LocalProcessProvider implements SandboxProvider {
     const root = this.#cfg.workdirRoot ?? join(tmpdir(), "local-process-sandboxes");
     const proc = this.#spawner.spawn({
       command: this.#cfg.command ?? "tsx",
-      args: this.#cfg.args ?? ["scripts/local-sandbox-runtime.ts"],
+      args: this.#cfg.args ?? [DEFAULT_RUNTIME_SCRIPT],
       cwd: join(root, handle.sandboxId),
       env: {
         SANDBOX_ID: handle.sandboxId,

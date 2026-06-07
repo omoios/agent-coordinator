@@ -52,11 +52,11 @@ async function main() {
   // ── The control plane pre-provisions the sandbox identity (mirrors the DO
   //    storing auth_token_hash in sandbox_state BEFORE spawn, session-do.ts:2517-2530).
   const cp = await startFakeControlPlane();
-  const { sandboxId, sandboxAuthToken, controlPlaneUrl } = cp.provisionSandbox();
+  const { sandboxId, sessionId, sandboxAuthToken, controlPlaneUrl } = cp.provisionSandbox();
   stage("control plane", `up at ${controlPlaneUrl}; provisioned sandbox ${sandboxId.slice(0, 12)}…`);
 
   const provider = new LocalProcessProvider({ controlPlaneUrl });
-  const runId = "run-localproc-1";
+  const runId = sessionId; // run == session (1:1): the runtime dials /api/sessions/{runId}/ws, which must equal the provisioned sessionId
 
   try {
     // ── 1. SPAWN + DIAL-BACK ────────────────────────────────────────────────

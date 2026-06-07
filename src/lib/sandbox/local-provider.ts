@@ -153,6 +153,17 @@ const NEXT: Record<SandboxState, ReadonlyArray<SandboxState>> = {
 
 // ── Provider ──────────────────────────────────────────────────────────
 
+/**
+ * The control plane pre-generates the sandbox id and stores the auth-token hash
+ * keyed by it BEFORE spawn (mirrors the DO seeding `sandbox_state`). When the
+ * caller supplies that id via `opts.settings.sandboxId`, honor it so the spawned
+ * runtime's dial-back handshake matches; otherwise mint a fresh one.
+ */
+function resolveSandboxId(opts: CreateOpts): string {
+  const requested = opts.settings?.sandboxId;
+  return typeof requested === "string" && requested.length > 0 ? requested : randomUUID();
+}
+
 export class LocalProvider implements SandboxProvider {
   readonly name = "local";
   readonly #store: SandboxStore;
@@ -165,9 +176,9 @@ export class LocalProvider implements SandboxProvider {
 
   async create(
     _contract: AgentRunContract,
-    _opts: CreateOpts,
+    opts: CreateOpts,
   ): Promise<SandboxHandle> {
-    const id = randomUUID();
+    const id = resolveSandboxId(opts);
     const handle: SandboxHandle = { provider: "local", sandboxId: id, providerObjectId: id };
     const now = Date.now();
     this.#store.write(id, {
@@ -180,9 +191,9 @@ export class LocalProvider implements SandboxProvider {
   async restore(
     _contract: AgentRunContract,
     snapshot: SnapshotRef,
-    _opts: CreateOpts,
+    opts: CreateOpts,
   ): Promise<SandboxHandle> {
-    const id = randomUUID();
+    const id = resolveSandboxId(opts);
     const handle: SandboxHandle = { provider: "local", sandboxId: id, providerObjectId: id };
     const now = Date.now();
     this.#store.write(id, {
