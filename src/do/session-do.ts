@@ -1195,6 +1195,33 @@ export class SessionDO implements DurableObject {
               headers: { "Content-Type": "application/json" },
             });
           }
+          if (action === "__merged_env") {
+            // Dev/test-only (hard-gated to local). Returns the exact `user_env_vars`
+            // map a spawn would hand the sandbox: the REAL tenant-secret resolve +
+            // REAL reserved-key merge (resolveEffectiveTenantSecrets +
+            // buildSandboxEnvVars), WITHOUT spawning or minting a model key. The
+            // observation seam proving a front-end secret change reaches the sandbox
+            // env, and that reserved keys (e.g. RUN_USER_ID) can't be shadowed.
+            // modelEnv is omitted here (no gateway mint); the gateway creds are
+            // proven separately by revoke-model-key.test.ts.
+            const mergedSession = this.getSession();
+            if (!mergedSession) {
+              return new Response(JSON.stringify({ error: "no session" }), {
+                status: 404,
+                headers: { "Content-Type": "application/json" },
+              });
+            }
+            const { secrets: mergedSecrets, canUseRuntime: mergedCanUse } =
+              await this.resolveEffectiveTenantSecrets(this.env, mergedSession);
+            const mergedUserEnv = this.buildSandboxEnvVars(
+              mergedSecrets,
+              this.buildAuthoritativeSandboxEnv(mergedSession, {}),
+            );
+            return new Response(
+              JSON.stringify({ user_env_vars: mergedUserEnv, can_use_runtime: mergedCanUse }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
           if (action === "__set_disruption") {
             // Dev/test-only (hard-gated to local). Records which seams
             // the controller-mode factory should wrap with Disrupting*
@@ -2465,6 +2492,64 @@ export class SessionDO implements DurableObject {
     }
   }
 
+  /**
+   * Resolve the effective tenant secrets for this run: gate on the actor's
+   * `secret:use_runtime` capability, then fetch + decrypt across the scope model
+   * (org → team → repo → environment → user → run). Returns {} (and logs the
+   * denial) when the actor lacks the capability. Shared by spawnSandbox (real
+   * injection) and the __merged_env observation seam so the seam can never drift
+   * from the real resolution. A provider-key decrypt failure propagates (fatal).
+   */
+  private async resolveEffectiveTenantSecrets(
+    env: Env,
+    session: SessionInfo,
+  ): Promise<{ secrets: Record<string, string>; canUseRuntime: boolean }> {
+    const { canUseRuntime, principals } = await this.resolveRuntimeSecretPrincipal(
+      env,
+      session.organization_id,
+      session.actor_user_id,
+      session.team_id,
+    );
+    if (!canUseRuntime) {
+      this.log.warn("secrets.use_runtime_denied", {
+        organization_id: session.organization_id,
+        run_id: session.id,
+        actor_user_id: session.actor_user_id ?? null,
+        reason: "principal_lacks_secret_use_runtime",
+      });
+      return { secrets: {}, canUseRuntime: false };
+    }
+    const secrets = await this.fetchTenantSecrets(env, session.organization_id, {
+      repoOwner: session.repo_owner,
+      repoName: session.repo_name,
+      teamId: session.team_id ?? undefined,
+      environmentId: session.environment_profile_id ?? undefined,
+      userId: session.actor_user_id ?? undefined,
+      runId: session.id,
+      principals,
+    });
+    return { secrets, canUseRuntime: true };
+  }
+
+  /**
+   * The authoritative system env that must ride into the sandbox's
+   * `user_env_vars`, because Modal maps that field into the sandbox process env
+   * (unlike SANDBOX_ID / REPO_* which travel as dedicated createConfig fields).
+   * Carries the run owner (RUN_USER_ID — read by the sandbox runtime and stamped
+   * onto the agent's ACP _meta) plus the gateway model creds. The merge applies
+   * these AFTER stripping reserved keys from the user set, so a tenant secret can
+   * never shadow RUN_USER_ID (it is in RESERVED_SYSTEM_KEYS).
+   */
+  private buildAuthoritativeSandboxEnv(
+    session: SessionInfo,
+    modelEnv: Record<string, string>,
+  ): Record<string, string> {
+    return {
+      ...modelEnv,
+      ...(session.actor_user_id ? { RUN_USER_ID: session.actor_user_id } : {}),
+    };
+  }
+
 
 
   async spawnSandbox(env: Env): Promise<void> {
@@ -2744,37 +2829,10 @@ export class SessionDO implements DurableObject {
       // actor lacks that capability, inject NO tenant secrets (fail-closed on
       // secrets only — the run still spawns with system/model env). The resolver
       // additionally narrows per-secret via access policies for that principal.
-      const { canUseRuntime: canUseRuntimeSecrets, principals } =
-        await this.resolveRuntimeSecretPrincipal(
-          env,
-          session.organization_id,
-          session.actor_user_id,
-          session.team_id,
-        );
-      let tenantSecrets: Record<string, string> = {};
-      if (canUseRuntimeSecrets) {
-        tenantSecrets = await this.fetchTenantSecrets(
-          env,
-          session.organization_id,
-          {
-            repoOwner: session.repo_owner,
-            repoName: session.repo_name,
-            teamId: session.team_id ?? undefined,
-            environmentId: session.environment_profile_id ?? undefined,
-            userId: session.actor_user_id ?? undefined,
-            runId: session.id,
-            // Per-secret access policies are narrowed against these principals.
-            principals,
-          },
-        );
-      } else {
-        this.log.warn("secrets.use_runtime_denied", {
-          organization_id: session.organization_id,
-          run_id: session.id,
-          actor_user_id: session.actor_user_id ?? null,
-          reason: "principal_lacks_secret_use_runtime",
-        });
-      }
+      const { secrets: tenantSecrets } = await this.resolveEffectiveTenantSecrets(
+        env,
+        session,
+      );
 
       // Build system vars (reserved keys)
       const systemVars: Record<string, string> = {
@@ -2784,7 +2842,6 @@ export class SessionDO implements DurableObject {
         REPO_OWNER: session.repo_owner,
         REPO_NAME: session.repo_name,
         PYTHONUNBUFFERED: "1",
-        ...(session.actor_user_id ? { RUN_USER_ID: session.actor_user_id } : {}),
       };
 
       // ── Model credential path (T5) ────────────────────────────────────────
@@ -2866,7 +2923,10 @@ export class SessionDO implements DurableObject {
 
       // Merge sanitized tenant secrets (user vars) with the gateway model env
       // (system vars — authoritative, cannot be shadowed by user secrets).
-      const mergedUserEnvVars = this.buildSandboxEnvVars(sandboxSecrets, modelEnv);
+      const mergedUserEnvVars = this.buildSandboxEnvVars(
+        sandboxSecrets,
+        this.buildAuthoritativeSandboxEnv(session, modelEnv),
+      );
 
       // Log provider derivation for multi-tenant observability
       const canonicalModel = session.model;
@@ -3369,6 +3429,11 @@ private async handleInit(request: Request): Promise<Response> {
       sandbox_auth_token?: string;
       organization_id?: string;
       model?: string;
+      // actor_user_id/team_id seed the secret-resolution principal so the
+      // __merged_env seam and controller paths can exercise the real
+      // capability gate + scope resolution (prod uses handleSessionInit).
+      actor_user_id?: string | null;
+      team_id?: string | null;
     }>();
 
     const repoOwner = body.repo_owner || "test-owner";
@@ -3382,9 +3447,9 @@ private async handleInit(request: Request): Promise<Response> {
 
     // Populate session
     this.sql.exec(`
-      INSERT OR REPLACE INTO session (id, session_name, repo_owner, repo_name, base_branch, current_sha, organization_id, model)
-      VALUES ('test-session', 'e2e-test', ?, ?, ?, 'HEAD', ?, ?)
-    `, repoOwner, repoName, body.base_branch || "main", orgId, model);
+      INSERT OR REPLACE INTO session (id, session_name, repo_owner, repo_name, base_branch, current_sha, organization_id, model, actor_user_id, team_id)
+      VALUES ('test-session', 'e2e-test', ?, ?, ?, 'HEAD', ?, ?, ?, ?)
+    `, repoOwner, repoName, body.base_branch || "main", orgId, model, body.actor_user_id ?? null, body.team_id ?? null);
 
     // Populate sandbox_state with auth token hash
     this.sql.exec(`
