@@ -45,6 +45,13 @@ jobs:
       - name: Typecheck (tsc --noEmit)
         run: npm run typecheck
 
+      - name: Architectural gate — composition root (hard)
+        run: npm run check:composition-root
+
+      - name: Architectural rules report (R2/R32/R33 — non-blocking)
+        continue-on-error: true
+        run: npm run check:architectural-rules
+
       - name: Run vitest + redaction check
         env:
           # Postgres service above (empty agent_coordinator_test); pg-global-setup
