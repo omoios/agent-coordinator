@@ -48,6 +48,8 @@ export interface AcpAgentInput {
   session: AcpSession;
   promptText: string;
   signal: AbortSignal;
+  /** Per-turn metadata from the client's PromptRequest._meta (e.g. { userId }). */
+  meta?: Record<string, unknown>;
 }
 
 export interface CreateAcpRouterOptions {
@@ -139,7 +141,12 @@ export function createAcpRouter(options: CreateAcpRouterOptions) {
     let assistantText = "";
 
     try {
-      for await (const chunk of runAgent({ session, promptText, signal: abortController.signal })) {
+      for await (const chunk of runAgent({
+        session,
+        promptText,
+        signal: abortController.signal,
+        meta: params._meta as Record<string, unknown> | undefined,
+      })) {
         if (abortController.signal.aborted) throw new DOMException("Cancelled", "AbortError");
         assistantText += chunk;
         notify("session/update", {
