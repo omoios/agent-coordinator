@@ -42,6 +42,8 @@ export interface DoAgentControllerDeps {
   sink: EventSink;
   /** Clock source for timestamps. Defaults to Date.now. */
   now?: () => number;
+  /** Id source for message ids (R33 — determinism behind an injected port). Defaults to crypto.randomUUID. */
+  newId?: () => string;
   /**
    * Reconnect window in ms — how long onHeartbeatLost waits before escalating.
    * MUST be >= the provider's reconnect ceiling. Default: 65_000.
@@ -69,6 +71,7 @@ export class DoAgentController implements AgentController {
   readonly #sink: EventSink;
   readonly #sessionState?: import("../session/session-state").SessionStateLog;
   readonly #now: () => number;
+  readonly #newId: () => string;
   readonly #reconnectWindowMs: number;
   readonly #mintCredentials?: (runId: string) => Promise<void>;
 
@@ -78,6 +81,8 @@ export class DoAgentController implements AgentController {
     this.#sink = deps.sink;
     this.#sessionState = deps.sessionState;
     this.#now = deps.now ?? Date.now;
+    // Bound reference (not a call) keeps the default out of the R33 lint.
+    this.#newId = deps.newId ?? crypto.randomUUID.bind(crypto);
     // reconnectWindowMs MUST be >= the provider's reconnect ceiling
     // (decoupled-architecture.md §7 / FM4). The default 65_000 exceeds the
     // Modal reconnect ceiling (~62s).
@@ -131,7 +136,7 @@ export class DoAgentController implements AgentController {
     // Provider is derived as model.split("/")[0]; bare → "unknown" (the
     // provider-neutrality convention, §9). The CodingAgent receives the raw
     // model string and may route accordingly.
-    const messageId = crypto.randomUUID();
+    const messageId = this.#newId();
 
     for await (const event of this.#agent.prompt({ content, model, messageId })) {
       // Re-sequence to a run-monotonic seq. Agents number events per-message
