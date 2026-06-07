@@ -52,6 +52,36 @@ Reviewer pass: PASS-WITH-NITS → the one nit (handle/sandboxId guard) was appli
 - **Injection stays decoupled from the ACP prompt channel.** `injectSecrets` does not need
   the sandbox WS to be connected — the workdir exists from `create` onward.
 
+## Sandbox provisioning lifecycle (session-owned) — landed this session
+
+The control plane now OWNS create -> ready -> stop -> destroy (the local twin of the
+prod SessionDO spawn path), with secret injection auto-firing on create.
+`src/lib/sandbox/local-bridge/acp-control-plane.ts`:
+
+- `SandboxBundle { provider, files }` + `SandboxFactory = (controlPlaneUrl) => SandboxBundle`.
+  `start({ sandboxFactory })` builds the bundle from `cp.url` once listening (a provider like
+  LocalProcessProvider needs the dial-back URL at construction → factory, not instance).
+- `createSandbox({ contract, tenantId?, injectKeys?, envPath?, timeoutSeconds? })`:
+  provision (sessionId **pinned to `contract.runId`** — run==session 1:1 so the spawned box's
+  dial-back handshake matches) -> `provider.create({ settings.sandboxId })` -> **assert
+  `handle.sandboxId === provisioned.sandboxId`** (else destroy + throw; the id is the handshake
+  key) -> `bindSandboxFiles` -> auto-inject the tenant's secrets. **Fail-closed teardown:** any
+  failure after `create` destroys the box + drops state before rethrowing. Returns
+  `{ provisioned, handle, injection }`.
+- `stopSandbox` / `sandboxStatus` (via `#requireProvisioned`); `destroySandbox` (idempotent).
+- Auto-inject default = ALL the tenant's keys (`secrets.list`) — the deliberate boot policy so
+  the box comes up usable; pass `injectKeys` to narrow to a least-privilege subset per run.
+  (Future refinement: derive the per-run key set from the contract/environment profile.)
+
+Proven: `test/node/acp-control-plane-lifecycle.test.ts` (9 tests incl. the **handshake
+invariant** — a sandbox dialing with `contract.runId` is accepted, a wrong id rejected — and
+the **teardown-on-inject-failure** guard) + `scripts/local-acp-lifecycle-e2e.ts` (REAL process:
+create -> running -> .env on disk -> stop=completed -> destroy removes dir + state).
+
+Reviewer caught (and we fixed) a real bug: `createSandbox` first provisioned a RANDOM sessionId
+while the spawned box dials with `SESSION_ID = contract.runId` → every real dial-back would 401.
+The dummy-process e2e masked it; the new handshake test is the regression guard.
+
 ## Remaining (in priority order)
 
 1. **Modal `SandboxFiles` adapter** (`file_put` bridge command) — drop-in behind the identical
@@ -60,14 +90,18 @@ Reviewer pass: PASS-WITH-NITS → the one nit (handle/sandboxId guard) was appli
    adapter exists (the DO's `resolveEffectiveTenantSecrets` is the capability-gated source of
    truth; route it through `injectSecretsIntoSandbox`, NOT raw `PgSecretsManager`, to keep the gate).
 3. **GitHub-token end goal** — mint-from-installation → shareable token others' sandboxes use.
-4. **Sandbox creation system** — local-first provisioning lifecycle behind `SandboxProvider`
-   (`LocalProcessProvider` is the working local adapter; `LocalProvider` owns the 13-state FSM).
-   Scope still open: provisioning lifecycle vs registry vs Modal swap — confirm with user.
+4. **Sandbox creation system — provisioning lifecycle DONE** (this session, user-chosen scope).
+   Next within it: a **sandbox registry/pool** (lookup/list/reattach across many sessions) and/or
+   wiring the lifecycle into the real ACP runtime path (createSandbox driving a dialing box).
+   `LocalProcessProvider` is the working local adapter; `LocalProvider` owns the 13-state FSM.
 
 ## Key signatures (for the next session)
 
-- `AcpControlPlane.start({ port?, tap?, secrets? })` → `provisionSandbox({ tenantId? })` →
-  `bindSandboxFiles(sandboxId, files, handle)` → `injectSecrets(sandboxId, keys, { path? })`.
+- `AcpControlPlane.start({ port?, tap?, secrets?, sandboxFactory? })` → `provisionSandbox({ tenantId?, sessionId? })`
+  → `bindSandboxFiles(sandboxId, files, handle)` → `injectSecrets(sandboxId, keys, { path? })`.
+- Lifecycle: `createSandbox({ contract, tenantId?, injectKeys?, envPath?, timeoutSeconds? })` →
+  `{ provisioned, handle, injection }`; `stopSandbox/sandboxStatus/destroySandbox(sandboxId)`.
+  `SandboxBundle { provider, files }`, `SandboxFactory = (controlPlaneUrl) => SandboxBundle`.
 - `injectSecretsIntoSandbox({ secrets, files, handle, tenantId, keys, path? })` →
   `{ path, injected[], missing[] }` (`src/lib/secrets/inject-secrets.ts`).
 - `SandboxFiles.putFile/getFile` (`src/lib/sandbox/sandbox-files.ts`); `LocalProcessProvider`

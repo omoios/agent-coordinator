@@ -26,7 +26,8 @@ import {
 } from "../../controller/create-acp-do-runtime";
 import type { SecretsManager } from "../../secrets/secrets-manager";
 import type { SandboxFiles } from "../sandbox-files";
-import type { SandboxHandle } from "../provider";
+import type { SandboxHandle, SandboxProvider, SandboxStatus } from "../provider";
+import type { AgentRunContract } from "../../../contracts/agent-run-contract";
 import {
   injectSecretsIntoSandbox,
   type InjectSecretsResult,
@@ -40,6 +41,25 @@ export interface AcpProvisionedSandbox {
   sandboxAuthToken: string;
   controlPlaneUrl: string;
 }
+
+/**
+ * A lifecycle provider + its file-delivery seam. They MAY be the same instance
+ * (locally the LocalProcessProvider implements both) or two adapters (a Modal
+ * provider + a Modal SandboxFiles). The control plane treats them as separate
+ * capabilities so either can be swapped independently.
+ */
+export interface SandboxBundle {
+  provider: SandboxProvider;
+  files: SandboxFiles;
+}
+
+/**
+ * Builds the sandbox bundle once the control plane's dial-back URL is known
+ * (a provider like LocalProcessProvider needs `controlPlaneUrl` at construction,
+ * which only exists after the server is listening — hence a factory, not an
+ * instance).
+ */
+export type SandboxFactory = (controlPlaneUrl: string) => SandboxBundle;
 
 /** Inspect every raw WS frame both directions (durable envelopes). For debugging/tracing. */
 export type FrameTap = (direction: "out→sandbox" | "in←sandbox", raw: string) => void;
@@ -68,6 +88,8 @@ export class AcpControlPlane {
   #port = 0;
   readonly #tap?: FrameTap;
   readonly #secrets?: SecretsManager;
+  #provider?: SandboxProvider;
+  #files?: SandboxFiles;
 
   private constructor(opts: { tap?: FrameTap; secrets?: SecretsManager } = {}) {
     this.#tap = opts.tap;
@@ -97,7 +119,12 @@ export class AcpControlPlane {
   }
 
   static async start(
-    opts: { port?: number; tap?: FrameTap; secrets?: SecretsManager } = {},
+    opts: {
+      port?: number;
+      tap?: FrameTap;
+      secrets?: SecretsManager;
+      sandboxFactory?: SandboxFactory;
+    } = {},
   ): Promise<AcpControlPlane> {
     const cp = new AcpControlPlane(opts);
     const listening = Promise.withResolvers<void>();
@@ -105,6 +132,11 @@ export class AcpControlPlane {
     await listening.promise;
     const addr = cp.#http.address();
     cp.#port = typeof addr === "object" && addr ? addr.port : 0;
+    if (opts.sandboxFactory) {
+      const bundle = opts.sandboxFactory(cp.url);
+      cp.#provider = bundle.provider;
+      cp.#files = bundle.files;
+    }
     return cp;
   }
 
@@ -113,9 +145,9 @@ export class AcpControlPlane {
   }
 
   /** Mirror the DO storing (sandboxId → auth_token_hash) in sandbox_state pre-spawn. */
-  provisionSandbox(opts: { tenantId?: string } = {}): AcpProvisionedSandbox {
+  provisionSandbox(opts: { tenantId?: string; sessionId?: string } = {}): AcpProvisionedSandbox {
     const sandboxId = `sb-${randomUUID()}`;
-    const sessionId = randomUUID();
+    const sessionId = opts.sessionId ?? randomUUID();
     const sandboxAuthToken = randomUUID() + randomUUID();
     this.#sandboxes.set(sandboxId, {
       tokenHash: sha256(sandboxAuthToken),
@@ -126,6 +158,105 @@ export class AcpControlPlane {
       connectResolvers: [],
     });
     return { sandboxId, sessionId, sandboxAuthToken, controlPlaneUrl: this.url };
+  }
+
+  /**
+   * Full session-owned provisioning lifecycle (the local twin of the SessionDO's
+   * spawn path): provision the sandbox id + tenant, spawn it through the
+   * configured SandboxProvider, bind the SandboxFiles seam, and auto-inject the
+   * run's secrets so the box boots with its dotenv already present.
+   *
+   * The provider MUST honor the control-plane-minted id (passed via
+   * `settings.sandboxId`) — the dial-back token handshake is keyed by it — so a
+   * provider that mints its own id is torn down and rejected (fail-closed).
+   *
+   * Requires a sandbox factory (see {@link AcpControlPlane.start}). The session
+   * id is pinned to `contract.runId` (run == session 1:1) so the spawned box's
+   * dial-back handshake matches. Injection runs only when a SecretsManager is
+   * configured; `injectKeys` defaults to EVERY key the tenant has — the deliberate
+   * boot policy so the box comes up usable. Pass `injectKeys` to narrow to a
+   * least-privilege subset per run.
+   */
+  async createSandbox(opts: {
+    contract: AgentRunContract;
+    tenantId?: string;
+    injectKeys?: readonly string[];
+    envPath?: string;
+    timeoutSeconds?: number;
+  }): Promise<{
+    provisioned: AcpProvisionedSandbox;
+    handle: SandboxHandle;
+    injection: InjectSecretsResult | null;
+  }> {
+    if (!this.#provider || !this.#files) {
+      throw new Error("AcpControlPlane has no sandbox factory configured");
+    }
+    const provider = this.#provider;
+    const files = this.#files;
+    const tenantId = opts.tenantId ?? opts.contract.tenantId;
+    // Pin session == run so the spawned box (which dials with SESSION_ID =
+    // contract.runId) authenticates against this provisioned state.
+    const provisioned = this.provisionSandbox({ tenantId, sessionId: opts.contract.runId });
+    const handle = await provider.create(opts.contract, {
+      sandboxAuthToken: provisioned.sandboxAuthToken,
+      timeoutSeconds: opts.timeoutSeconds ?? 180,
+      settings: { sandboxId: provisioned.sandboxId },
+    });
+    if (handle.sandboxId !== provisioned.sandboxId) {
+      // The provider ignored the pre-minted id — the dial-back handshake would
+      // never match. Tear it down and refuse rather than leak an orphan.
+      await provider.destroy(handle).catch(() => {});
+      this.#sandboxes.delete(provisioned.sandboxId);
+      throw new Error(
+        `provider minted ${handle.sandboxId}, expected ${provisioned.sandboxId} — it must honor settings.sandboxId`,
+      );
+    }
+    // The sandbox is now live (process + workdir). Any failure past this point
+    // must tear it down — the caller has no handle yet, so it cannot clean up.
+    try {
+      this.bindSandboxFiles(provisioned.sandboxId, files, handle);
+      let injection: InjectSecretsResult | null = null;
+      if (this.#secrets) {
+        const keys = opts.injectKeys ?? (await this.#secrets.list({ tenantId }));
+        injection = await this.injectSecrets(provisioned.sandboxId, keys, { path: opts.envPath });
+      }
+      return { provisioned, handle, injection };
+    } catch (err) {
+      await provider.destroy(handle).catch(() => {});
+      this.#sandboxes.delete(provisioned.sandboxId);
+      throw err;
+    }
+  }
+
+  /** Graceful stop of a provisioned sandbox via the bound provider. */
+  async stopSandbox(sandboxId: string): Promise<void> {
+    const { provider, handle } = this.#requireProvisioned(sandboxId);
+    await provider.stop(handle);
+  }
+
+  /** Hard teardown: destroy the sandbox, terminate its socket, drop its state.
+   *  Idempotent — destroying an unknown sandbox is a no-op. */
+  async destroySandbox(sandboxId: string): Promise<void> {
+    const state = this.#sandboxes.get(sandboxId);
+    if (state?.handle && this.#provider) {
+      await this.#provider.destroy(state.handle);
+    }
+    state?.ws?.terminate();
+    this.#sandboxes.delete(sandboxId);
+  }
+
+  /** Current provider-FSM status of a provisioned sandbox. */
+  async sandboxStatus(sandboxId: string): Promise<SandboxStatus> {
+    const { provider, handle } = this.#requireProvisioned(sandboxId);
+    return provider.getStatus(handle);
+  }
+
+  #requireProvisioned(sandboxId: string): { provider: SandboxProvider; handle: SandboxHandle } {
+    if (!this.#provider) throw new Error("AcpControlPlane has no sandbox factory configured");
+    const state = this.#sandboxes.get(sandboxId);
+    if (!state) throw new Error(`unknown sandbox ${sandboxId}`);
+    if (!state.handle) throw new Error(`sandbox ${sandboxId} has no handle bound`);
+    return { provider: this.#provider, handle: state.handle };
   }
 
   /**
