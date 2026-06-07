@@ -11,7 +11,7 @@
  * real agent is held to the same contract as FakeCodingAgent / EchoCodingAgent.
  * Exits non-zero on any failure.
  */
-import { OpenCodeAcpAgent } from "../src/lib/agent/opencode-acp-agent";
+import { openCodeAcpAgent } from "../src/lib/agent/opencode-acp-agent";
 import type { AgentEvent } from "../src/lib/agent/coding-agent";
 import type { SandboxHandle } from "../src/lib/sandbox/provider";
 
@@ -30,7 +30,7 @@ function check(name: string, cond: boolean, detail = ""): void {
 
 async function main() {
   console.log("== OpenCodeAcpAgent conformance (real agent, opt-in) ==");
-  const agent = new OpenCodeAcpAgent({ cwd: process.cwd() });
+  const agent = openCodeAcpAgent({ cwd: process.cwd() });
   try {
     check("name is a non-empty string", typeof agent.name === "string" && agent.name.length > 0, agent.name);
 

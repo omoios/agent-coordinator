@@ -8,7 +8,7 @@
  * (Uses OpenCode's configured default model — a real call, tiny prompt.)
  */
 import { buildLocalControllerRuntime } from "../src/lib/controller/create-local-controller";
-import { OpenCodeAcpAgent } from "../src/lib/agent/opencode-acp-agent";
+import { openCodeAcpAgent } from "../src/lib/agent/opencode-acp-agent";
 import { parseRunContract } from "../src/contracts/agent-run-contract";
 
 function makeContract(runId: string) {
@@ -26,7 +26,7 @@ function makeContract(runId: string) {
 
 async function main() {
   console.log("== OPENCODE ACP LOOP — real agent through the controller ==\n");
-  const agent = new OpenCodeAcpAgent({ cwd: process.cwd() });
+  const agent = openCodeAcpAgent({ cwd: process.cwd() });
   const { controller, sink } = buildLocalControllerRuntime({ agent });
 
   try {
