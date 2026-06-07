@@ -133,13 +133,15 @@ export class DoAgentController implements AgentController {
     // model string and may route accordingly.
     const messageId = crypto.randomUUID();
 
-    for await (const event of this.#agent.prompt({
-      content,
-      model,
-      messageId,
-    })) {
-      await this.#sink.append(runId, state.tenantId, event);
-      state.lastSeq = event.seq;
+    for await (const event of this.#agent.prompt({ content, model, messageId })) {
+      // Re-sequence to a run-monotonic seq. Agents number events per-message
+      // (seq resets each prompt), but the sink's idempotency key is (runId, seq)
+      // — without this, a second turn's seq 1..N collide with the first turn and
+      // are silently deduped (multi-turn event loss). state.lastSeq is the
+      // run-level cursor; messageId still distinguishes turns.
+      const seq = state.lastSeq < 0 ? 1 : state.lastSeq + 1;
+      state.lastSeq = seq;
+      await this.#sink.append(runId, state.tenantId, { ...event, seq });
     }
 
     return { messageId };
