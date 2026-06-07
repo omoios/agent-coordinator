@@ -19,7 +19,7 @@
 import { createServer, type Server } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
-import { CfWsFrameTransport } from "./cf-ws-frame-transport";
+import { CfWsFrameTransport, type CfSocket } from "./cf-ws-frame-transport";
 import {
   createAcpDoSandboxRuntime,
   type AcpDoRuntime,
@@ -33,6 +33,9 @@ export interface AcpProvisionedSandbox {
   sandboxAuthToken: string;
   controlPlaneUrl: string;
 }
+
+/** Inspect every raw WS frame both directions (durable envelopes). For debugging/tracing. */
+export type FrameTap = (direction: "out→sandbox" | "in←sandbox", raw: string) => void;
 
 interface AcpSandboxState {
   tokenHash: string;
@@ -50,8 +53,10 @@ export class AcpControlPlane {
   readonly #wss: WebSocketServer;
   readonly #sandboxes = new Map<string, AcpSandboxState>();
   #port = 0;
+  readonly #tap?: FrameTap;
 
-  private constructor() {
+  private constructor(tap?: FrameTap) {
+    this.#tap = tap;
     this.#http = createServer();
     this.#wss = new WebSocketServer({ noServer: true });
     this.#http.on("upgrade", (req, socket, head) => {
@@ -76,8 +81,8 @@ export class AcpControlPlane {
     });
   }
 
-  static async start(opts: { port?: number } = {}): Promise<AcpControlPlane> {
-    const cp = new AcpControlPlane();
+  static async start(opts: { port?: number; tap?: FrameTap } = {}): Promise<AcpControlPlane> {
+    const cp = new AcpControlPlane(opts.tap);
     const listening = Promise.withResolvers<void>();
     cp.#http.listen(opts.port ?? 0, "127.0.0.1", () => listening.resolve());
     await listening.promise;
@@ -161,18 +166,32 @@ export class AcpControlPlane {
   #onConnect(state: AcpSandboxState, ws: WebSocket): void {
     state.connectCount += 1;
     state.ws = ws;
+    // A CfSocket whose send() is tapped (outbound CP→sandbox), close() delegates.
+    const socket: CfSocket = this.#tap
+      ? {
+          send: (data: string) => {
+            this.#tap?.("out→sandbox", data);
+            ws.send(data);
+          },
+          close: (code?: number, reason?: string) => ws.close(code, reason),
+        }
+      : ws;
     if (state.transport) {
       // Reconnect: re-bind to the new socket; the durable wrapper re-flushes
       // un-acked outbound (OD-4 — the CP re-accepts, the sandbox reconnects).
-      state.transport.rebind(ws);
+      state.transport.rebind(socket);
     } else {
-      state.transport = new CfWsFrameTransport(ws);
+      state.transport = new CfWsFrameTransport(socket);
       const resolvers = state.connectResolvers.splice(0);
       for (const r of resolvers) r();
     }
     const transport = state.transport;
-    ws.on("message", (data) => transport.feed(String(data)));
-    ws.on("close", (code: number) => transport.notifyClose(code, ws));
+    ws.on("message", (data) => {
+      const raw = String(data);
+      this.#tap?.("in←sandbox", raw);
+      transport.feed(raw);
+    });
+    ws.on("close", (code: number) => transport.notifyClose(code, socket));
   }
 
   #waitForConnect(state: AcpSandboxState, timeoutMs: number): Promise<void> {
