@@ -32,7 +32,12 @@ import { EventTypes } from "../schemas/platform-event";
 
 import type { DoAgentController } from "../lib/controller/controller-impl";
 import { buildControllerRuntime } from "../lib/controller/create-controller";
-import { createAcpDoRuntime, type AcpDoRuntime } from "../lib/controller/create-acp-do-runtime";
+import {
+  createAcpDoRuntime,
+  createAcpDoSandboxRuntime,
+  type AcpDoRuntime,
+} from "../lib/controller/create-acp-do-runtime";
+import { CfWsFrameTransport } from "../lib/sandbox/local-bridge/cf-ws-frame-transport";
 import { createDoSqlExecutor } from "../lib/controller/do-sql-executor";
 import type { SqlExecutor } from "../lib/controller/sql-executor";
 import { DoSqliteSessionState } from "../lib/session/do-sqlite-session-state";
@@ -376,6 +381,10 @@ export class SessionDO implements DurableObject {
   // sandbox WS. Flag-gated like controller mode; production path untouched.
   #forceAcpMode = false;
   #acpRuntime?: AcpDoRuntime;
+  // The DO-side durable transport over the sandbox WS (acp mode only). Built on the
+  // first sandbox connect, `rebind`ed on reconnect, fed from webSocketMessage. When
+  // set, the ACP runtime is sandbox-backed; when absent, it falls back to in-DO echo.
+  #acpTransport?: CfWsFrameTransport;
 
   private isControllerMode(): boolean {
     return this.env.SANDBOX_RUNTIME === "controller" || this.#forceControllerMode;
@@ -483,6 +492,20 @@ export class SessionDO implements DurableObject {
       this.scheduleAlarm(Date.now() + CONNECTING_TIMEOUT_MS);
       this.sandboxId = sandboxId;
       this.log.info("sandbox.connected", { ws_id: wsId });
+
+      // ACP mode: route this sandbox WS through the durable transport. First
+      // connect builds it; a reconnect re-binds the new socket (OD-4 — the DO
+      // re-accepts, the sandbox owns reconnect/replay). The ACP runtime is built
+      // lazily on the first prompt, so it never races the sandbox's own setup.
+      if (this.isAcpMode()) {
+        if (this.#acpTransport) {
+          this.#acpTransport.rebind(server);
+          this.log.info("acp.sandbox.rebind", { ws_id: wsId });
+        } else {
+          this.#acpTransport = new CfWsFrameTransport(server);
+        }
+      }
+
       this.processMessageQueue();
     } else {
       this.ctx.acceptWebSocket(server, ["client", wsId]);
@@ -552,6 +575,15 @@ export class SessionDO implements DurableObject {
     const tags = this.ctx.getTags(ws);
 
     if (tags.includes("sandbox")) {
+      // ACP mode: the sandbox speaks ACP over the durable envelope — pump the raw
+      // frame into the transport (it dedupes + delivers to the AcpClient). Keep it
+      // OFF the legacy custom-protocol path below.
+      if (this.isAcpMode() && this.#acpTransport) {
+        this.updateSandboxHeartbeat();
+        this.#acpTransport.feed(message as string);
+        return;
+      }
+
       const event = JSON.parse(message as string) as Record<string, unknown>;
 
       this.updateSandboxHeartbeat();
@@ -872,6 +904,17 @@ export class SessionDO implements DurableObject {
     if (tags.includes("sandbox")) {
       // Remove ws_client_mapping entries for this sandbox
       this.sql.exec("DELETE FROM ws_client_mapping WHERE ws_id = ?", wsId);
+
+      // ACP mode: a drop is transient by contract — the sandbox re-dials and the
+      // DO re-accepts (rebind). Notify the durable transport (it keeps the ACP
+      // stream open across the gap) and do NOT mark the sandbox stopped. A truly
+      // dead sandbox is reaped by the heartbeat-stale / inactivity alarms.
+      if (this.isAcpMode() && this.#acpTransport) {
+        // Pass the closing socket: if the sandbox already re-dialed (rebind landed
+        // first), this close is for the OLD socket and must be ignored.
+        this.#acpTransport.notifyClose(code, ws);
+        return;
+      }
 
       if (code === 1000 || code === 1001) {
         this.updateSandboxStatus("stopped");
@@ -1918,12 +1961,27 @@ export class SessionDO implements DurableObject {
       this.processMessageQueue();
     }
   }
-  /** Build the ACP runtime once (survives hibernation by rebuild). */
+  /**
+   * Build the ACP runtime once (survives hibernation by rebuild). Sandbox-backed
+   * when a real sandbox WS is connected (drives the AcpClient over the durable
+   * transport — initialize/newSession round-trip with the sandbox); otherwise the
+   * in-DO echo router (no-infra path). Built lazily on the first prompt, so the
+   * sandbox is fully wired before the DO sends `initialize`.
+   */
   async #ensureAcpRuntime(): Promise<AcpDoRuntime> {
-    this.#acpRuntime ??= await createAcpDoRuntime({
-      broadcast: (m) => this.broadcastToClients(m),
-      persist: (e) => this.persistEvent(e),
-    });
+    if (this.#acpRuntime) return this.#acpRuntime;
+    if (this.#acpTransport) {
+      this.#acpRuntime = await createAcpDoSandboxRuntime({
+        transport: this.#acpTransport,
+        broadcast: (m) => this.broadcastToClients(m),
+        persist: (e) => this.persistEvent(e),
+      });
+    } else {
+      this.#acpRuntime = await createAcpDoRuntime({
+        broadcast: (m) => this.broadcastToClients(m),
+        persist: (e) => this.persistEvent(e),
+      });
+    }
     return this.#acpRuntime;
   }
 

@@ -1,16 +1,18 @@
 /**
- * createAcpDoRuntime — the DO's ACP runtime composition (T2). Builds a real
- * AcpClient over the durable transport, with an in-DO AcpRouter as the agent
- * (echoes the prompt — the no-LLM stand-in, like EchoCodingAgent in controller
- * mode). Streamed chunks are broadcast as `token` sandbox_events; the prompt
- * terminal is returned to the caller.
+ * createAcpDoRuntime — the DO's ACP runtime composition (T2). Two variants, one
+ * shared AcpClient handler (streamed `agent_message_chunk`s → `token`
+ * sandbox_events):
  *
- * The PRODUCTION variant swaps the in-DO router for a real sandbox over a
- * `CfWsFrameTransport` fed from the DO's webSocketMessage — same AcpClient, same
- * durable transport, same handler. Constructing the concrete ACP adapters here
- * (not inline in session-do.ts) keeps the DO free of adapter wiring.
+ *   • createAcpDoRuntime         — in-DO AcpRouter echo over an in-memory link
+ *     (the no-LLM, no-infra stand-in; proves the ACP path with zero sandbox).
+ *   • createAcpDoSandboxRuntime  — AcpClient over an INJECTED durable transport
+ *     whose far end is a REAL sandbox WS (CfWsFrameTransport fed from the DO's
+ *     webSocketMessage). The production variant: same AcpClient, same handler,
+ *     same durable transport — only the agent moves out-of-process.
  *
- * Runs in workerd (the SDK + router are JSON-RPC over web streams; no node APIs).
+ * Constructing the concrete ACP adapters here (not inline in session-do.ts) keeps
+ * the DO free of adapter wiring. Runs in workerd (SDK + router are JSON-RPC over
+ * web streams; no node APIs — hence the node-free sub-path imports below).
  */
 // Import from sub-paths (NOT the barrel) — the barrel re-exports the node-only
 // stdio transport, which workerd can't load. client + acp-router are node-free.
@@ -25,6 +27,13 @@ export interface AcpDoRuntimeDeps {
   persist: (event: Record<string, unknown>) => void;
   /** The agent loop; default echoes the prompt word-by-word (no LLM). */
   runAgent?: (input: { promptText: string; signal: AbortSignal }) => AsyncIterable<string>;
+}
+
+export interface AcpDoSandboxRuntimeDeps {
+  broadcast: (msg: Record<string, unknown>) => void;
+  persist: (event: Record<string, unknown>) => void;
+  /** The DO-side opaque-frame transport over the sandbox WS (CfWsFrameTransport). */
+  transport: FrameTransport;
 }
 
 export interface AcpDoRuntime {
@@ -55,6 +64,46 @@ const echoAgent = async function* (input: { promptText: string; signal: AbortSig
   }
 };
 
+/**
+ * The shared DO-side AcpClient: streamed agent chunks become `token`
+ * sandbox_events on the existing persist + broadcast path. `getMessageId`
+ * stamps the in-flight prompt's id onto each token.
+ */
+function buildAcpClient(
+  durable: DurableFrameTransport,
+  deps: { broadcast: (m: Record<string, unknown>) => void; persist: (e: Record<string, unknown>) => void },
+  getMessageId: () => string,
+): AcpClient {
+  return new AcpClient({
+    stream: durableAcpStream(durable),
+    handler: {
+      onSessionUpdate: (update: unknown) => {
+        const u = (update as { update?: Record<string, unknown> }).update;
+        if (u?.sessionUpdate === "agent_message_chunk") {
+          const text = (u.content as { text?: string } | undefined)?.text ?? "";
+          if (text) {
+            const event = { type: "token", text, messageId: getMessageId() };
+            deps.persist(event);
+            deps.broadcast({ type: "sandbox_event", event });
+          }
+        }
+      },
+    },
+  });
+}
+
+async function runPrompt(
+  client: AcpClient,
+  sessionId: string,
+  setMessageId: (id: string) => void,
+  messageId: string,
+  content: string,
+): Promise<{ stopReason: string }> {
+  setMessageId(messageId);
+  const { response } = await client.prompt(sessionId, { prompt: [{ type: "text", text: content }] });
+  return { stopReason: String((response as { stopReason?: unknown }).stopReason ?? "end_turn") };
+}
+
 export async function createAcpDoRuntime(deps: AcpDoRuntimeDeps): Promise<AcpDoRuntime> {
   const a = new LinkEnd();
   const b = new LinkEnd();
@@ -66,22 +115,7 @@ export async function createAcpDoRuntime(deps: AcpDoRuntimeDeps): Promise<AcpDoR
   // DO side: AcpClient; streamed chunks → broadcast as `token` sandbox_events.
   const durableClient = new DurableFrameTransport(a, { isCritical: acpIsCritical });
   await durableClient.connect();
-  const client = new AcpClient({
-    stream: durableAcpStream(durableClient),
-    handler: {
-      onSessionUpdate: (update: unknown) => {
-        const u = (update as { update?: Record<string, unknown> }).update;
-        if (u?.sessionUpdate === "agent_message_chunk") {
-          const text = (u.content as { text?: string } | undefined)?.text ?? "";
-          if (text) {
-            const event = { type: "token", text, messageId: currentMessageId };
-            deps.persist(event);
-            deps.broadcast({ type: "sandbox_event", event });
-          }
-        }
-      },
-    },
-  });
+  const client = buildAcpClient(durableClient, deps, () => currentMessageId);
 
   // Agent side: AcpRouter (echo) over the durable transport.
   const durableAgent = new DurableFrameTransport(b, { isCritical: acpIsCritical });
@@ -96,10 +130,28 @@ export async function createAcpDoRuntime(deps: AcpDoRuntimeDeps): Promise<AcpDoR
   const session = await client.newSession({ cwd: "/workspace", mcpServers: [], additionalDirectories: [] });
 
   return {
-    async prompt(messageId: string, content: string): Promise<{ stopReason: string }> {
-      currentMessageId = messageId;
-      const { response } = await client.prompt(session.sessionId, { prompt: [{ type: "text", text: content }] });
-      return { stopReason: String((response as { stopReason?: unknown }).stopReason ?? "end_turn") };
-    },
+    prompt: (messageId, content) =>
+      runPrompt(client, session.sessionId, (id) => (currentMessageId = id), messageId, content),
+  };
+}
+
+/**
+ * Production variant: the AcpClient's far end is a REAL sandbox over the injected
+ * durable transport. `initialize`/`newSession` round-trip with the sandbox; a
+ * mid-run sandbox-WS drop is absorbed by the durable transport (the DO `rebind`s
+ * its CfWsFrameTransport on the sandbox's re-dial) — the prompt still completes.
+ */
+export async function createAcpDoSandboxRuntime(deps: AcpDoSandboxRuntimeDeps): Promise<AcpDoRuntime> {
+  let currentMessageId = "";
+  const durable = new DurableFrameTransport(deps.transport, { isCritical: acpIsCritical });
+  await durable.connect();
+  const client = buildAcpClient(durable, deps, () => currentMessageId);
+
+  await client.initialize();
+  const session = await client.newSession({ cwd: "/workspace", mcpServers: [], additionalDirectories: [] });
+
+  return {
+    prompt: (messageId, content) =>
+      runPrompt(client, session.sessionId, (id) => (currentMessageId = id), messageId, content),
   };
 }
