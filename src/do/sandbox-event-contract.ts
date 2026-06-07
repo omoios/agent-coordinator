@@ -65,6 +65,7 @@ export const DO_GENERIC_HANDLED_EVENTS = [
   "push_error",
   "provider_auth_error",
   "file_put_ack",
+  "file_get_ack",
 ] as const;
 
 /**
@@ -80,6 +81,7 @@ export const DO_COMMANDS_SENT = [
   "ack",
   "smoke_test",
   "file_put",
+  "file_get",
 ] as const;
 
 /**

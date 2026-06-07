@@ -91,6 +91,7 @@ export const ROUTES: readonly RouteSpec[] = [
   { method: "POST", path: "/api/sessions/:id/stop", auth: "authed", scope: ["sessions:stop"], capability: { resource: "session", action: "stop" }, subResource: true, success: 200 },
   { method: "POST", path: "/api/sessions/:id/smoke-test", auth: "authed", scope: ["sessions:write"], subResource: true, success: 200 },
   { method: "POST", path: "/api/sessions/:id/files", auth: "authed", scope: ["sessions:write"], subResource: true, success: 200, notes: "409 if no sandbox" },
+  { method: "GET", path: "/api/sessions/:id/files", auth: "authed", scope: ["sessions:read"], subResource: true, success: 200, notes: "409 if no sandbox; ?path= query" },
   { method: "POST", path: "/api/sessions/:id/messages", auth: "authed", scope: ["sessions:write"], subResource: true, success: 201 },
   { method: "GET", path: "/api/sessions/:id/messages", auth: "authed", scope: ["sessions:read"], subResource: true, success: 200 },
   { method: "GET", path: "/api/sessions/:id/messages/:messageId", auth: "authed", scope: ["sessions:read"], subResource: true, success: 200 },

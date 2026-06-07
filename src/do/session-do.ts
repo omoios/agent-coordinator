@@ -568,6 +568,12 @@ export class SessionDO implements DurableObject {
     { resolve: (v: FilePutResult) => void; timer: number }
   >();
 
+  // Outstanding file_get requests waiting for bridge ACK. Keyed by requestId.
+  private pendingFileGets = new Map<
+    string,
+    { resolve: (v: FileGetResult) => void; timer: number }
+  >();
+
   // Outstanding smoke test requests waiting for bridge response.
   private pendingSmokeTests = new Map<
     string,
@@ -612,6 +618,22 @@ export class SessionDO implements DurableObject {
             error: typeof event.error === "string" ? event.error : undefined,
             bytes: typeof event.bytes === "number" ? event.bytes : undefined,
             path: ackPath,
+          });
+        }
+        return;
+      }
+
+      // Bridge → DO ack for a file_get we sent earlier. Resolve the pending read.
+      if (event.type === "file_get_ack") {
+        const requestId = String(event.requestId ?? "");
+        const pending = this.pendingFileGets.get(requestId);
+        if (pending) {
+          this.pendingFileGets.delete(requestId);
+          clearTimeout(pending.timer);
+          pending.resolve({
+            success: event.success === true,
+            content: typeof event.content === "string" ? event.content : null,
+            error: typeof event.error === "string" ? event.error : undefined,
           });
         }
         return;
@@ -1038,6 +1060,9 @@ export class SessionDO implements DurableObject {
           }
           if (action === "state") {
             return this.getSandboxStateJson();
+          }
+          if (segments.length === 1 && segments[0] === "files") {
+            return this.handleFileGet(request);
           }
           return new Response("Not found", { status: 404 });
         }
@@ -3583,53 +3608,97 @@ private async handleFilePut(request: Request): Promise<Response> {
     });
   }
 
+  const result = await this.sendFilePut(body.path, body.content, body.encoding ?? "utf-8");
+  return new Response(JSON.stringify(result), {
+    status: result.success ? 200 : result.error === "sandbox not connected" ? 409 : 502,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+// Read a file from the running sandbox's /workspace tree.
+// Query: ?path=<sandbox-relative path>. Sends a file_get command and waits
+// for the bridge's file_get_ack. A missing file resolves content: null.
+private async handleFileGet(request: Request): Promise<Response> {
+  const path = new URL(request.url).searchParams.get("path") ?? "";
+  if (!path) {
+    return new Response(JSON.stringify({ error: "path is required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const result = await this.sendFileGet(path);
+  return new Response(JSON.stringify(result), {
+    status: result.success ? 200 : result.error === "sandbox not connected" ? 409 : 502,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+// Send a file_put command over the sandbox WS and resolve on file_put_ack.
+// The reusable core shared by the HTTP handler and the BridgeSandboxFiles cloud
+// adapter (the on-the-fly file-delivery seam). A control-plane -> sandbox HOST
+// operation: it lands whether or not an agent prompt is in flight.
+private sendFilePut(
+  path: string,
+  content: string,
+  encoding: "utf-8" | "base64" = "utf-8",
+): Promise<FilePutResult> {
   const sandboxSockets = this.ctx.getWebSockets("sandbox");
   if (sandboxSockets.length === 0) {
-    return new Response(
-      JSON.stringify({ error: "sandbox not connected" }),
-      { status: 409, headers: { "Content-Type": "application/json" } },
-    );
+    return Promise.resolve({ success: false, error: "sandbox not connected" });
   }
   const ws = sandboxSockets[0];
-
   const requestId = crypto.randomUUID();
   const FILE_PUT_TIMEOUT_MS = 30_000;
-  const result = await new Promise<FilePutResult>((resolve) => {
+  return new Promise<FilePutResult>((resolve) => {
     const timer = setTimeout(() => {
       this.pendingFileOps.delete(requestId);
       resolve({ success: false, error: "bridge ack timed out" });
     }, FILE_PUT_TIMEOUT_MS) as unknown as number;
     this.pendingFileOps.set(requestId, { resolve, timer });
 
-    if (body.path && (body.path.includes("auth.json") || body.path.includes("credentials.json"))) {
+    if (path.includes("auth.json") || path.includes("credentials.json")) {
       this.log.info("auth_json.write", {
-        path: body.path,
+        path,
         sandbox_id: this.sandboxId ?? null,
         session_id: this.sessionId ?? null,
       });
     }
 
     try {
-      ws.send(JSON.stringify({
-        type: "file_put",
-        requestId,
-        path: body.path,
-        content: body.content,
-        encoding: body.encoding ?? "utf-8",
-      }));
+      ws.send(JSON.stringify({ type: "file_put", requestId, path, content, encoding }));
     } catch (e) {
       clearTimeout(timer);
       this.pendingFileOps.delete(requestId);
-      resolve({
-        success: false,
-        error: e instanceof Error ? e.message : String(e),
-      });
+      resolve({ success: false, error: e instanceof Error ? e.message : String(e) });
     }
   });
+}
 
-  return new Response(JSON.stringify(result), {
-    status: result.success ? 200 : 502,
-    headers: { "Content-Type": "application/json" },
+// Send a file_get command over the sandbox WS and resolve on file_get_ack.
+// Symmetric to sendFilePut; backs BridgeSandboxFiles.getFile. A missing file
+// resolves { success: true, content: null } (not an error).
+private sendFileGet(path: string): Promise<FileGetResult> {
+  const sandboxSockets = this.ctx.getWebSockets("sandbox");
+  if (sandboxSockets.length === 0) {
+    return Promise.resolve({ success: false, error: "sandbox not connected" });
+  }
+  const ws = sandboxSockets[0];
+  const requestId = crypto.randomUUID();
+  const FILE_GET_TIMEOUT_MS = 30_000;
+  return new Promise<FileGetResult>((resolve) => {
+    const timer = setTimeout(() => {
+      this.pendingFileGets.delete(requestId);
+      resolve({ success: false, error: "bridge ack timed out" });
+    }, FILE_GET_TIMEOUT_MS) as unknown as number;
+    this.pendingFileGets.set(requestId, { resolve, timer });
+
+    try {
+      ws.send(JSON.stringify({ type: "file_get", requestId, path }));
+    } catch (e) {
+      clearTimeout(timer);
+      this.pendingFileGets.delete(requestId);
+      resolve({ success: false, error: e instanceof Error ? e.message : String(e) });
+    }
   });
 }
 
@@ -3669,6 +3738,12 @@ interface FilePutResult {
   error?: string;
   bytes?: number;
   path?: string;
+}
+
+interface FileGetResult {
+  success: boolean;
+  content?: string | null;
+  error?: string;
 }
 
 interface SessionInfo {

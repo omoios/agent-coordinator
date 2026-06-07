@@ -710,6 +710,20 @@ app.post("/api/sessions/:id/files", async (c) => {
   return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
 });
 
+// Read a file from the running sandbox's /workspace tree.
+// Query: ?path=<sandbox-relative path>. Returns 200 with { success, content }
+// (content null when the file is missing), 502 on bridge failure, 409 if no
+// sandbox is currently connected. The read twin of POST .../files.
+app.get("/api/sessions/:id/files", async (c) => {
+  const sessionId = c.req.param("id");
+  const resolved = await resolveSessionAndDo(c, sessionId, "sessions:read");
+  if (resolved.response) return resolved.response;
+  const url = new URL("http://do/files");
+  url.search = new URL(c.req.url).search;
+  const forwardReq = new Request(url, c.req.raw);
+  return resolved.doStub.fetch(withCorrelationHeaders(forwardReq, sessionCorrelation(c)));
+});
+
 // Platform-events stream. A browser tab (or service caller) opens this to
 // receive live, org-scoped events (run.status_changed, session.created, …). The
 // connection is read-only: the OrgEventsDO only ever pushes to clients. Auth is

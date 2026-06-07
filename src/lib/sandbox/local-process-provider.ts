@@ -12,7 +12,7 @@
  * The process is INJECTED via `ProcessSpawner` so the conformance suite runs with
  * a fake (hermetic, no real processes) while the lifecycle test spawns for real.
  */
-import { join, dirname, isAbsolute } from "node:path";
+import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -28,7 +28,7 @@ import type {
   SnapshotReason,
   SnapshotRef,
 } from "./provider";
-import type { SandboxFiles } from "./sandbox-files";
+import { type SandboxFiles, assertSandboxRelativePath } from "./sandbox-files";
 
 /**
  * Absolute path to the sandbox runtime entry, resolved from THIS module's
@@ -215,9 +215,7 @@ export class LocalProcessProvider implements SandboxProvider, SandboxFiles {
 
   /** Resolve a sandbox-relative path under the workdir; reject escapes. */
   #resolveInWorkdir(sandboxId: string, path: string): string {
-    if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) {
-      throw new Error(`Unsafe sandbox path: ${JSON.stringify(path)}`);
-    }
+    assertSandboxRelativePath(path);
     return join(this.#workdir(sandboxId), path);
   }
 

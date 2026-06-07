@@ -40,6 +40,7 @@ BRIDGE_EVENTS: dict[str, list[str]] = {
     "push_error": ["error", "branchName", "timestamp"],  # CRITICAL
     "provider_auth_error": ["provider", "model", "expectedSecret", "remediation", "error"],
     "file_put_ack": ["requestId", "success", "path"],  # error/bytes optional (DEVIATIONS #2)
+    "file_get_ack": ["requestId", "success", "path"],  # content (null=missing)/error optional
     "smoke_test": ["requestId", "success"],
 }
 
@@ -55,6 +56,7 @@ CONTROL_COMMANDS: dict[str, list[str]] = {
     "push": ["pushSpec"],                 # pushSpec: targetBranch, refspec, remoteUrl, redactedRemoteUrl, force
     "ack": ["ackId"],
     "file_put": ["requestId", "path", "content"],  # encoding optional
+    "file_get": ["requestId", "path"],
     "smoke_test": ["requestId", "model"],
 }
 

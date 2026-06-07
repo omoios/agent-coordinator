@@ -1454,6 +1454,45 @@ describe('Session config + start', () => {
     });
     expect(noContent.status).toBe(400);
   });
+
+  it('GET /api/sessions/:id/files returns 409 when no sandbox is connected', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        title: 'File-get gate',
+        repo_owner: 'autoworkz',
+        repo_name: 'agent-coordinator',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { id } = (await createRes.json()) as { id: string };
+
+    // No sandbox WS is connected during a vitest run, so the read must hit the
+    // same "sandbox not connected" guard as the write twin.
+    const res = await SELF.fetch(`http://localhost/api/sessions/${id}/files?path=.env`, {
+      headers: { Cookie: cookie },
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it('GET /api/sessions/:id/files requires a path query', async () => {
+    const createRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        title: 'File-get validation',
+        repo_owner: 'autoworkz',
+        repo_name: 'agent-coordinator',
+      }),
+    });
+    const { id } = (await createRes.json()) as { id: string };
+
+    const noPath = await SELF.fetch(`http://localhost/api/sessions/${id}/files`, {
+      headers: { Cookie: cookie },
+    });
+    expect(noPath.status).toBe(400);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
