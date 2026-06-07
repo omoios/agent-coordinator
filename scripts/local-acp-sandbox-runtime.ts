@@ -33,6 +33,7 @@ async function main(): Promise<void> {
   const agent = buildAcpAgent(resolveAcpAgent(selector), {
     cwd: process.cwd(),
     model: process.env.ACP_MODEL, // undefined → registry default (omp → zai/glm-5-turbo)
+    userId: process.env.RUN_USER_ID, // run owner, stamped on prompt _meta; injected at spawn
   });
 
   // Dial the control plane sandbox endpoint over WS, wrapped for durability.

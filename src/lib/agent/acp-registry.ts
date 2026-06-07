@@ -59,12 +59,13 @@ export function resolveAcpAgent(selector: string): AcpAgentSpec {
 
 /**
  * Build a ready CodingAgent from a spec — the one construction path shared by the
- * harness and the sandbox runtime. `model` overrides the spec default; `tap`
- * (harness only) prints every ACP JSON-RPC frame.
+ * harness and the sandbox runtime. `model` overrides the spec default; `userId`
+ * is the run owner stamped onto prompt `_meta` (set by the control plane, never
+ * derived by the agent); `tap` (harness only) prints every ACP JSON-RPC frame.
  */
 export function buildAcpAgent(
   spec: AcpAgentSpec,
-  opts: { cwd: string; model?: string; tap?: AcpFrameTap },
+  opts: { cwd: string; model?: string; userId?: string; tap?: AcpFrameTap },
 ): AcpAgent {
   const base = spawnAcpTransport(spec.command, spec.args, opts.cwd);
   return new AcpAgent({
@@ -72,6 +73,7 @@ export function buildAcpAgent(
     cwd: opts.cwd,
     authMethodId: spec.authMethodId,
     model: opts.model ?? spec.model,
+    userId: opts.userId,
     transport: opts.tap ? tapAcpTransport(base, opts.tap) : base,
   });
 }

@@ -23,6 +23,7 @@ interface Args {
   list: boolean;
   compact: boolean;
   model?: string;
+  user?: string;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -34,6 +35,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === "--cmd") out.cmd = argv[++i];
     else if (a === "--model") out.model = argv[++i];
     else if (a === "--prompt") out.prompt = argv[++i];
+    else if (a === "--user") out.user = argv[++i];
     else if (!a.startsWith("--") && !out.selector) out.selector = a;
   }
   return out;
@@ -52,12 +54,14 @@ function makeTap(compact: boolean): AcpFrameTap {
             ? " (error)"
             : "";
     if (compact) {
-      // One line per frame: header + a truncated single-line body preview.
-      const update = (m.params as { update?: { sessionUpdate?: string } } | undefined)?.update;
-      const kind = update?.sessionUpdate ? ` ${update.sessionUpdate}` : "";
+      // One line per frame: header + a truncated body preview. Always surface
+      // _meta (the identity bag) since it's the interesting bit and easily clipped.
+      const params = m.params as { update?: { sessionUpdate?: string }; _meta?: unknown } | undefined;
+      const kind = params?.update?.sessionUpdate ? ` ${params.update.sessionUpdate}` : "";
+      const meta = params?._meta !== undefined ? `  _meta=${JSON.stringify(params._meta)}` : "";
       const body = JSON.stringify(m.params ?? m.result ?? m.error ?? {});
       const preview = body.length > 120 ? `${body.slice(0, 120)}…` : body;
-      console.log(`${dir}${id}${label}${kind}  ${preview}`);
+      console.log(`${dir}${id}${label}${kind}  ${preview}${meta}`);
       return;
     }
     console.log(`\n${dir}${id}${label}`);
@@ -85,7 +89,7 @@ async function main() {
 
   console.log(`═══ ACP harness → ${spec.command} ${spec.args.join(" ")}  (cwd ${cwd}) ═══`);
 
-  const agent = buildAcpAgent(spec, { cwd, model: args.model, tap: makeTap(args.compact) });
+  const agent = buildAcpAgent(spec, { cwd, model: args.model, userId: args.user, tap: makeTap(args.compact) });
 
   // startSession → initialize + session/new (tapped); the handle is ignored by AcpAgent.
   await agent.startSession({ provider: "harness", sandboxId: "harness", providerObjectId: "harness" });
