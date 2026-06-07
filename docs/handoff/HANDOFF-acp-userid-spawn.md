@@ -6,18 +6,21 @@
 
 ## TL;DR state
 
-- **Clean baseline (pushed, green):** commit `f6e39f0`. `test:node` 26/26, typecheck green.
-  Everything through "step 3 outward" (buildAcpAgent/sandbox-runtime/harness thread userId)
-  is committed and on `origin/integration/known-gaps-7`.
-- **Uncommitted, HALF-DONE, currently test-breaking** (2 files):
-  - `src/contracts/agent-run-contract.ts` — ✅ added optional `principal: { userId }`.
-  - `src/do/session-do.ts` — ✅ added `"RUN_USER_ID"` to `RESERVED_SYSTEM_KEYS` **and**
-    `RUN_USER_ID: session.actor_user_id` to the prod systemVars.
-  - ⚠️ **This breaks `test/integration/system-var-merge.test.ts`** — that test pins the
-    reserved-key taxonomy ("exactly these N keys") and its fixture mirror. Adding a reserved
-    key without updating both flips it RED *by design* (a tripwire).
-- **NOT applied / NOT done:** the `local-process-provider.ts` edit, the fixture + taxonomy
-  updates, the proof test, verification, and commit.
+- **✅ DONE (2026-06-07, commit `c47116a`, pushed):** the spawn step below is fully applied,
+  verified, and committed. All 6 edits landed; `typecheck` green, `test:node` 28/28 (+2 proof),
+  `system-var-merge` + `surface-contract` green (taxonomy now N+1 with `RUN_USER_ID`).
+  The sections below are kept as the historical record of how it was finished.
+- **Prior baseline (was green before this step):** commit `f6e39f0` — everything through
+  "step 3 outward" (buildAcpAgent/sandbox-runtime/harness thread userId).
+- **What this step added (now all committed in `c47116a`):**
+  - `src/contracts/agent-run-contract.ts` — optional `principal: { userId }`.
+  - `src/do/session-do.ts` — `"RUN_USER_ID"` in `RESERVED_SYSTEM_KEYS` + `RUN_USER_ID:
+    session.actor_user_id` in prod systemVars.
+  - `src/lib/sandbox/local-process-provider.ts` — `RUN_USER_ID` from `contract.principal.userId`.
+  - `test/fixtures/expected-surface.ts` + `test/integration/system-var-merge.test.ts` —
+    taxonomy + mirror updated to N+1.
+  - `test/node/local-process-provider.conformance.test.ts` — capturing-spawner proof test.
+  - `scripts/local-acp-process-e2e.ts` — carries `principal:{userId:"u_local"}` end-to-end.
 
 ## Choose a starting point
 
@@ -103,7 +106,7 @@ The run owner now reaches the spawn. Remaining to close frontend→omp:
 [✓] AcpRouter.runAgent      ← _meta.userId                      (0b0973a)
 [✓] AcpAgent.prompt         → stamps _meta.userId               (c424502)
 [✓] buildAcpAgent + sandbox → RUN_USER_ID → AcpAgent({userId})  (f6e39f0)
-[~] spawn injection         → RUN_USER_ID at #spawnFor + prod systemVars  (THIS — half-applied)
+[✓] spawn injection         → RUN_USER_ID at #spawnFor + prod systemVars  (c47116a)
 [ ] frontend                → resolveContext userId → session.actor_user_id → verify e2e
 [ ] dynamic per-message     → wrapCodingAgent forwards runAgent.meta to inner AcpAgent
 ```
