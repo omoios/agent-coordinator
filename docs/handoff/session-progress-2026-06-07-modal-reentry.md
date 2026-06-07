@@ -87,3 +87,29 @@ finding (mapModalStatus) fixed + re-verified.
 - **S8 — the flip**: delete the inline Modal path in `session-do.ts`, route through the port
   adapters.
 - **GitHub end goal**: mint-from-installation → shareable token (the original P-track target).
+
+## Deploy attempt (2026-06-07) — BLOCKED by Modal plan cap
+
+Ran `cd packages/modal-infra && uv run modal deploy deploy.py` (workspace `omoios`,
+authed via ~/.modal.toml). It FAILED atomically and rolled back:
+
+> Deployment failed: reached limit of 8 Web Functions (# in this app => 10).
+> Please upgrade your workspace plan: https://modal.com/settings/omoios/plans
+
+The `open-inspect` app has 8 web functions already (api_create_sandbox,
+api_warm_sandbox, api_health, api_snapshot_sandbox, api_restore_sandbox,
+api_build_repo_image, api_validate_environment, api_delete_provider_image); the two
+new endpoints (api_stop_sandbox, api_sandbox_status) push it to 10 > the plan's 8.
+Modal deploys atomically so NOTHING applied — `modal app list` shows `open-inspect`
+as `stopped` (a harmless shell from the rolled-back attempt; the control plane runs
+Modal default-off, so no live traffic was affected). `src/__init__.py` imports
+`web_api`, so the deploy DID register all functions correctly — the only blocker is
+the count.
+
+**Decision: left undeployed.** To unblock later, pick one:
+1. **Upgrade the omoios Modal plan** (raise the web-function limit) → re-run
+   `modal deploy deploy.py` as-is. No code change; keeps the clean 2-endpoint design.
+2. **Consolidate to ≤8** (no billing): merge stop+status into ONE action-dispatched
+   endpoint (`api_sandbox_lifecycle{action}`) AND drop the unused `api_warm_sandbox`
+   (verified: NO references in src/chat/sdk/cli) → net 8. Update modal-provider.ts +
+   web_api.py + the mock/conformance, re-verify, redeploy.
