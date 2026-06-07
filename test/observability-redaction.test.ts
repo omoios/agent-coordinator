@@ -1,5 +1,10 @@
 /**
- * Observability redaction: seeded secret values must never appear in structured log output.
+ * Observability redaction: seeded secret values must never appear in structured
+ * log output. Also validates tenant context on every event and audit action
+ * completeness.
+ *
+ * @rule R18, R32 — observability contract, secrets never in telemetry
+ * Search: .opencode/rules/event-sourcing.md, multi-tenant-invariants.md
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";

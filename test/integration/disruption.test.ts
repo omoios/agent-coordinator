@@ -5,6 +5,9 @@
  *
  * Findings the disruption surfaces (the "how it doesn't work" data) are recorded
  * inline + in interaction-flows.md §8 — they become fix tasks, not silent passes.
+ *
+ * @rule R11, R21, R25, R28 — guaranteed release, compensation, seam coverage, partial degradation
+ * Search: .opencode/rules/port-contracts.md, effects-outbox.md, resilience.md
  */
 
 import { describe, it, expect } from "vitest";

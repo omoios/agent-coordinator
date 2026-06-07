@@ -1,6 +1,9 @@
 /**
  * Bridge ↔ SessionDO protocol parity.
  *
+ * @rule R6 — versioned envelopes, cross-language event set match
+ * Search: .opencode/rules/port-contracts.md, cross-file-sync.md
+ *
  * The Python side (`packages/sandbox-runtime/tests/harness/`) asserts the real
  * `AgentBridge` matches the contract (`protocol.py`). This test closes the loop:
  * it asserts the TypeScript SessionDO side agrees with the SAME contract,

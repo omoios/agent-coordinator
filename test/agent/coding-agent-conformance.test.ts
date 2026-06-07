@@ -1,3 +1,9 @@
+/**
+ * CodingAgent conformance — FakeCodingAgent + EchoCodingAgent contract tests.
+ *
+ * @rule R4, R16, R34 — enumerated errors, monotonic seq, logical ordering
+ * Search: .opencode/rules/port-contracts.md, event-sourcing.md
+ */
 import { describe, it, expect } from "vitest";
 
 import { FakeCodingAgent } from "../../src/lib/agent/fake-coding-agent";

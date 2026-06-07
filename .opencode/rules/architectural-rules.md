@@ -1,77 +1,73 @@
-# Architectural Rules — Skeleton vs Motion
+# Architectural Rules — Routing Table
 
-> **Tier: INVARIANT (load-bearing).**
+> **Tier: INVARIANT. 34 enforceable rules (R1–R34). This file is the directory.
+> The rules themselves live in the domain files below. Full detail:
+> `docs/design/architecture-retrospective/architectural-rules-reference.md`.**
 
-The port/adapter layer enforces a strict separation: interfaces,
-storage, and rules (what the system IS) live apart from events, state,
-transitions, and observations (what the system DOES). Mixing them in one class
-is a regression. These distill `docs/design/architecture-retrospective/port-layer-session-summary.md`
-and the mentor's 34-rule charter — they don't replace them; read them for the "why."
+## When you touch these...                  Read this file...
 
-## Port layer invariants
+| Situation | Rule file | Rules |
+|-----------|-----------|-------|
+| Ports, adapters, interfaces, fakes, registry | `port-contracts.md` | R1–R4 |
+| Boundaries, parsing, message envelopes, I/O catalog, input limits | `port-contracts.md` | R5–R8 |
+| State machines, lifecycle, terminal states, resource cleanup, hibernation | `port-contracts.md` | R9–R12 |
+| Events, sinks, snapshots, projections, replay, sequencing, upcast | `event-sourcing.md` | R13–R17 |
+| Observability, spans, event completeness | `event-sourcing.md` | R18 |
+| Nondeterminism (`Date.now`, `Math.random`, `crypto.randomUUID`), logical ordering | `event-sourcing.md` | R33–R34 |
+| External effects, idempotency keys, outbox, dual-write | `effects-outbox.md` | R19–R22 |
+| Compensation, sagas, at-least-once delivery | `effects-outbox.md` | R19–R22 |
+| Timeouts, retries, circuit breakers, bounded queues, backpressure | `resilience.md` | R26–R29 |
+| Tenant isolation, cross-tenant fail-closed, secret scope | `multi-tenant-invariants.md` | R30–R32 |
+| Provider/model neutrality, no hardcoded defaults | `provider-neutrality.md` | R2, R33 |
+| Bridge protocol, generated files, Modal deploy, HMAC token sync | `cross-file-sync.md` | R6, R17 |
 
-### Interfaces only at the boundary
-- `DoAgentController` (`src/lib/controller/controller-impl.ts`) imports port
-  interfaces ONLY — never a concrete adapter. **No `import { ModalProvider }`
-  in any file outside the composition root.**
-- Every port has a Fake. Every Fake is registered in `PORT_REGISTRY`
-  (`src/lib/ports/registry.ts`). Adding a port without a Fake + fault catalog
-  entry is a red build.
+## Process rules (no domain file — read the reference)
 
-### Events are the source of truth
-- State is derived from events, never stored independently. `EventSink.append()`
-  is the single write path for run history. **No side-channel state writes.**
-- Events are immutable, append-only, monotonically sequenced per `(runId, seq)`.
-  Duplicate seq is rejected, not silently accepted.
-- Projections (the folds that derive state from events) are pure: no `Date.now()`,
-  `Math.random()`, uuid generation, or I/O. Those live behind injected ports.
+| Rule | What it means |
+|------|--------------|
+| R23 | "Done" = conformance green + faults + propagation + replay + no fail-open + typecheck + registry updated |
+| R24 | Every work item names its acceptance test before implementation |
+| R25 | Every interaction-flow seam maps to ≥1 disruption or propagation test |
 
-### Nondeterminism behind ports
-- `Clock`, `Rng`, `IdGen`, `Network` are injected. The domain is deterministic.
-  **No direct `Date.now()` or `crypto.randomUUID()` in domain code.**
-- Ordering uses logical `seq`, never wall-clock timestamps.
+## Pre-flight — run before merge
 
-### Every effect is idempotent and keyed
-- PR creation, message send, snapshot store, meter charge, sandbox spawn — each
-  carries an `idempotencyKey` and is safe to retry. **No effect without a key.**
-- Multi-step workflows have compensation: if step k fails, steps 1..k-1 are
-  undone. **No orphaned resources on partial failure.**
+```bash
+npx vitest run test/ports/conformance-registry.test.ts   # R1, R2 — registry bijection
+npx vitest run test/integration/walking-skeleton.test.ts # R9–R22 — full lifecycle
+npx vitest run test/integration/disruption.test.ts       # R11, R21, R25, R28 — fail-closed
+npx tsx scripts/check-composition-root.ts                # R2 — no adapter leak
+npx tsx scripts/check-adapter-coverage.ts                # R1 — every REACHABLE real adapter is covered or waived
+```
 
-### Lifecycle is explicit
-- Every stateful entity declares its states + legal transitions. Illegal
-  transitions are rejected with a typed error. The `SandboxProvider` lifecycle
-  (states enumerated in the registry) is the template.
-- Terminal states are immutable — a terminal run/sandbox rejects further mutation.
-- Every resource acquire has a guaranteed release (RAII / `finally` / compensation).
+> **Registry bijection vs adapter coverage — two halves.** `conformance-registry.test.ts`
+> proves every port has a **fake**. `check-adapter-coverage.ts` proves every **real**
+> adapter that is **reachable from a composition root** (`new X(` in a
+> `create-*controller`) is run through a conformance suite or carries a written waiver.
+> The boundary is **reachability, not existence**: a new adapter wired nowhere is 🆕 WIP
+> (tracked, non-fatal) — agents may scaffold freely — but it **auto-escalates to a red
+> build the instant a composition root constructs it uncovered.** Without this gate the
+> suite stays green on fakes while a real adapter goes live unverified — a false sense of
+> safety.
 
-### Tenancy is structural
-- Every port carries `tenantId`. Cross-tenant access fails closed. **Never
-  return or mutate another tenant's data.**
-- A marker injected in tenant A must never appear in tenant B's artifacts
-  (events, blobs, PRs, metering, logs). **Negative propagation test catches this.**
+## CI-lintable gates
 
-### Observability is part of the contract
-- Every run emits a defined set of spans/events. Absence is a failure — "if it
-  isn't logged, it didn't happen." The `Observability` port is the single
-  injection point for tracing.
-- This is the **completeness** half. The **redaction** half — no secret value in
-  any telemetry channel (logs, span attributes, baggage, metrics, exceptions,
-  Sentry events) — is in `multi-tenant-invariants.md` §7. When wiring OTel/Sentry,
-  satisfy both: emit the spans, and keep secrets out of them.
+These patterns MUST NOT appear in domain/controller files:
 
-## Registry governance (quick reference)
+| Pattern | Guarded files | Rule |
+|---------|--------------|------|
+| `import.*ModalProvider\|DaytonaProvider` | `src/lib/controller/`, `src/lib/agent/` | R2 |
+| `Date\.now\(\)` | `src/lib/controller/`, `src/lib/agent/`, `src/lib/session/` | R33 |
+| `Math\.random\(\)` | `src/lib/controller/`, `src/lib/agent/`, `src/lib/session/` | R33 |
+| `crypto\.randomUUID\(\)` | `src/lib/controller/`, `src/lib/agent/`, `src/lib/session/` | R33 |
 
-- `PORT_REGISTRY` (`src/lib/ports/registry.ts`) is the enforced source of truth.
-  Code ↔ registry bijection: rename a Fake, add a port without faults, or leave
-  an adapter undeclared → red build (`conformance-registry.test.ts`).
-- The composition root (one file) wires adapters. The W1b cutover swaps Fake →
-  real one port at a time, gated by conformance + disruption + propagation.
-- Every documented interaction-flow seam has ≥1 disruption or propagation test.
-  New seam without covering test → red build.
+Run: `npx tsx scripts/check-architectural-rules.ts`
 
-## Verify
-- `npx vitest run test/ports/conformance-registry.test.ts` — registry bijection
-- `npx vitest run test/integration/walking-skeleton.test.ts` — full lifecycle, all fakes
-- `npx vitest run test/integration/disruption.test.ts` — every seam fail-closed
-- Grep guard before merge: no `import.*ModalProvider\|import.*DaytonaProvider` in
-  `src/lib/controller/` or `src/lib/agent/` outside the composition root.
+## Search breadcrumbs
+
+- Search `test/` for `@rule R-N` to find enforcement tests
+- Search `.opencode/rules/` for `R-N` to find the rule definition
+- Search `docs/design/architecture-retrospective/` for war stories (M1–M7, F1–F10)
+- Search `docs/decisions/fault-catalog.md` for per-port failure modes
+
+> **When you fix a bug, check whether a rule caught it.** If it slipped past
+> every rule, add a test that would have caught it and update the rule.
