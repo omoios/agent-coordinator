@@ -18,8 +18,13 @@ import {
   MINIMAL_CONTRACT,
   MINIMAL_OPTS,
 } from "../sandbox/provider-conformance-suite";
-import { injectSecretsIntoSandbox } from "../../src/lib/secrets/inject-secrets";
+import {
+  injectSecretsIntoSandbox,
+  injectResolvedSecretsIntoSandbox,
+} from "../../src/lib/secrets/inject-secrets";
 import { FakeSecrets } from "../../src/lib/secrets/fake-secrets";
+import { FakeSandboxFiles } from "../../src/lib/sandbox/fake-sandbox-files";
+import type { SandboxHandle } from "../../src/lib/sandbox/provider";
 
 // ---------------------------------------------------------------------------
 // Shared fixture
@@ -163,5 +168,48 @@ describe("injectSecretsIntoSandbox — local-process provider", () => {
     // Should be empty string, not null (the file exists but is empty)
     const content = await provider.getFile(handle, ".env");
     expect(content).toBe("");
+  });
+});
+
+describe("injectResolvedSecretsIntoSandbox — pre-resolved (gated) map", () => {
+  const handle: SandboxHandle = { provider: "bridge", sandboxId: "s1", providerObjectId: "s1" };
+
+  it("renders the caller's already-resolved map as a dotenv (all injected, none missing)", async () => {
+    const files = new FakeSandboxFiles();
+    const result = await injectResolvedSecretsIntoSandbox({
+      files,
+      handle,
+      secrets: { GITHUB_TOKEN: "ghp_x", NPM_TOKEN: "npm_y" },
+    });
+    expect(result.path).toBe(".env");
+    expect(result.injected.sort()).toEqual(["GITHUB_TOKEN", "NPM_TOKEN"]);
+    expect(result.missing).toEqual([]);
+    const env = await files.getFile(handle, ".env");
+    expect(env).toContain('GITHUB_TOKEN="ghp_x"');
+    expect(env).toContain('NPM_TOKEN="npm_y"');
+  });
+
+  it("escapes quotes, backslashes and newlines (dotenv-safe)", async () => {
+    const files = new FakeSandboxFiles();
+    await injectResolvedSecretsIntoSandbox({
+      files,
+      handle,
+      secrets: { TRICKY: 'a"b\\c\nd' },
+    });
+    const env = await files.getFile(handle, ".env");
+    expect(env).toBe('TRICKY="a\\"b\\\\c\\nd"\n');
+  });
+
+  it("honors a custom path and writes an empty file for an empty map", async () => {
+    const files = new FakeSandboxFiles();
+    const result = await injectResolvedSecretsIntoSandbox({
+      files,
+      handle,
+      secrets: {},
+      path: "config/.env",
+    });
+    expect(result.path).toBe("config/.env");
+    expect(result.injected).toEqual([]);
+    expect(await files.getFile(handle, "config/.env")).toBe("");
   });
 });

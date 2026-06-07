@@ -76,3 +76,38 @@ export async function injectSecretsIntoSandbox(
 
   return { path, injected, missing };
 }
+
+export interface InjectResolvedSecretsInput {
+  /** How the rendered env file is delivered into the sandbox (P2 seam). */
+  files: SandboxFiles;
+  /** The target running sandbox. */
+  handle: SandboxHandle;
+  /**
+   * Secret values the CALLER has already resolved — and already authorized.
+   * Use this when the gate + resolution live in the domain ABOVE the
+   * SecretsManager port (e.g. the DO's capability-gated
+   * resolveEffectiveTenantSecrets), so injection never re-resolves through a
+   * raw, ungated store.
+   */
+  secrets: Readonly<Record<string, string>>;
+  /** Sandbox-relative path of the env file to write. Defaults to ".env". */
+  path?: string;
+}
+
+/**
+ * Deliver an ALREADY-resolved secret map as a dotenv file. Identical wire format
+ * to {@link injectSecretsIntoSandbox} (same renderer), but skips the
+ * SecretsManager port because the caller owns resolution + authorization. Every
+ * provided key is treated as injected (there is no "missing" — the caller
+ * decided the set).
+ */
+export async function injectResolvedSecretsIntoSandbox(
+  input: InjectResolvedSecretsInput,
+): Promise<InjectSecretsResult> {
+  const path = input.path ?? ".env";
+  const keys = Object.keys(input.secrets);
+  const lines = keys.map((key) => renderDotenvLine(key, input.secrets[key]));
+  const content = lines.length > 0 ? `${lines.join("\n")}\n` : "";
+  await input.files.putFile(input.handle, path, content);
+  return { path, injected: keys, missing: [] };
+}

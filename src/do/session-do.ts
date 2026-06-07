@@ -41,6 +41,9 @@ import { CfWsFrameTransport } from "../lib/sandbox/local-bridge/cf-ws-frame-tran
 import { createDoSqlExecutor } from "../lib/controller/do-sql-executor";
 import type { SqlExecutor } from "../lib/controller/sql-executor";
 import { DoSqliteSessionState } from "../lib/session/do-sqlite-session-state";
+import { BridgeSandboxFiles, type BridgeFileChannel } from "../lib/sandbox/bridge-sandbox-files";
+import { injectResolvedSecretsIntoSandbox } from "../lib/secrets/inject-secrets";
+import type { SandboxHandle } from "../lib/sandbox/provider";
 import type { AgentEvent } from "../lib/agent/coding-agent";
 import { parseRunContract } from "../contracts/agent-run-contract";
 import type { AgentRunContract } from "../contracts/agent-run-contract";
@@ -728,6 +731,15 @@ export class SessionDO implements DurableObject {
 
     switch (eventType) {
       case "heartbeat":
+        break;
+
+      case "ready":
+        // The sandbox is up and its bridge can service file commands. Deliver the
+        // run's effective secrets as a dotenv file on the fly (control-plane ->
+        // sandbox HOST), so git/shell/tools can source them. Best-effort and
+        // capability-gated; never blocks the ready path. Legacy-bridge path only
+        // (ACP events short-circuit before this switch).
+        this.ctx.waitUntil(this.injectSecretsOnReady());
         break;
 
       case "token":
@@ -3700,6 +3712,51 @@ private sendFileGet(path: string): Promise<FileGetResult> {
       resolve({ success: false, error: e instanceof Error ? e.message : String(e) });
     }
   });
+}
+
+// Build the cloud SandboxFiles delivery channel from the DO's bridge file
+// commands. The narrow seam BridgeSandboxFiles depends on; the DO owns one
+// sandbox, so the handle is informational (commands target this DO's sandbox WS).
+private bridgeFileChannel(): BridgeFileChannel {
+  return {
+    putFile: (_handle, path, content, encoding) => this.sendFilePut(path, content, encoding),
+    getFile: (_handle, path) => this.sendFileGet(path),
+  };
+}
+
+// On-the-fly secret injection when the sandbox signals ready. Resolves the run's
+// effective secrets through the capability-gated resolver (NOT a raw store) and
+// delivers them as a dotenv via the bridge file channel. Best-effort: failures
+// are logged, never thrown — injection must not wedge a healthy sandbox.
+private async injectSecretsOnReady(): Promise<void> {
+  const session = this.getSession();
+  if (!session) return;
+  try {
+    const { secrets, canUseRuntime } = await this.resolveEffectiveTenantSecrets(
+      this.env,
+      session,
+    );
+    if (!canUseRuntime) return;
+    if (Object.keys(secrets).length === 0) return;
+    const sandboxId = this.sandboxId ?? session.id;
+    const handle: SandboxHandle = {
+      provider: "bridge",
+      sandboxId,
+      providerObjectId: sandboxId,
+    };
+    const files = new BridgeSandboxFiles(this.bridgeFileChannel());
+    const result = await injectResolvedSecretsIntoSandbox({ files, handle, secrets });
+    this.log.info("secrets.inject_on_ready", {
+      session_id: session.id,
+      path: result.path,
+      count: result.injected.length,
+    });
+  } catch (err) {
+    this.log.warn("secrets.inject_on_ready.failed", {
+      session_id: session.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 // HTTP-triggered sandbox spawn. Mirrors the WS `start` event but is

@@ -1,0 +1,89 @@
+# Session progress — Modal re-entry: ModalProvider conformance (S5c-0) + inject-on-ready (S5c-2) (2026-06-07)
+
+> Branch `integration/known-gaps-7`. Follows the cloud SandboxFiles slice
+> (`docs/handoff/session-progress-2026-06-07-cloud-sandboxfiles.md`). This session
+> made `ModalProvider` actually conform and wired prod-side on-the-fly secret
+> injection. Both delivered + verified; one real bug (caught by review) fixed.
+
+## S5c-0 — ModalProvider now CONFORMS (mock-Modal, no real Modal/Docker)
+
+`ModalProvider` moved from the adapter-coverage **waived** list to **covered by a
+conformance suite**. Fixes in `src/lib/sandbox/modal-provider.ts`:
+
+- `create()` derives `sandboxId` from `opts.settings.sandboxId` (was always
+  `crypto.randomUUID()` — broke the dial-back handshake + `AcpControlPlane.createSandbox`
+  id check). `settingsSandboxId(opts)` helper; flows to `body.sandbox_id` AND the
+  returned `handle.sandboxId`. Also `body.settings` → `body.sandbox_settings` (the
+  field `api_create_sandbox`/`api_restore_sandbox` actually read).
+- `snapshot()` reads `data.image_id` (was `data.snapshot_image_id` — empty ref;
+  `api_snapshot_sandbox` returns `image_id`).
+- `restore()` POSTs `api_restore_sandbox` with a **nested** `session_config`
+  (was delegating to `create()`, which sent `snapshot_image_id` to `api_create_sandbox`
+  which reads `snapshot_id` → ref dropped → fresh clone).
+- `getStatus()`/`reattach()` POST a NEW `api_sandbox_status` (were POSTing `api_health`,
+  a GLOBAL GET with no `sandbox_id`).
+- **`mapModalStatus` now maps Modal's live vocab** (`ready`→`running`,
+  `warming`→`booting`, `syncing`→`bootstrapping`). **This was a real bug** review caught:
+  `get_sandbox_by_id` hardcodes `SandboxStatus.READY` ("ready") for any reachable
+  sandbox, but `mapModalStatus` had no `ready` branch → defaulted to terminal `failed`
+  → prod `getStatus()` reported healthy boxes as failed (breaking heartbeat-recovery
+  fast-path + `acp-control-plane.sandboxStatus`). The first mock HID it by returning
+  `"running"`; the mock now returns the real `"ready"` so the suite exercises the map.
+
+`packages/modal-infra/src/web_api.py` — two new endpoints mirroring the existing
+structure (require_auth, try/except, finally-log), wired to `SandboxManager`:
+- `api_stop_sandbox` (was non-deployed → `stop()`/`destroy()` were silent no-ops →
+  **compute leaked until TTL**): `get_sandbox_by_id` → `handle.terminate()`; idempotent.
+- `api_sandbox_status`: `get_sandbox_by_id` → `handle.status.value`, or `destroyed` when gone.
+
+Test: `test/node/modal-provider.conformance.test.ts` — a FAITHFUL mock-Modal HTTP
+server (real field names) + `runProviderConformanceSuite` + a `settings.sandboxId` test.
+
+### Known follow-up (real-Modal only, S5c-3)
+`get_sandbox_by_id` returns a hardcoded `READY` rather than polling Modal for the true
+state — so `api_sandbox_status` can't distinguish running/booting/failed on real Modal.
+Fine for the mock conformance + the live/terminal contract; a real-state poll is an
+S5c-3 refinement.
+
+## S5c-2 — inject secrets on `ready` (prod legacy-bridge path)
+
+The cloud twin of the local lifecycle's auto-inject-on-create. When the sandbox sends
+`ready`, the DO delivers the run's effective secrets as a `/workspace/.env` over the
+bridge `file_put`.
+
+- `src/lib/secrets/inject-secrets.ts`: `injectResolvedSecretsIntoSandbox({files, handle, secrets, path?})`
+  — delivers an ALREADY-resolved+authorized map (reuses `renderDotenvLine`), skipping the
+  `SecretsManager` port so the capability gate stays in the domain above the port.
+- `src/do/session-do.ts`: new `case "ready"` → `ctx.waitUntil(injectSecretsOnReady())`.
+  `injectSecretsOnReady()` resolves via the capability-gated `resolveEffectiveTenantSecrets`
+  (early-return if `!canUseRuntime` or empty), builds `BridgeSandboxFiles(bridgeFileChannel())`
+  (wraps `sendFilePut`/`sendFileGet`), and injects. Best-effort: try/catch logs, never throws.
+  Fires only on the legacy-bridge path (ACP events short-circuit before the switch) — which is
+  exactly the Modal path.
+
+Tests: `test/node/sandbox-secret-injection.test.ts` (the gated-map injector + escaping);
+`test/integration/inject-on-ready.test.ts` (Workers: seed secret in Pg + connect sandbox WS
++ send `ready` + capture the `file_put`; + fail-closed: actor without `secret:use_runtime`
+gets NO `file_put`). Review confirmed `/workspace/.env` is OUTSIDE the git tree
+(`/workspace/<repo>`), so commit-leak risk is low; firing on every `ready` is an idempotent
+overwrite.
+
+## Verification (all green)
+`typecheck`; `test:node` 97 (modal-provider.conformance 7, sandbox-secret-injection 7);
+Python `test_bridge_conformance.py` 13 + `web_api.py` compiles; **full Workers suite 1218
+passed / 8 skipped** (incl. inject-on-ready 2, route file routes 4, surface 67, parity 6);
+adapter-coverage (ModalProvider now COVERED) / architectural-rules / composition-root /
+single-transport / conformance-registry all OK. Reviewer: CHANGES-NEEDED → the one blocking
+finding (mapModalStatus) fixed + re-verified.
+
+## Remaining toward the flip
+- **S5c-3 — first real-Modal e2e** (needs `modal deploy deploy.py` + manual gate): deploy the
+  web_api change; set `ALLOWED_CONTROL_PLANE_HOSTS` first; spawn → real dial-back → file_put
+  delivers .env → agent boots with secrets → stop terminates compute. Also: teach
+  `get_sandbox_by_id`/`api_sandbox_status` to report real Modal state.
+- **S5c-2b — compose the cloud bundle** in the live spawn path:
+  `{ provider: ModalProvider, files: BridgeSandboxFiles }`, default-off provider selection.
+  (inject-on-ready already runs independent of provider; this is the create-side wiring.)
+- **S8 — the flip**: delete the inline Modal path in `session-do.ts`, route through the port
+  adapters.
+- **GitHub end goal**: mint-from-installation → shareable token (the original P-track target).
