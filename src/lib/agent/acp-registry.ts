@@ -36,7 +36,7 @@ export const ACP_AGENTS: Record<string, AcpAgentSpec> = {
     args: ["acp"],
     about: "oh-my-openagent ACP (stdio)",
     authMethodId: "agent",
-    model: "opencode-go/glm-5",
+    model: "zai/glm-5-turbo",
   },
   gemini: { command: "gemini", args: ["--experimental-acp"], about: "Gemini CLI experimental ACP" },
   "claude-code": { command: "claude-code", args: ["acp"], about: "Claude Code ACP (if supported)" },

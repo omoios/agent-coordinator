@@ -32,7 +32,7 @@ async function main(): Promise<void> {
   const selector = process.env.ACP_AGENT ?? DEFAULT_ACP_AGENT;
   const agent = buildAcpAgent(resolveAcpAgent(selector), {
     cwd: process.cwd(),
-    model: process.env.ACP_MODEL, // undefined → registry default (omp → opencode-go/glm-5)
+    model: process.env.ACP_MODEL, // undefined → registry default (omp → zai/glm-5-turbo)
   });
 
   // Dial the control plane sandbox endpoint over WS, wrapped for durability.
