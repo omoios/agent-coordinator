@@ -68,11 +68,11 @@ export default function DataFlow() {
 const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
 return doStub.fetch(c.req.raw);`}
           file="src/index.ts"
-          where={<>📍 <b>src/index.ts:1028-1030</b> — worker route forwards to the DO</>}
+          where={<>📍 <b>src/index.ts</b> — worker route forwards to the DO</>}
         />
         <p>
           The DO calls <code>handleWebSocketUpgrade</code> → <code>WebSocketPair()</code> →{" "}
-          <code>ctx.acceptWebSocket(server, [&quot;client&quot;, wsId])</code> (line 454) and
+          <code>ctx.acceptWebSocket(server, [&quot;client&quot;, wsId])</code> and
           returns 101 Switching Protocols.
         </p>
 
@@ -103,7 +103,7 @@ return doStub.fetch(c.req.raw);`}
   break;
 }`}
           file="src/do/session-do.ts"
-          where={<>📍 <b>src/do/session-do.ts:579-606</b> — the <code>&quot;prompt&quot;</code> case</>}
+          where={<>📍 <b>src/do/session-do.ts</b> — the <code>&quot;prompt&quot;</code> case</>}
         />
 
         <h3>Hop 3 — <code>processMessageQueue</code> enqueues the controller drain</h3>
@@ -130,7 +130,7 @@ return doStub.fetch(c.req.raw);`}
   }
 }`}
           file="src/do/session-do.ts"
-          where={<>📍 <b>src/do/session-do.ts:1774-1840</b> — <code>processMessageQueue</code> (trimmed)</>}
+          where={<>📍 <b>src/do/session-do.ts</b> — <code>processMessageQueue</code> (trimmed)</>}
         />
 
         <h3>Hop 4 — <code>#drainControllerPrompt</code> calls <code>controller.prompt()</code></h3>
@@ -151,7 +151,7 @@ return doStub.fetch(c.req.raw);`}
   }
 }`}
           file="src/do/session-do.ts"
-          where={<>📍 <b>src/do/session-do.ts:1708-1766</b> — <code>#drainControllerPrompt</code> (trimmed)</>}
+          where={<>📍 <b>src/do/session-do.ts</b> — <code>#drainControllerPrompt</code> (trimmed)</>}
         />
 
         <h3>Hop 5 — <code>DoAgentController.prompt</code> iterates the CodingAgent stream</h3>
@@ -171,7 +171,7 @@ return doStub.fetch(c.req.raw);`}
   return { messageId };
 }`}
           file="src/lib/controller/controller-impl.ts"
-          where={<>📍 <b>src/lib/controller/controller-impl.ts:120-143</b></>}
+          where={<>📍 <b>src/lib/controller/controller-impl.ts</b> — <code>DoAgentController.prompt</code></>}
         />
 
         <h3>Hop 6 — EchoCodingAgent yields one <code>token</code> per word</h3>
@@ -231,9 +231,9 @@ return doStub.fetch(c.req.raw);`}
   );
 }`}
           file="src/do/session-do.ts"
-          where={<>📍 <b>src/do/session-do.ts:767-785</b> — <code>persistEvent</code></>}
+          where={<>📍 <b>src/do/session-do.ts</b> — <code>persistEvent</code></>}
         />
-        <p>The events table schema (line 280–288):</p>
+        <p>The events table schema:</p>
         <CodeBlock
           code={`CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
@@ -244,7 +244,7 @@ return doStub.fetch(c.req.raw);`}
   created_at INTEGER DEFAULT (unixepoch('subsecond'))
 )`}
           file="src/do/session-do.ts"
-          where={<>📍 <b>src/do/session-do.ts:280-288</b> — events table schema</>}
+          where={<>📍 <b>src/do/session-do.ts</b> — events table schema</>}
         />
 
         <h3>Hop 9 — <code>broadcastToClients</code> sends the WS frame</h3>
@@ -262,7 +262,7 @@ return doStub.fetch(c.req.raw);`}
   }
 }`}
           file="src/do/session-do.ts"
-          where={<>📍 <b>src/do/session-do.ts:1954-1964</b></>}
+          where={<>📍 <b>src/do/session-do.ts</b> — <code>broadcastToClients</code></>}
         />
       </section>
 
@@ -291,42 +291,42 @@ return doStub.fetch(c.req.raw);`}
             <tr>
               <td>Event storage</td>
               <td><code>Map&lt;string, AgentEvent[]&gt;</code> in heap</td>
-              <td>DO-local SQLite <code>events</code> table (line 280–288)</td>
+              <td>DO-local SQLite <code>events</code> table</td>
             </tr>
             <tr>
               <td>Client broadcast</td>
               <td>None (no WS)</td>
-              <td><code>broadcastToClients</code> sends to every connected client WS (line 1954–1964)</td>
+              <td><code>broadcastToClients</code> sends to every connected client WS</td>
             </tr>
             <tr>
               <td>Persistence</td>
               <td>Lost on garbage collection</td>
-              <td>Survives DO hibernation; flushed to Postgres via <code>flushRunToPostgres</code> (line 1736)</td>
+              <td>Survives DO hibernation; flushed to Postgres via <code>flushRunToPostgres</code></td>
             </tr>
             <tr>
               <td>FIFO queue</td>
               <td>Direct <code>await controller.prompt(...)</code></td>
-              <td><code>processMessageQueue</code> SELECTs oldest pending message from <code>messages</code> table (line 1791)</td>
+              <td><code>processMessageQueue</code> SELECTs oldest pending message from <code>messages</code> table</td>
             </tr>
             <tr>
               <td>Single-flight guard</td>
               <td>Caller responsibility</td>
-              <td><code>isProcessing()</code> check + <code>messages.status</code> column (line 1805)</td>
+              <td><code>isProcessing()</code> check + <code>messages.status</code> column</td>
             </tr>
             <tr>
               <td>Ack + critical-event resend</td>
               <td>N/A</td>
-              <td><code>CRITICAL_EVENT_TYPES</code> + <code>ackId</code> + <code>pendingAcks</code> map (line 468–476, 620–634)</td>
+              <td><code>CRITICAL_EVENT_TYPES</code> + <code>ackId</code> + <code>pendingAcks</code> map</td>
             </tr>
             <tr>
               <td>Execution timeout</td>
               <td>N/A</td>
-              <td><code>alarm()</code> watchdog: stuck message + <code>EXECUTION_TIMEOUT_MS</code> (line 864–877)</td>
+              <td><code>alarm()</code> watchdog: stuck message + <code>EXECUTION_TIMEOUT_MS</code></td>
             </tr>
             <tr>
               <td>Hibernation</td>
               <td>N/A</td>
-              <td><code>ctx.setWebSocketAutoResponse(&quot;ping&quot;,&quot;pong&quot;)</code> (line 358–361); alarm reschedule (line 921–924)</td>
+              <td><code>ctx.setWebSocketAutoResponse(&quot;ping&quot;,&quot;pong&quot;)</code>; alarm reschedule</td>
             </tr>
           </tbody>
         </table>
@@ -358,7 +358,7 @@ return doStub.fetch(c.req.raw);`}
   state.lastSeq = event.seq;
 }`}
           file="src/lib/controller/controller-impl.ts"
-          where={<>📍 <b>src/lib/controller/controller-impl.ts:125-131</b> — serialized iteration (trimmed)</>}
+          where={<>📍 <b>src/lib/controller/controller-impl.ts</b> — serialized iteration (trimmed)</>}
         />
 
         <Callout kind="warn" tag="Inference">

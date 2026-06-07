@@ -77,7 +77,7 @@ const childLog = log.child({ session_id, sandbox_id });              // derive a
   author_id: authorId,
 });`}
           file="src/do/session-do.ts"
-          where={<>📍 <b>src/do/session-do.ts:1833-1836</b></>}
+          where={<>📍 <b>src/do/session-do.ts</b> — <code>controller.dispatch</code></>}
         />
         <CodeBlock
           code={`this.log.info("controller.prompt.start", {
@@ -85,7 +85,7 @@ const childLog = log.child({ session_id, sandbox_id });              // derive a
   model: session.model ?? null,
 });`}
           file="src/do/session-do.ts"
-          where={<>📍 <b>src/do/session-do.ts:1715-1718</b></>}
+          where={<>📍 <b>src/do/session-do.ts</b> — <code>controller.prompt.start</code></>}
         />
         <CodeBlock
           code={`this.log.error("controller.prompt.failed", {
@@ -93,7 +93,7 @@ const childLog = log.child({ session_id, sandbox_id });              // derive a
   error: err instanceof Error ? err.message : String(err),
 });`}
           file="src/do/session-do.ts"
-          where={<>📍 <b>src/do/session-do.ts:1741-1744</b></>}
+          where={<>📍 <b>src/do/session-do.ts</b> — <code>controller.prompt.failed</code></>}
         />
       </section>
 
@@ -193,7 +193,7 @@ npx wrangler tail --format json # JSON-formatted`}
           <code>npm run logs -- --level error</code> will silently miss failed
           agent executions. Use <code>--level warn</code> or omit the level
           filter to see them. See{" "}
-          <FileChip>src/do/session-do.ts:714-724</FileChip>.
+          <FileChip>src/do/session-do.ts</FileChip>.
         </p>
       </Callout>
 
