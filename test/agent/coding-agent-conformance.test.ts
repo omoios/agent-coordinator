@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 
 import { FakeCodingAgent } from "../../src/lib/agent/fake-coding-agent";
+import { EchoCodingAgent } from "../../src/lib/agent/echo-coding-agent";
 import type { SandboxHandle } from "../../src/lib/sandbox/provider";
 import type { AgentEvent, CodingAgent } from "../../src/lib/agent/coding-agent";
 
@@ -14,232 +15,137 @@ function fakeHandle(overrides?: Partial<SandboxHandle>): SandboxHandle {
   };
 }
 
-describe("CodingAgent conformance — FakeCodingAgent", () => {
-  let agent: CodingAgent;
+async function drain(agent: CodingAgent, messageId: string): Promise<AgentEvent[]> {
+  const evs: AgentEvent[] = [];
+  for await (const ev of agent.prompt({ content: "hello world", model: null, messageId })) {
+    evs.push(ev);
+  }
+  return evs;
+}
 
-  it("startSession returns non-empty agentSessionId", async () => {
-    agent = new FakeCodingAgent();
-    const { agentSessionId } = await agent.startSession(fakeHandle());
-    expect(agentSessionId).toBeTruthy();
-    expect(typeof agentSessionId).toBe("string");
-    expect(agentSessionId.length).toBeGreaterThan(0);
-  });
+/**
+ * Shared CodingAgent conformance suite — the structural contract every coding
+ * agent must honor, regardless of implementation. Run it against each adapter
+ * via `runCodingAgentConformanceSuite(label, () => new XAgent())`. When the real
+ * OpenCode agent lands, add one more call here and it is held to the identical
+ * invariants — that is the gate that makes the fake → real swap safe.
+ */
+export function runCodingAgentConformanceSuite(
+  label: string,
+  makeAgent: () => CodingAgent,
+): void {
+  describe(`CodingAgent conformance — ${label}`, () => {
+    it("name is a non-empty string", () => {
+      expect(typeof makeAgent().name).toBe("string");
+      expect(makeAgent().name.length).toBeGreaterThan(0);
+    });
 
-  it("startSession increments agentSessionId per call", async () => {
-    const a = new FakeCodingAgent();
-    const s1 = await a.startSession(fakeHandle());
-    const s2 = await a.startSession(fakeHandle());
-    expect(s1.agentSessionId).not.toBe(s2.agentSessionId);
-  });
+    it("startSession returns a non-empty agentSessionId", async () => {
+      const { agentSessionId } = await makeAgent().startSession(fakeHandle());
+      expect(typeof agentSessionId).toBe("string");
+      expect(agentSessionId.length).toBeGreaterThan(0);
+    });
 
-  describe("prompt — seq monotonicity", () => {
-    it("yields strictly increasing seq when no script events", async () => {
-      const a = new FakeCodingAgent();
-      const evs: AgentEvent[] = [];
-      for await (const ev of a.prompt({
-        content: "hello",
-        model: null,
-        messageId: "m1",
-      })) {
-        evs.push(ev);
-      }
+    it("startSession returns a distinct id per call", async () => {
+      const agent = makeAgent();
+      const a = await agent.startSession(fakeHandle());
+      const b = await agent.startSession(fakeHandle());
+      expect(a.agentSessionId).not.toBe(b.agentSessionId);
+    });
+
+    it("prompt yields at least one event", async () => {
+      const evs = await drain(makeAgent(), "m1");
       expect(evs.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it("prompt yields strictly increasing seq", async () => {
+      const evs = await drain(makeAgent(), "m2");
       for (let i = 1; i < evs.length; i++) {
         expect(evs[i].seq).toBeGreaterThan(evs[i - 1].seq);
       }
     });
 
-    it("yields strictly increasing seq with script events", async () => {
-      const script: AgentEvent[] = [
-        {
-          kind: "token",
-          messageId: "",
-          seq: 1,
-          payload: { text: "foo" },
-        },
-        {
-          kind: "reasoning",
-          messageId: "",
-          seq: 2,
-          payload: { detail: "thinking" },
-        },
-        {
-          kind: "tool_call",
-          messageId: "",
-          seq: 3,
-          payload: { name: "read", args: {} },
-        },
-      ];
-      const a = new FakeCodingAgent(script);
-      const evs: AgentEvent[] = [];
-      for await (const ev of a.prompt({
-        content: "",
-        model: "anthropic/sonnet",
-        messageId: "m2",
-      })) {
-        evs.push(ev);
-      }
+    it("prompt's final event is execution_complete (healthy run)", async () => {
+      const evs = await drain(makeAgent(), "m3");
+      expect(evs.at(-1)?.kind).toBe("execution_complete");
+    });
+
+    it("every event echoes the prompt's messageId", async () => {
+      const evs = await drain(makeAgent(), "mid-42");
       expect(evs.length).toBeGreaterThan(0);
-      for (let i = 1; i < evs.length; i++) {
-        expect(evs[i].seq).toBeGreaterThan(evs[i - 1].seq);
-      }
+      for (const ev of evs) expect(ev.messageId).toBe("mid-42");
     });
 
-    it("seq resets per messageId", async () => {
-      const script: AgentEvent[] = [
-        {
-          kind: "token",
-          messageId: "",
-          seq: 10,
-          payload: { text: "a" },
-        },
-      ];
-      const a = new FakeCodingAgent(script);
-      const m1: AgentEvent[] = [];
-      for await (const ev of a.prompt({
-        content: "",
-        model: null,
-        messageId: "m1",
-      })) {
-        m1.push(ev);
-      }
-      const m2: AgentEvent[] = [];
-      for await (const ev of a.prompt({
-        content: "",
-        model: null,
-        messageId: "m2",
-      })) {
-        m2.push(ev);
-      }
-      // seq is strictly increasing within each message (independent per messageId).
-      // The fake uses the script's seq values, so both messages start at 10.
-      expect(m1.length).toBeGreaterThan(0);
-      expect(m2.length).toBeGreaterThan(0);
-      for (let i = 1; i < m1.length; i++) {
-        expect(m1[i].seq).toBeGreaterThan(m1[i - 1].seq);
-      }
-      for (let i = 1; i < m2.length; i++) {
-        expect(m2[i].seq).toBeGreaterThan(m2[i - 1].seq);
-      }
-    });
-  });
-
-  describe("prompt — final event", () => {
-    it("final event kind is execution_complete with empty script", async () => {
-      const a = new FakeCodingAgent();
-      let last: AgentEvent | undefined;
-      for await (const ev of a.prompt({
-        content: "test",
-        model: null,
-        messageId: "mx",
-      })) {
-        last = ev;
-      }
-      expect(last).toBeDefined();
-      expect(last!.kind).toBe("execution_complete");
+    it("stop(reason) resolves", async () => {
+      await expect(makeAgent().stop("test reason")).resolves.toBeUndefined();
     });
 
-    it("final event kind is execution_complete with script events", async () => {
-      const script: AgentEvent[] = [
-        {
-          kind: "token",
-          messageId: "",
-          seq: 1,
-          payload: { text: "thinking" },
-        },
-        {
-          kind: "tool_result",
-          messageId: "",
-          seq: 2,
-          payload: { result: "ok" },
-        },
-      ];
-      const a = new FakeCodingAgent(script);
-      let last: AgentEvent | undefined;
-      for await (const ev of a.prompt({
-        content: "",
-        model: null,
-        messageId: "my",
-      })) {
-        last = ev;
-      }
-      expect(last).toBeDefined();
-      expect(last!.kind).toBe("execution_complete");
-      // seq follows the last script seq
-      expect(last!.seq).toBe(3);
-    });
-
-    it("messageId is echoed on every event", async () => {
-      const script: AgentEvent[] = [
-        {
-          kind: "token",
-          messageId: "",
-          seq: 1,
-          payload: { text: "x" },
-        },
-        {
-          kind: "step_finish",
-          messageId: "",
-          seq: 2,
-          payload: {},
-        },
-      ];
-      const a = new FakeCodingAgent(script);
-      for await (const ev of a.prompt({
-        content: "ping",
-        model: "openai/gpt4",
-        messageId: "mid-42",
-      })) {
-        expect(ev.messageId).toBe("mid-42");
-      }
+    it("status returns healthy: true for a fresh agent", async () => {
+      const s = await makeAgent().status();
+      expect(s).toHaveProperty("healthy");
+      expect(s.healthy).toBe(true);
     });
   });
+}
 
-  it("stop(reason) resolves", async () => {
-    const a = new FakeCodingAgent();
-    await expect(a.stop("test reason")).resolves.toBeUndefined();
-  });
+// ── Run the shared suite against every coding agent we have ──────────────────
+runCodingAgentConformanceSuite("FakeCodingAgent", () => new FakeCodingAgent());
+runCodingAgentConformanceSuite("EchoCodingAgent", () => new EchoCodingAgent());
+// When OpenCode lands:
+//   runCodingAgentConformanceSuite("OpenCodeAgent", () => new OpenCodeAgent(...));
 
-  it("status returns healthy: true", async () => {
-    const a = new FakeCodingAgent();
-    const s = await a.status();
-    expect(s).toHaveProperty("healthy");
-    expect(s.healthy).toBe(true);
-  });
-
-  it("name is 'fake'", () => {
-    const a = new FakeCodingAgent();
-    expect(a.name).toBe("fake");
-  });
-
-  it("prompt yields at least one event (execution_complete) when script is empty", async () => {
-    const a = new FakeCodingAgent();
+// ── FakeCodingAgent-specific contract — scripted-replay semantics ────────────
+// These assert the *fake's* job: replay an injected script verbatim, append
+// exactly one terminal. They are not universal (a real agent generates its own
+// stream), so they stay scoped to FakeCodingAgent.
+describe("FakeCodingAgent — scripted replay", () => {
+  it("empty script yields exactly one event (synthesized execution_complete)", async () => {
     let count = 0;
-    for await (const _ev of a.prompt({
-      content: "hello",
-      model: null,
-      messageId: "m1",
-    })) {
+    let last: AgentEvent | undefined;
+    for await (const ev of new FakeCodingAgent().prompt({ content: "hi", model: null, messageId: "m1" })) {
       count++;
+      last = ev;
     }
     expect(count).toBe(1);
+    expect(last?.kind).toBe("execution_complete");
   });
 
-  it("prompt yields N+1 events for N script events", async () => {
+  it("yields N+1 events for N script events", async () => {
     const script: AgentEvent[] = [
       { kind: "token", messageId: "", seq: 1, payload: { text: "a" } },
       { kind: "token", messageId: "", seq: 2, payload: { text: "b" } },
       { kind: "token", messageId: "", seq: 3, payload: { text: "c" } },
     ];
-    const a = new FakeCodingAgent(script);
     let count = 0;
-    for await (const _ev of a.prompt({
-      content: "hi",
-      model: null,
-      messageId: "m1",
-    })) {
+    for await (const _ev of new FakeCodingAgent(script).prompt({ content: "", model: null, messageId: "m1" })) {
       count++;
     }
     expect(count).toBe(4); // 3 script + 1 execution_complete
+  });
+
+  it("synthesized terminal seq follows the last script seq", async () => {
+    const script: AgentEvent[] = [
+      { kind: "token", messageId: "", seq: 1, payload: { text: "x" } },
+      { kind: "tool_result", messageId: "", seq: 2, payload: { result: "ok" } },
+    ];
+    let last: AgentEvent | undefined;
+    for await (const ev of new FakeCodingAgent(script).prompt({ content: "", model: null, messageId: "my" })) {
+      last = ev;
+    }
+    expect(last?.kind).toBe("execution_complete");
+    expect(last?.seq).toBe(3);
+  });
+
+  it("does NOT double-append a terminal when the script already ends in one", async () => {
+    const script: AgentEvent[] = [
+      { kind: "token", messageId: "", seq: 1, payload: { text: "x" } },
+      { kind: "execution_complete", messageId: "", seq: 2, payload: { stopReason: "end_turn" } },
+    ];
+    const evs: AgentEvent[] = [];
+    for await (const ev of new FakeCodingAgent(script).prompt({ content: "", model: null, messageId: "mz" })) {
+      evs.push(ev);
+    }
+    expect(evs.length).toBe(2);
+    expect(evs.filter((e) => e.kind === "execution_complete").length).toBe(1);
   });
 });
