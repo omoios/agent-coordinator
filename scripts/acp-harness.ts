@@ -13,13 +13,8 @@
  * every ACP agent: initialize → session/new → session/prompt → session/update* →
  * result.
  */
-import {
-  AcpAgent,
-  spawnAcpTransport,
-  tapAcpTransport,
-  type AcpFrameTap,
-} from "../src/lib/agent/acp-agent";
-import { ACP_AGENTS, resolveAcpAgent } from "../src/lib/agent/acp-registry";
+import { type AcpFrameTap } from "../src/lib/agent/acp-agent";
+import { ACP_AGENTS, buildAcpAgent, resolveAcpAgent } from "../src/lib/agent/acp-registry";
 
 interface Args {
   selector?: string;
@@ -27,6 +22,7 @@ interface Args {
   prompt: string;
   list: boolean;
   compact: boolean;
+  model?: string;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -36,6 +32,7 @@ function parseArgs(argv: string[]): Args {
     if (a === "--list") out.list = true;
     else if (a === "--compact") out.compact = true;
     else if (a === "--cmd") out.cmd = argv[++i];
+    else if (a === "--model") out.model = argv[++i];
     else if (a === "--prompt") out.prompt = argv[++i];
     else if (!a.startsWith("--") && !out.selector) out.selector = a;
   }
@@ -88,11 +85,7 @@ async function main() {
 
   console.log(`═══ ACP harness → ${spec.command} ${spec.args.join(" ")}  (cwd ${cwd}) ═══`);
 
-  const agent = new AcpAgent({
-    name: `${spec.command}-acp`,
-    cwd,
-    transport: tapAcpTransport(spawnAcpTransport(spec.command, spec.args, cwd), makeTap(args.compact)),
-  });
+  const agent = buildAcpAgent(spec, { cwd, model: args.model, tap: makeTap(args.compact) });
 
   // startSession → initialize + session/new (tapped); the handle is ignored by AcpAgent.
   await agent.startSession({ provider: "harness", sandboxId: "harness", providerObjectId: "harness" });

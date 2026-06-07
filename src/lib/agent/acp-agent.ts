@@ -116,6 +116,19 @@ export interface AcpAgentDeps {
   policy?: Partial<AcpClientPolicy>;
   /** Optional mapping override for agent-specific session/update shapes. */
   mapUpdate?: MapUpdate;
+  /**
+   * ACP auth method to invoke between `initialize` and `newSession`. Some agents
+   * (e.g. omp) only load their provider credentials after an explicit
+   * `authenticate`; others (opencode) load lazily and need none. Only called if
+   * the agent actually advertises this id in its initialize response.
+   */
+  authMethodId?: string;
+  /**
+   * Model id to select via `setSessionConfigOption` after `newSession` — the
+   * same thing a GUI ACP client (Zed) does from its model picker. Without it the
+   * agent falls back to its first-available model, which may have no credentials.
+   */
+  model?: string;
 }
 
 export class AcpAgent implements CodingAgent {
@@ -125,6 +138,8 @@ export class AcpAgent implements CodingAgent {
   readonly #cwd: string;
   readonly #policy: AcpClientPolicy;
   readonly #mapUpdate: MapUpdate;
+  readonly #authMethodId?: string;
+  readonly #model?: string;
 
   #conn?: acp.ClientSideConnection;
   #dispose?: () => void;
@@ -137,6 +152,8 @@ export class AcpAgent implements CodingAgent {
     this.#cwd = deps.cwd;
     this.#policy = { ...DEFAULT_POLICY, ...deps.policy };
     this.#mapUpdate = deps.mapUpdate ?? mapAcpSessionUpdate;
+    this.#authMethodId = deps.authMethodId;
+    this.#model = deps.model;
   }
 
   async startSession(_handle: SandboxHandle): Promise<{ agentSessionId: string }> {
@@ -171,12 +188,26 @@ export class AcpAgent implements CodingAgent {
     };
 
     this.#conn = new acp.ClientSideConnection(() => client, conn.stream);
-    await this.#conn.initialize({
+    const initRes = await this.#conn.initialize({
       protocolVersion: acp.PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: this.#policy.fs, writeTextFile: this.#policy.fs } },
     });
+    // Authenticate only when configured AND advertised — loads provider creds for
+    // agents that gate the model behind it (omp), no-op for those that don't.
+    if (this.#authMethodId && initRes.authMethods?.some((m) => m.id === this.#authMethodId)) {
+      await this.#conn.authenticate({ methodId: this.#authMethodId });
+    }
     const res = await this.#conn.newSession({ cwd: this.#cwd, mcpServers: [] });
     this.#sessionId = res.sessionId;
+    // Select the model (Zed does this from its picker). Config id "model" is the
+    // ACP convention; without it the agent uses its first-available default.
+    if (this.#model) {
+      await this.#conn.setSessionConfigOption({
+        sessionId: res.sessionId,
+        configId: "model",
+        value: this.#model,
+      });
+    }
     return { agentSessionId: res.sessionId };
   }
 

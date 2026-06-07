@@ -7,17 +7,16 @@
  *   SANDBOX_ID=… SESSION_ID=… SANDBOX_AUTH_TOKEN=… CONTROL_PLANE_URL=ws://… \
  *     npx tsx scripts/local-acp-sandbox-runtime.ts
  *
- * Agent = opencode over ACP (stdio) — the real agent, local-only proof.
- * The ACP router replaces the bridge-protocol LocalSandboxBridge entirely.
- *
- * Swap the agent (any CodingAgent) without touching the transport or router:
- *   openCodeAcpAgent  →  real opencode over stdio ACP
- *   EchoCodingAgent   →  echo for controller-mode dev
- *   FakeCodingAgent   →  scripted for tests
- *   OpenCodeAgent     →  HTTP/SSE to opencode serve
+ * Agent defaults to `omp acp` (the primary), selected via the registry. Swap with
+ * env: ACP_AGENT=<name|"bin args"> and ACP_MODEL=<model-id>. The ACP router +
+ * transport are agent-agnostic, so any ACP CodingAgent drops in unchanged.
  */
 
-import { openCodeAcpAgent } from "../src/lib/agent/opencode-acp-agent";
+import {
+  DEFAULT_ACP_AGENT,
+  buildAcpAgent,
+  resolveAcpAgent,
+} from "../src/lib/agent/acp-registry";
 import { WsFrameTransport } from "../src/lib/sandbox/local-bridge/ws-frame-transport";
 import { DurableFrameTransport } from "../src/lib/sandbox/local-bridge/frame-transport";
 import { acpIsCritical } from "../src/lib/sandbox/local-bridge/acp-criticality";
@@ -30,7 +29,11 @@ import {
 
 async function main(): Promise<void> {
   const identity = readSandboxIdentity();
-  const agent = openCodeAcpAgent({ cwd: process.cwd() });
+  const selector = process.env.ACP_AGENT ?? DEFAULT_ACP_AGENT;
+  const agent = buildAcpAgent(resolveAcpAgent(selector), {
+    cwd: process.cwd(),
+    model: process.env.ACP_MODEL, // undefined → registry default (omp → opencode-go/glm-5)
+  });
 
   // Dial the control plane sandbox endpoint over WS, wrapped for durability.
   const url = `${identity.controlPlaneUrl}/api/sessions/${identity.sessionId}/ws?type=sandbox`;
