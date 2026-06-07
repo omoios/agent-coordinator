@@ -43,3 +43,4 @@ scripts/*
 !scripts/cf-logs.ts
 !scripts/generate-sdk-contracts.ts
 !scripts/check-composition-root.ts
+!scripts/check-single-transport.ts

@@ -63,14 +63,14 @@ export const PORT_REGISTRY: readonly PortEntry[] = [
     port: "EventSink",
     plane: "coordination",
     fakeAdapter: "MemoryEventSink",
-    realAdapters: ["SqlEventSink", "PgEventSink"],
+    realAdapters: ["SqlEventSink", "PgEventSink", "DoEventBroadcaster"],
     faults: ["duplicate-run-seq", "non-monotonic-seq", "oversized-payload"],
   },
   {
     port: "TransportChannel",
     plane: "coordination",
     fakeAdapter: "InProcessChannel",
-    realAdapters: ["WebSocketChannel", "SsePostChannel"],
+    realAdapters: ["DoWebSocketChannel", "SsePostChannel"],
     faults: ["disconnection", "reconnection-replay", "fatal-handshake", "buffer-overflow-eviction", "out-of-order", "duplicate-critical"],
   },
   // ── Execution ───────────────────────────────────────────────────────────
@@ -79,7 +79,7 @@ export const PORT_REGISTRY: readonly PortEntry[] = [
     plane: "execution",
     standard: "Daytona-shape",
     fakeAdapter: "FakeProvider",
-    realAdapters: ["ModalProvider", "DaytonaProvider", "LocalDockerProvider"],
+    realAdapters: ["ModalProvider", "DaytonaProvider", "LocalProvider", "LocalProcessProvider"],
     faults: ["spawn-failure", "idle-kill", "oom", "tunnel-not-ready", "snapshot-gc"],
   },
   {
@@ -87,8 +87,19 @@ export const PORT_REGISTRY: readonly PortEntry[] = [
     plane: "execution",
     standard: "ACP",
     fakeAdapter: "FakeCodingAgent",
-    realAdapters: ["OpenCodeAgent", "DirectLlmAgent"],
+    realAdapters: ["OpenCodeAgent", "OpenCodeAcpAgent", "EchoCodingAgent", "DirectLlmAgent"],
     faults: ["model-error-mid-stream", "never-idle-hang", "garbled-update", "schema-drift"],
+  },
+  {
+    // The sandbox-side bridge: dials the control plane, hosts a CodingAgent, pumps
+    // commands↔events with buffer/ack/reconnect. SWAP CONTRACT = the wire protocol
+    // (bridge-protocol.generated.ts), shared cross-language. Two real adapters:
+    // LocalSandboxBridge (TS) + PythonBridge (bridge.py). Epic-04 S2.
+    port: "SandboxBridge",
+    plane: "execution",
+    fakeAdapter: "FakeBridge",
+    realAdapters: ["LocalSandboxBridge", "PythonBridge"],
+    faults: ["reconnect-event-loss", "duplicate-critical", "fatal-handshake", "never-ack", "buffer-overflow"],
   },
   {
     port: "ToolPort",
@@ -104,7 +115,7 @@ export const PORT_REGISTRY: readonly PortEntry[] = [
     plane: "resource",
     standard: "OpenAI-shape",
     fakeAdapter: "FakeGateway",
-    realAdapters: ["LiteLLMGateway", "DirectProviderGateway"],
+    realAdapters: ["LiteLLMGateway", "BifrostGateway", "DirectProviderGateway"],
     faults: ["rate-limit-429", "provider-auth-401", "quota-exhausted", "model-not-routed", "context-length-exceeded"],
   },
   {
@@ -154,8 +165,8 @@ export const PORT_REGISTRY: readonly PortEntry[] = [
   },
 ] as const;
 
-/** Count of FUNCTIONAL ports here (15). NOTE: port-catalog.md §2's table also
- *  lists 15 but composes it differently — it counts the Conformance-Registry
- *  meta-layer as a row and folds Session-State + Event-Log into one; this
- *  registry excludes the meta-layer and splits them. Same number, different set. */
+/** Count of FUNCTIONAL ports here (16 as of Epic-04: the 15-port set + SandboxBridge,
+ *  added for the local-process cutover). NOTE: port-catalog.md §2's table predates
+ *  SandboxBridge and composes its 15 differently (counts the Conformance-Registry
+ *  meta-layer, folds Session-State + Event-Log) — reconcile the doc when convenient. */
 export const PORT_COUNT = PORT_REGISTRY.length;
