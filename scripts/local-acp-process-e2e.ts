@@ -1,20 +1,23 @@
 /**
- * LOCAL-PROCESS ACP SANDBOX — the full local stack over PURE ACP, real opencode.
+ * LOCAL-PROCESS ACP SANDBOX — the full local stack over PURE ACP, real agent.
  *
  *   npx tsx scripts/local-acp-process-e2e.ts
+ *   ACP_AGENT=opencode ACP_MODEL=… npx tsx scripts/local-acp-process-e2e.ts
  *
  * Proves end-to-end, zero cloud:
  *   AcpControlPlane (node WS server, the DO's local twin)
  *     ⇄ real WS ⇄
  *   LocalProcessProvider → spawns scripts/local-acp-sandbox-runtime.ts
- *     → real `opencode acp` behind AcpRouter over a DurableFrameTransport
+ *     → real ACP agent (omp by default; ACP_AGENT/ACP_MODEL override) behind
+ *       AcpRouter over a DurableFrameTransport
  *
- * The control plane runs initialize → newSession → prompt over ACP; the real
- * model's tokens stream back as broadcast events. Then a mid-run socket drop is
- * absorbed (the sandbox re-dials, the CP rebinds) and a second prompt completes.
+ * The control plane runs initialize → authenticate → newSession → set model →
+ * prompt over ACP; the real model's tokens stream back as broadcast events. Then
+ * a mid-run socket drop is absorbed (the sandbox re-dials, the CP rebinds) and a
+ * second prompt completes.
  *
  * This is the ACP analogue of local-process-sandbox-e2e.ts (bridge protocol).
- * Opt-in (needs the `opencode` binary); not part of `npm test`.
+ * Opt-in (needs the agent binary on PATH); not part of `npm test`.
  */
 import { fileURLToPath } from "node:url";
 import { AcpControlPlane } from "../src/lib/sandbox/local-bridge/acp-control-plane";
@@ -50,13 +53,15 @@ function delay(ms: number): Promise<void> {
 }
 
 async function main() {
-  console.log("== LOCAL-PROCESS ACP SANDBOX — pure ACP, real opencode ==\n");
+  const agentName = process.env.ACP_AGENT ?? "omp";
+  const modelName = process.env.ACP_MODEL ?? "(registry default)";
+  console.log(`== LOCAL-PROCESS ACP SANDBOX — pure ACP, real agent: ${agentName} / model ${modelName} ==\n`);
 
   const cp = await AcpControlPlane.start();
   const prov = cp.provisionSandbox();
   stage("control plane", `up at ${prov.controlPlaneUrl}; provisioned ${prov.sandboxId.slice(0, 12)}…`);
 
-  // Spawn the sandbox running the ACP runtime (real opencode acp).
+  // Spawn the sandbox running the ACP runtime (real ACP agent — omp by default).
   const provider = new LocalProcessProvider({
     controlPlaneUrl: prov.controlPlaneUrl,
     args: [ACP_RUNTIME_SCRIPT],
@@ -99,7 +104,7 @@ async function main() {
     await provider.stop(handle);
     stage("cleanup", "provider.stop → agent + process exited");
 
-    console.log("\nLOCAL-PROCESS ACP SANDBOX OK — pure ACP, real opencode, reconnect-resume proven.");
+    console.log("\nLOCAL-PROCESS ACP SANDBOX OK — pure ACP, real agent, reconnect-resume proven.");
   } finally {
     await provider.destroy?.({ provider: "local-process", sandboxId: prov.sandboxId, providerObjectId: prov.sandboxId }).catch(() => {});
     await cp.close();
