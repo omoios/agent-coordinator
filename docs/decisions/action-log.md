@@ -5,6 +5,29 @@
 > decisions go to ADRs, this records *actions*.
 
 
+## 2026-06-07 — T2 disruption gate IN PROGRESS (verified state before building)
+
+- **Verified, not assumed:** T2-core landed last session (`e59bd24`) = ACP mode flows through
+  the **real SessionDO** but is driven by an **in-DO echo router over an in-memory link** — no
+  real sandbox WebSocket. `controller-mode-acp-do.test.ts` proves only the *no-sandbox* path.
+- **What is NOT built (confirmed by grep, committed + untracked):** no `feed`/`rebind`/
+  `notifyClose`/`#acpTransport` wiring in `session-do.ts`; no `createAcpDoSandboxRuntime`; no
+  disruption test that drops a real sandbox WS mid-run. `cf-ws-frame-transport.test.ts` tests
+  `rebind` only in isolation, not through the DO. `downloads/architecture_diagnostics.zip` has
+  no ACP/transport files (it's diagnostics). Git tree clean.
+- **Active slice (Kevin picked "Finish T2 disruption gate"):** wire a sandbox-backed ACP
+  runtime into the DO so a real (droppable) sandbox WS feeds `CfWsFrameTransport.feed`, with
+  `rebind` on reconnect + `notifyClose` on drop — all behind `isAcpMode()` (prod path
+  untouched). Gate-first: a RED disruption test through the **real DO** — fake sandbox echoes
+  `[SANDBOX]…` (discriminates the sandbox path from the in-DO echo), drops mid-run, reconnects,
+  asserts ≥1 token + **exactly one** `execution_complete` (durable dedup) + run completes. On
+  the naive `cfWsToStream` it would hang/fail; on the durable transport it survives.
+- **Plan:** (1) refine `CfWsFrameTransport` so `connect()` awaits a `rebind` after `notifyClose`
+  clears the socket (makes DO-side outbound re-flush to the new socket); (2) add
+  `createAcpDoSandboxRuntime` (AcpClient over an injected durable transport, no in-DO router);
+  (3) wire upgrade/message/close in `session-do.ts` for acp+sandbox; (4) the RED→green gate.
+  Commit in small steps so it's recoverable from `git log` post-compaction.
+
 ## 2026-06-06 (later) — S2 review + P1 regression fix (silent data-loss)
 
 - **Ran an independent `reviewer` pass on the S2 wiring before declaring done** (owner asked for a completeness review). It caught a **P1 silent-data-loss regression** the green tests missed: the first `CompositeDurableSink` persisted only to the durable `agent_run_events` and broadcast — it **dropped the `persist` leg**, so controller agent events (token/tool_call/step_finish/execution_complete) stopped landing in the legacy `events` table. Both readers of that table silently lost them: `buildRunRecord` (the Postgres run-log flush that "survives DO reclamation", session-do.ts:1335) and `getMessageEvents` (`GET /api/sessions/:id/messages/:messageId/events`, session-do.ts:1532). This regressed S1 (`DoEventBroadcaster` persisted) — the broadcast stream was unaffected, so it was invisible to the existing tests.
