@@ -12,8 +12,6 @@ import Roadmap from "./pages/Roadmap";
 import SprintDetail from "./pages/SprintDetail";
 import CodeMap from "./pages/CodeMap";
 import Logging from "./pages/Logging";
-import SystemStatus from "./pages/SystemStatus";
-import Inspector from "./pages/Inspector";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
@@ -28,8 +26,6 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <Route path="roadmap/:sprint" element={<SprintDetail />} />
           <Route path="code-map" element={<CodeMap />} />
           <Route path="logging" element={<Logging />} />
-          <Route path="system-status" element={<SystemStatus />} />
-          <Route path="inspector" element={<Inspector />} />
         </Route>
       </Routes>
     </HashRouter>
