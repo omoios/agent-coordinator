@@ -15,6 +15,7 @@ import {
 } from "../../src/lib/sandbox/local-bridge/frame-transport";
 import { acpIsCritical } from "../../src/lib/sandbox/local-bridge/acp-criticality";
 import { durableAcpStream } from "../../src/lib/sandbox/local-bridge/durable-acp-stream";
+import { AcpAgent, type AcpTransport } from "../../src/lib/agent/acp-agent";
 
 // ── In-memory bidirectional frame link (same pattern as acp-over-durable) ──────
 
@@ -103,6 +104,58 @@ describe("userId threads through ACP PromptRequest._meta", () => {
 
     await client.prompt(sessionId, { prompt: [{ type: "text", text: "hi" }] });
 
+    expect(captured).toBeUndefined();
+  });
+});
+
+// ── Step 2: through our actual AcpAgent (not a raw AcpClient) ──────────────────
+
+async function wireAgent(userId?: string): Promise<AcpAgent> {
+  const { a, b } = linkPair();
+
+  // Client side: an AcpTransport that hands AcpAgent the durable ACP stream.
+  const durableA = new DurableFrameTransport(a, { isCritical: acpIsCritical, sleep: async () => {} });
+  await durableA.connect();
+  const transport: AcpTransport = {
+    open: async () => ({ stream: durableAcpStream(durableA), dispose: () => {} }),
+  };
+
+  // Agent side: router whose runAgent records the _meta it was handed.
+  const durableB = new DurableFrameTransport(b, { isCritical: acpIsCritical, sleep: async () => {} });
+  await durableB.connect();
+  const router = createAcpRouter({
+    send: (msg) => void durableB.send(msg),
+    runAgent: async function* (input) {
+      captured = input.meta;
+      yield "ok";
+    },
+  });
+  durableB.onFrame((frame) => void router.handleMessage(frame));
+
+  return new AcpAgent({ name: "test-acp", cwd: "/workspace", userId, transport });
+}
+
+async function drainPrompt(agent: AcpAgent): Promise<string> {
+  let lastKind = "";
+  for await (const ev of agent.prompt({ content: "hi", model: null, messageId: "m1" })) {
+    lastKind = ev.kind;
+  }
+  return lastKind;
+}
+
+describe("userId threads through our AcpAgent (not just a raw client)", () => {
+  it("AcpAgent built with userId stamps _meta.userId → reaches runAgent", async () => {
+    const agent = await wireAgent("u_999");
+    await agent.startSession({ provider: "test", sandboxId: "s", providerObjectId: "s" });
+    const lastKind = await drainPrompt(agent);
+    expect(lastKind).toBe("execution_complete");
+    expect(captured).toEqual({ userId: "u_999" });
+  });
+
+  it("AcpAgent without userId → agent sees no _meta", async () => {
+    const agent = await wireAgent(undefined);
+    await agent.startSession({ provider: "test", sandboxId: "s", providerObjectId: "s" });
+    await drainPrompt(agent);
     expect(captured).toBeUndefined();
   });
 });

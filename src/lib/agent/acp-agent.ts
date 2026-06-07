@@ -129,6 +129,12 @@ export interface AcpAgentDeps {
    * agent falls back to its first-available model, which may have no credentials.
    */
   model?: string;
+  /**
+   * Run owner — stamped onto every prompt's ACP `_meta` as `{ userId }`. The
+   * control plane sets this from the authenticated principal; the agent never
+   * derives it. Absent → no `_meta` (no phantom identity).
+   */
+  userId?: string;
 }
 
 export class AcpAgent implements CodingAgent {
@@ -140,6 +146,7 @@ export class AcpAgent implements CodingAgent {
   readonly #mapUpdate: MapUpdate;
   readonly #authMethodId?: string;
   readonly #model?: string;
+  readonly #userId?: string;
 
   #conn?: acp.ClientSideConnection;
   #dispose?: () => void;
@@ -154,6 +161,7 @@ export class AcpAgent implements CodingAgent {
     this.#mapUpdate = deps.mapUpdate ?? mapAcpSessionUpdate;
     this.#authMethodId = deps.authMethodId;
     this.#model = deps.model;
+    this.#userId = deps.userId;
   }
 
   async startSession(_handle: SandboxHandle): Promise<{ agentSessionId: string }> {
@@ -239,7 +247,11 @@ export class AcpAgent implements CodingAgent {
     };
 
     conn
-      .prompt({ sessionId, prompt: [{ type: "text", text: input.content }] })
+      .prompt({
+        sessionId,
+        prompt: [{ type: "text", text: input.content }],
+        ...(this.#userId ? { _meta: { userId: this.#userId } } : {}),
+      })
       .then((res) => {
         push({
           kind: "execution_complete",
