@@ -42,6 +42,9 @@ jobs:
 
       - run: npm ci
 
+      - name: Build acp-client (file: dep — dist is gitignored)
+        run: npm run build --prefix packages/acp-client
+
       - name: Typecheck (tsc --noEmit)
         run: npm run typecheck
 

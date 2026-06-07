@@ -32,6 +32,7 @@ import { EventTypes } from "../schemas/platform-event";
 
 import type { DoAgentController } from "../lib/controller/controller-impl";
 import { buildControllerRuntime } from "../lib/controller/create-controller";
+import { createAcpDoRuntime, type AcpDoRuntime } from "../lib/controller/create-acp-do-runtime";
 import { createDoSqlExecutor } from "../lib/controller/do-sql-executor";
 import type { SqlExecutor } from "../lib/controller/sql-executor";
 import { DoSqliteSessionState } from "../lib/session/do-sqlite-session-state";
@@ -370,9 +371,18 @@ export class SessionDO implements DurableObject {
   // so a single test can drive controller mode without affecting the
   // whole vitest pool.
   #forceControllerMode = false;
+  // ACP mode (T2): the agent is driven via the REAL ACP stack (AcpClient over the
+  // durable transport). Gate/dev uses an in-DO echo router; prod swaps in a real
+  // sandbox WS. Flag-gated like controller mode; production path untouched.
+  #forceAcpMode = false;
+  #acpRuntime?: AcpDoRuntime;
 
   private isControllerMode(): boolean {
     return this.env.SANDBOX_RUNTIME === "controller" || this.#forceControllerMode;
+  }
+
+  private isAcpMode(): boolean {
+    return this.env.SANDBOX_RUNTIME === "acp" || this.#forceAcpMode;
   }
 
   // ── Keepalive (hibernation-safe) ──────────────────────────────────────────
@@ -1163,9 +1173,10 @@ export class SessionDO implements DurableObject {
               .json<{ mode?: string }>()
               .catch(() => ({}) as { mode?: string });
             this.#forceControllerMode = body.mode === "controller";
+            this.#forceAcpMode = body.mode === "acp";
             return new Response(JSON.stringify({
               success: true,
-              mode: this.#forceControllerMode ? "controller" : "modal",
+              mode: this.#forceAcpMode ? "acp" : this.#forceControllerMode ? "controller" : "modal",
             }), {
               headers: { "Content-Type": "application/json" },
             });
@@ -1907,6 +1918,50 @@ export class SessionDO implements DurableObject {
       this.processMessageQueue();
     }
   }
+  /** Build the ACP runtime once (survives hibernation by rebuild). */
+  async #ensureAcpRuntime(): Promise<AcpDoRuntime> {
+    this.#acpRuntime ??= await createAcpDoRuntime({
+      broadcast: (m) => this.broadcastToClients(m),
+      persist: (e) => this.persistEvent(e),
+    });
+    return this.#acpRuntime;
+  }
+
+  /**
+   * ACP prompt drain — mirrors #drainControllerPrompt but drives the real ACP
+   * stack. Tokens stream via the runtime's broadcast; the terminal is emitted
+   * here as an execution_complete sandbox_event (same path the sandbox uses).
+   */
+  async #drainAcpPrompt(messageId: string, content: string, _session: SessionInfo): Promise<void> {
+    try {
+      const runtime = await this.#ensureAcpRuntime();
+      this.log.info("acp.prompt.start", { message_id: messageId });
+      const { stopReason } = await runtime.prompt(messageId, content);
+
+      const event = { type: "execution_complete", success: true, stopReason, messageId };
+      this.persistEvent(event);
+      this.broadcastToClients({ type: "sandbox_event", event });
+
+      this.log.info("acp.prompt.complete", { message_id: messageId });
+      this.clearProcessingMessage();
+      this.reconcileSessionStatusAfterExecution(true);
+      this.broadcastToClients({ type: "processing_status", isProcessing: false, messageId });
+      this.ctx.waitUntil(this.flushRunToPostgres("completed"));
+      this.ctx.waitUntil(this.pushRunStatusChanged("completed", { messageId }));
+    } catch (err) {
+      this.log.error("acp.prompt.failed", {
+        message_id: messageId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      this.markMessageFailed(messageId, err instanceof Error ? err.message : "acp prompt failed");
+      this.broadcastToClients({ type: "execution_complete", success: false, reason: "error", messageId });
+      this.broadcastToClients({ type: "processing_status", isProcessing: false, messageId });
+      this.ctx.waitUntil(this.flushRunToPostgres("failed"));
+      this.ctx.waitUntil(this.pushRunStatusChanged("failed", { messageId }));
+      this.processMessageQueue();
+    }
+  }
+
   // ── FIFO Message Queue ──────────────────────────────────────────────────
 
   /**
@@ -1923,7 +1978,7 @@ export class SessionDO implements DurableObject {
     // Skip if no sandbox socket connected — unless in controller mode,
     // where the controller IS the sandbox and no WS is expected.
     let sandboxSockets: WebSocket[] = [];
-    if (!this.isControllerMode()) {
+    if (!this.isControllerMode() && !this.isAcpMode()) {
       sandboxSockets = this.ctx.getWebSockets("sandbox");
       if (sandboxSockets.length === 0) {
         return;
@@ -1980,6 +2035,16 @@ export class SessionDO implements DurableObject {
       this.ctx.waitUntil(
         this.#drainControllerPrompt(messageId, content, session),
       );
+      return;
+    }
+
+    // ── ACP-mode dispatch ─────────────────────────────────────────────
+    // Drive the prompt through the REAL ACP stack (AcpClient over the durable
+    // transport). Same broadcast/persist path; agent is the in-DO echo router
+    // (gate) or a real sandbox WS (prod).
+    if (this.isAcpMode() && session) {
+      this.log.info("acp.dispatch", { message_id: messageId, author_id: authorId });
+      this.ctx.waitUntil(this.#drainAcpPrompt(messageId, content, session));
       return;
     }
 
