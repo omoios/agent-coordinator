@@ -104,19 +104,34 @@ This is ADR-0004's "interface stable, adapter swappable."
 - Research-needed: RESEARCH — Modal lifecycle/snapshot/restore vs. live docs.
 - Depends on: S5 (LocalProvider).
 
-### S6 — Real CodingAgent adapter (OpenCode bridge)   [PLANNED]
-- 📐 Contracts: `CodingAgent.startSession/prompt/stop/status`; per-message `seq`;
+### S6 — Real CodingAgent adapter (OpenCode bridge)   [IN PROGRESS · ~80%]
+- 📐 Contracts: `CodingAgent.startSession/prompt/stop/status` (`src/lib/agent/coding-agent.ts`); per-message `seq`;
   bridge event shapes mirrored both sides (cross-file-sync).
-- 🟢 Green-line: `opencode-agent` conformance test (golden event sequence) +
-  fault test (mid-stream error, reconnect-resume from seq) green; bridge↔DO
-  parity test green.
+- 🟢 Green-line (proven): three real adapters behind the interface — `OpenCodeAgent`
+  (880-line HTTP/SSE, `src/lib/agent/opencode-agent.ts`), `AcpAgent` (generic ACP
+  to any agent binary, `src/lib/agent/acp-agent.ts`), `OpenCodeAcpAgent` (stdio
+  `opencode acp` preset, `src/lib/agent/opencode-acp-agent.ts`). Runner proof:
+  `scripts/opencode-acp-loop.ts` (real `opencode acp` → `LocalProvider` →
+  `DoAgentController` → real model token → `execution_complete`; ran green
+  2026-06-07). Contract test: `scripts/opencode-acp-conformance.ts` (opt-in Node —
+  child processes can't run in the Workers vitest pool). `LocalProcessProvider` +
+  `scripts/local-sandbox-runtime.ts` now spawn real opencode in isolated
+  sandboxes, dial back over a real WS, authenticate, and reach `ready`
+  (3 spawn/handshake bugs fixed `e0e6a7a`).
 - 🔴 Red-lines: bare model → provider `"unknown"`, never `"anthropic"`; bridge
   protocol changes land in BOTH `sandbox-runtime` and `processSandboxEvent`.
-- Parallel-safe: `src/lib/agent/opencode-agent.ts` + test (parallel); Python
-  bridge changes (separate package, parallel).
-- Research-needed: RESEARCH — OpenCode SSE shapes (use fixtures+golden, not
-  OpenAPI-pinned); ACP alignment.
-- Depends on: S1.
+- 🟡 Remaining: (1) `FakeControlPlane.prompt`/`promptThenDropMidStream` test-harness
+  methods for the reconnect-resume e2e in `scripts/local-process-sandbox-e2e.ts`;
+  (2) `LocalProcessProvider` conformance runner with real agent. The SSE bridge
+  adapter (`OpenCodeAgent`) still carries the 10-flake catalog
+  (`docs/design/coding-agent-seam/current-reality-and-flake-catalog.md`); the ACP
+  path is the primary developer path and bypasses most of them.
+- Parallel-safe: `src/lib/agent/opencode-agent.ts` + conformance runner (parallel);
+  Python bridge changes (separate package, parallel). Harness methods serialize on
+  `src/lib/sandbox/local-bridge/fake-control-plane.ts`.
+- Research-needed: RESOLVED (ACP over stdio, not SSE); the flake catalog still
+  relevant for the deployed SSE path but not blocking local-first.
+- Depends on: S1 (S5 for `LocalProcessProvider` path).
 
 ### S7 — Real Gateway adapter wired (LiteLLM)   [PLANNED]
 - 📐 Contracts: `Gateway` port + `AgentRunContract.model {gateway, baseUrl,
