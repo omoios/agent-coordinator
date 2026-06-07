@@ -61,4 +61,25 @@ describe("CfWsFrameTransport (DO side)", () => {
     expect(first.sent.length).toBe(1);
     expect(JSON.parse(second.sent[0])).toEqual({ n: 2 });
   });
+
+  it("re-flushes un-acked criticals onto the NEW socket after notifyClose → rebind", async () => {
+    const first = new FakeSocket();
+    const second = new FakeSocket();
+    const cf = new CfWsFrameTransport(first);
+    const durable = new DurableFrameTransport(cf, { isCritical: acpIsCritical, sleep: async () => {} });
+    await durable.connect();
+
+    await durable.send({ jsonrpc: "2.0", id: 7, result: {} }); // critical → tracked
+    expect(durable.pendingAcks).toBe(1);
+
+    // Drop: the durable wrapper reconnects, blocking on the next rebind (socket cleared).
+    cf.notifyClose(4000);
+    cf.rebind(second); // sandbox re-dialed → DO re-accepts
+    await new Promise((r) => setTimeout(r, 5)); // let the reconnect+flush settle
+
+    // The un-acked critical was re-sent on the NEW socket — not lost to the dead one.
+    const reflushed = second.sent.map((s) => JSON.parse(s)).find((e) => e.ackId);
+    expect(reflushed).toBeTruthy();
+    expect(reflushed.payload).toEqual({ jsonrpc: "2.0", id: 7, result: {} });
+  });
 });

@@ -22,18 +22,31 @@ export interface CfSocket {
 }
 
 export class CfWsFrameTransport implements FrameTransport {
-  #socket: CfSocket;
+  #socket?: CfSocket;
   #onFrame?: (frame: unknown) => void;
   #onClose?: (info: { code: number }) => void;
+  // Resolves the pending connect() the moment the sandbox re-dials (rebind).
+  #awaitRebind?: () => void;
 
   constructor(socket: CfSocket) {
     this.#socket = socket;
   }
 
+  /**
+   * Initial socket is already accepted by ctx.acceptWebSocket → resolve at once.
+   * On a RECONNECT, the wrapping `DurableFrameTransport` calls this again after a
+   * `notifyClose` cleared the socket — so block until the sandbox re-dials and the
+   * DO `rebind`s. That makes the durable wrapper re-flush its un-acked outbound
+   * onto the NEW socket (OD-4: the DO doesn't reconnect; it re-accepts).
+   */
   async connect(): Promise<void> {
-    /* server-side socket is already accepted by ctx.acceptWebSocket */
+    if (this.#socket) return;
+    await new Promise<void>((resolve) => {
+      this.#awaitRebind = resolve;
+    });
   }
   async send(frame: unknown): Promise<void> {
+    if (!this.#socket) throw new Error("cf-ws: no socket"); // keep criticals in #pending
     this.#socket.send(JSON.stringify(frame));
   }
   onFrame(handler: (frame: unknown) => void): void {
@@ -43,12 +56,14 @@ export class CfWsFrameTransport implements FrameTransport {
     this.#onClose = handler;
   }
   async close(): Promise<void> {
-    this.#socket.close(1000, "do-close");
+    this.#socket?.close(1000, "do-close");
   }
 
   /** Re-bind to a new socket after a sandbox reconnect (DO re-accept). */
   rebind(socket: CfSocket): void {
     this.#socket = socket;
+    this.#awaitRebind?.();
+    this.#awaitRebind = undefined;
   }
 
   /** The DO pumps one inbound message here from `webSocketMessage`. */
@@ -62,8 +77,12 @@ export class CfWsFrameTransport implements FrameTransport {
     this.#onFrame?.(frame);
   }
 
-  /** The DO calls this from `webSocketClose`. */
+  /**
+   * The DO calls this from `webSocketClose`. Clear the socket so the next
+   * `connect()` blocks until `rebind` — a dropped socket must not absorb sends.
+   */
   notifyClose(code: number): void {
+    this.#socket = undefined;
     this.#onClose?.({ code });
   }
 }
