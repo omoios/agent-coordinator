@@ -13,7 +13,9 @@ export default defineWorkersConfig(async () => {
 
   return {
     test: {
-      exclude: [...configDefaults.exclude, 'packages/**', '.sisyphus/**', 'tools/**'],
+      // test/node/** is the Node lane (real WS/child-process) — it runs via
+      // `npm run test:node` (vitest.node.config.ts), never the Workers pool.
+      exclude: [...configDefaults.exclude, 'packages/**', '.sisyphus/**', 'tools/**', 'test/node/**'],
       // Ensures the PG schema exists once before the suite (idempotent no-op
       // against an already-migrated DB). Runs in Node, not the worker isolate.
       globalSetup: ['./test/helpers/pg-global-setup.ts'],
