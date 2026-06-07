@@ -30,13 +30,43 @@
 > `docs/` precisely so it's harness-neutral and reachable from the AGENTS.md pointer. See
 > `learnings.md` L-009.
 
-Companion (already in repo):
-- `docs/design/architecture-retrospective/` — the recovered 7-file pack (system frame,
-  M1–M7 mistakes, principles, 14-port registry, conformance model, action sequence).
-  **The ADRs here cite that pack as their source.**
-- `docs/design/sandboxes-and-snapshots/` — the expanded design (decoupled-architecture,
-  port-catalog, testability, failure-modes).
-- `src/lib/ports/`, `test/ports/`, `test/integration/walking-skeleton.test.ts` — the code.
+## Map — where everything is (the scattered docs, by topic)
+
+The "why/approach" is in this packet. The depth is scattered across `docs/design/`. This map
+is the single index so you don't have to hunt. Start at the top; drop to a cluster on demand.
+
+**Start here (this packet, L1 truth):** `why-cutover.md` → `current-state.md` → `adr/` +
+`decision-log.md` → `learnings.md`. Parked-for-later work: `parked/`.
+
+**The why / retrospective** — `docs/design/architecture-retrospective/`:
+
+- `01-system-frame.md` (the two-plane shape) · `02-mistakes-and-root-causes.md` (M1–M7) ·
+  `03-learnings-and-principles.md` (what to do instead). The ADRs cite this pack.
+
+**Conformance / testing / faults / registry** (the "is it working" layer):
+
+- `docs/design/architecture-retrospective/05-testing-conformance-faults.md` — the conformance model
+- `docs/design/architecture-retrospective/04-port-registry.md` — the 14-port registry
+- `docs/design/architecture-retrospective/registry-governance.md` — how the registry is enforced
+- `docs/design/architecture-retrospective/verification-techniques.md` — how to verify a port
+- `docs/decisions/fault-catalog.md` — the load-bearing faults (the teeth), per port
+- `docs/design/sandboxes-and-snapshots/testability.md` — testability of the target design
+- **Code:** `src/lib/ports/` · `test/ports/conformance-registry.test.ts` ·
+  `test/integration/walking-skeleton.test.ts` · `test/integration/disruption.test.ts`
+
+**Target architecture / ports / the build ladder** — `docs/design/sandboxes-and-snapshots/`:
+
+- `decoupled-architecture.md` · `port-catalog.md` · `target-architecture.md` ·
+  `failure-modes.md` · `local-to-prod-playbook.md` (local→prod, the rung ladder of ADR-0006)
+
+**The big design pack (comprehensive TARGET spec — aspirational, not current code)** —
+`docs/design/background-agent-platform/` (numbered 00–14; see its `MANIFEST.md`). Subsystem
+designs: `llm-gateway/`, `secrets-and-environments/`, `event-log/`, `coding-agent-seam/`,
+`agent-workspace-ui/`, `security-designs/`, `postgres-litellm-environment/`.
+
+**As-built gap analysis / status:** `docs/design/agent-architecture-review/` (subsystem-map,
+gaps-and-risks) · `docs/gaps-and-issues/` (the living gap list + `details/`) ·
+`docs/handoff/` (session handoffs) · `docs/runbooks/` (scanning-errors, oauth).
 
 ## How to use it (for any agent, including future-me)
 

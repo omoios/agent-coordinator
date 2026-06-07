@@ -29,8 +29,9 @@ what is **actually built vs. planned**, the authoritative list is [`gaps-and-iss
 
 | Directory | Summary |
 |-----------|---------|
-| `adr/` | Architecture Decision Records |
-| `design/` | Design pack (background-agent-platform + agent-architecture-review) |
+| `decisions/` | **START HERE — the living source of truth for the hexagonal cutover.** `why-cutover.md` (why + what NOT to do) → `current-state.md` → `adr/`. Its `README.md` has the full **map of where every doc is**. |
+| `adr/` | Architecture Decision Records (legacy top-level; the active ADRs live in `decisions/adr/`) |
+| `design/` | Design pack + the recovered `architecture-retrospective/` (M1–M7, conformance model, port registry) |
 | `gaps-and-issues/` | **Catalog of all known gaps, missing backends, un-wired features, and architectural debt** — most actionable docs |
 | `handoff/` | Session handoff documents |
 | `references/` | Deep-dive reference docs (01–05: DO, spawn flow, bridge protocol, etc.) |
