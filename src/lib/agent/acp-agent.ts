@@ -58,6 +58,43 @@ export function spawnAcpTransport(command: string, args: string[], cwd: string):
   };
 }
 
+/** Observes every ACP JSON-RPC message crossing a transport, both directions. */
+export type AcpFrameTap = (
+  direction: "client→agent" | "agent→client",
+  message: unknown,
+) => void;
+
+/**
+ * Wrap a transport so every ACP JSON-RPC message is reported to `tap` as it
+ * crosses the wire, without mutating it. Pure pass-through (TransformStream each
+ * way) — the JSON-RPC inspector for any AcpTransport (spawn, socket, …).
+ */
+export function tapAcpTransport(inner: AcpTransport, tap: AcpFrameTap): AcpTransport {
+  return {
+    async open(): Promise<AcpConnection> {
+      const conn = await inner.open();
+      const outbound = new TransformStream<acp.AnyMessage, acp.AnyMessage>({
+        transform(chunk, controller) {
+          tap("client→agent", chunk);
+          controller.enqueue(chunk);
+        },
+      });
+      const inbound = new TransformStream<acp.AnyMessage, acp.AnyMessage>({
+        transform(chunk, controller) {
+          tap("agent→client", chunk);
+          controller.enqueue(chunk);
+        },
+      });
+      void outbound.readable.pipeTo(conn.stream.writable).catch(() => {});
+      void conn.stream.readable.pipeTo(inbound.writable).catch(() => {});
+      return {
+        stream: { readable: inbound.readable, writable: outbound.writable },
+        dispose: conn.dispose,
+      };
+    },
+  };
+}
+
 /** Composable Client-side behavior. */
 export interface AcpClientPolicy {
   /** Auto-approve tool-permission requests (autonomous server-side agent). */
