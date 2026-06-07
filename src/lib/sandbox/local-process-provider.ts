@@ -12,9 +12,9 @@
  * The process is INJECTED via `ProcessSpawner` so the conformance suite runs with
  * a fake (hermetic, no real processes) while the lifecycle test spawns for real.
  */
-import { join } from "node:path";
+import { join, dirname, isAbsolute } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { AgentRunContract } from "../../contracts/agent-run-contract";
@@ -28,6 +28,7 @@ import type {
   SnapshotReason,
   SnapshotRef,
 } from "./provider";
+import type { SandboxFiles } from "./sandbox-files";
 
 /**
  * Absolute path to the sandbox runtime entry, resolved from THIS module's
@@ -108,7 +109,7 @@ export interface LocalProcessProviderConfig {
   store?: SandboxStore;
 }
 
-export class LocalProcessProvider implements SandboxProvider {
+export class LocalProcessProvider implements SandboxProvider, SandboxFiles {
   readonly name = "local-process";
   readonly #inner: LocalProvider;
   readonly #spawner: ProcessSpawner;
@@ -189,12 +190,42 @@ export class LocalProcessProvider implements SandboxProvider {
     return { ...handle, provider: this.name };
   }
 
-  #spawnFor(handle: SandboxHandle, contract: AgentRunContract, opts: CreateOpts): void {
+  // ── SandboxFiles — on-the-fly file delivery into the sandbox temp dir ─────────
+
+  async putFile(handle: SandboxHandle, path: string, content: string): Promise<void> {
+    const abs = this.#resolveInWorkdir(handle.sandboxId, path);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content, "utf8");
+  }
+
+  async getFile(handle: SandboxHandle, path: string): Promise<string | null> {
+    const abs = this.#resolveInWorkdir(handle.sandboxId, path);
+    try {
+      return readFileSync(abs, "utf8");
+    } catch {
+      return null; // ENOENT (or any read failure) ⇒ "not present"
+    }
+  }
+
+  /** Per-sandbox working dir: `${workdirRoot}/${sandboxId}`. */
+  #workdir(sandboxId: string): string {
     const root = this.#cfg.workdirRoot ?? join(tmpdir(), "local-process-sandboxes");
+    return join(root, sandboxId);
+  }
+
+  /** Resolve a sandbox-relative path under the workdir; reject escapes. */
+  #resolveInWorkdir(sandboxId: string, path: string): string {
+    if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) {
+      throw new Error(`Unsafe sandbox path: ${JSON.stringify(path)}`);
+    }
+    return join(this.#workdir(sandboxId), path);
+  }
+
+  #spawnFor(handle: SandboxHandle, contract: AgentRunContract, opts: CreateOpts): void {
     const proc = this.#spawner.spawn({
       command: this.#cfg.command ?? "tsx",
       args: this.#cfg.args ?? [DEFAULT_RUNTIME_SCRIPT],
-      cwd: join(root, handle.sandboxId),
+      cwd: this.#workdir(handle.sandboxId),
       env: {
         SANDBOX_ID: handle.sandboxId,
         SESSION_ID: contract.runId, // run == session (1:1); S5 confirms the provisioning seam
