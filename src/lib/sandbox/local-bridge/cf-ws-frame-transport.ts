@@ -80,8 +80,14 @@ export class CfWsFrameTransport implements FrameTransport {
   /**
    * The DO calls this from `webSocketClose`. Clear the socket so the next
    * `connect()` blocks until `rebind` — a dropped socket must not absorb sends.
+   *
+   * `closed` guards the reconnect race: the sandbox's re-dial (`rebind`) can land
+   * BEFORE the old socket's close event. A `notifyClose` for an already-replaced
+   * socket must be IGNORED, or it would nuke the freshly-rebound one and hang the
+   * stream. Pass the closing socket from `webSocketClose` to opt into the guard.
    */
-  notifyClose(code: number): void {
+  notifyClose(code: number, closed?: CfSocket): void {
+    if (closed && closed !== this.#socket) return; // stale close for a replaced socket
     this.#socket = undefined;
     this.#onClose?.({ code });
   }
