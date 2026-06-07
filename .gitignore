@@ -34,18 +34,11 @@ coverage/
 dogfood-output/
 .a5c/runs/
 skills-lock.json
-# scripts/ is local-only by default; tracked dev-env + codegen scripts opt in.
-scripts/*
-!scripts/dev-local.ts
-!scripts/setup.ts
-!scripts/doctor.ts
-!scripts/db-reset.ts
-!scripts/cf-logs.ts
-!scripts/generate-sdk-contracts.ts
-!scripts/check-composition-root.ts
-!scripts/check-single-transport.ts
-!scripts/check-adapter-coverage.ts
-!scripts/check-architectural-rules.ts
+# scripts/ is TRACKED by default (gates, runtimes, tools). Only scratch is ignored:
+# name throwaway probes/spikes with these suffixes and they stay local.
+scripts/*-spike.*
+scripts/*-probe.*
+scripts/*.local.*
 
 # scratch/diagnostic artifacts (not source)
 downloads/
