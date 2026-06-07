@@ -82,6 +82,10 @@ export const RESERVED_SYSTEM_KEYS = new Set([
   // DROPPED here rather than leaking a literal __MODEL_DEFAULT__ var into every
   // sandbox the org spawns. (No system var supplies it, so it's simply removed.)
   "__MODEL_DEFAULT__",
+  // Authenticated run owner, injected at spawn from the session's actor_user_id
+  // (prod) / contract.principal.userId (local). RESERVED so a tenant secret can
+  // never spoof the run owner — the sandbox/agent NEVER derives userId.
+  "RUN_USER_ID",
 ]);
 
 /**
@@ -2780,6 +2784,7 @@ export class SessionDO implements DurableObject {
         REPO_OWNER: session.repo_owner,
         REPO_NAME: session.repo_name,
         PYTHONUNBUFFERED: "1",
+        ...(session.actor_user_id ? { RUN_USER_ID: session.actor_user_id } : {}),
       };
 
       // ── Model credential path (T5) ────────────────────────────────────────

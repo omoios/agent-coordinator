@@ -168,6 +168,9 @@ export const RESERVED_SYSTEM_KEYS = [
   // Internal control-plane preference (org default model), persisted as a
   // tenant_secret but dropped from sandbox env so it never leaks as a literal var.
   "__MODEL_DEFAULT__",
+  // Authenticated run owner, injected at spawn — RESERVED so a tenant secret can
+  // never spoof the run owner.
+  "RUN_USER_ID",
 ] as const;
 
 /**

@@ -200,6 +200,7 @@ export class LocalProcessProvider implements SandboxProvider {
         SESSION_ID: contract.runId, // run == session (1:1); S5 confirms the provisioning seam
         SANDBOX_AUTH_TOKEN: opts.sandboxAuthToken,
         CONTROL_PLANE_URL: this.#cfg.controlPlaneUrl,
+        ...(contract.principal?.userId ? { RUN_USER_ID: contract.principal.userId } : {}),
       },
     });
     this.#procs.set(handle.sandboxId, proc);

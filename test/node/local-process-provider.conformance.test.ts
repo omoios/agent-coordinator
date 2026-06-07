@@ -64,3 +64,39 @@ describe("LocalProcessProvider — real process lifecycle", () => {
     rmSync(root, { recursive: true, force: true });
   });
 });
+
+describe("LocalProcessProvider — RUN_USER_ID injection from contract.principal", () => {
+  // A spawner that records the env it was handed, so we can assert what the
+  // provider injects without spawning a real process.
+  function capturingSpawner(): { spawner: ProcessSpawner; lastEnv: () => Record<string, string> } {
+    let captured: Record<string, string> = {};
+    const spawner: ProcessSpawner = {
+      spawn(spec) {
+        captured = spec.env;
+        let resolveExit: (n: number) => void = () => {};
+        const exited = new Promise<number>((r) => {
+          resolveExit = r;
+        });
+        return { pid: 1, kill: () => resolveExit(0), cleanup: () => {}, exited };
+      },
+    };
+    return { spawner, lastEnv: () => captured };
+  }
+
+  it("injects RUN_USER_ID when contract.principal.userId is present", async () => {
+    const { spawner, lastEnv } = capturingSpawner();
+    const provider = new LocalProcessProvider({ controlPlaneUrl: "ws://unused", spawner });
+    await provider.create(
+      { ...MINIMAL_CONTRACT, principal: { userId: "u_42" } },
+      MINIMAL_OPTS,
+    );
+    expect(lastEnv().RUN_USER_ID).toBe("u_42");
+  });
+
+  it("omits RUN_USER_ID when contract has no principal", async () => {
+    const { spawner, lastEnv } = capturingSpawner();
+    const provider = new LocalProcessProvider({ controlPlaneUrl: "ws://unused", spawner });
+    await provider.create(MINIMAL_CONTRACT, MINIMAL_OPTS);
+    expect("RUN_USER_ID" in lastEnv()).toBe(false);
+  });
+});

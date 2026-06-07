@@ -43,6 +43,7 @@ function makeContract(runId: string) {
     model: { gateway: "litellm", baseUrl: "https://gateway.local", defaultRoute: "openai/gpt-4o", allowedRoutes: ["openai/gpt-4o"] },
     policy: { maxRuntimeSeconds: 3600, maxSpendCents: null },
     observability: { traceId: `trace-${runId}` },
+    principal: { userId: "u_local" },
   });
 }
 
