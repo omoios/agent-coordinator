@@ -44,7 +44,7 @@ This is ADR-0004's "interface stable, adapter swappable."
 - Research-needed: NO.
 - Depends on: none. *(Landed 2026-06-05.)*
 
-### S2 — Real EventSink adapter (DO SQLite, queryable seq)   [READY]
+### S2 — Real EventSink adapter (DO SQLite, queryable seq)   [DONE]
 - 📐 Contracts: `EventSink.append(runId, tenantId, event)` + `resumeFrom(runId)`;
   events append-only, monotonic `(runId, seq)`, duplicate seq rejected.
 - 🟢 Green-line: a `DoSqliteEventSink` conformance test (append→read in order,
@@ -55,9 +55,9 @@ This is ADR-0004's "interface stable, adapter swappable."
 - Parallel-safe: new `src/lib/controller/do-sqlite-event-sink.ts` + its test
   (parallel); one `initSchema()` edit in `session-do.ts` (serializes).
 - Research-needed: NO.
-- Depends on: S1.
+- Depends on: S1. *(Landed 2026-06-06 — `SqlEventSink`, commit `e6dccd8`.)*
 
-### S3 — Real SessionState port (DO SQLite)   [PLANNED]
+### S3 — Real SessionState port (DO SQLite)   [DONE]
 - 📐 Contracts: `SessionState` (the run/queue/sandbox_state the DO owns today,
   behind a port instead of inline `this.sql`).
 - 🟢 Green-line: `DoSqliteSessionState` conformance + fault test green; controller
@@ -67,9 +67,9 @@ This is ADR-0004's "interface stable, adapter swappable."
 - Parallel-safe: new file + test (parallel); `session-do.ts` wiring (serializes).
 - Research-needed: RESEARCH — confirm the minimal state surface the controller
   needs vs. what stays DO-private.
-- Depends on: S1.
+- Depends on: S1. *(Landed 2026-06-06 — `DoSqliteSessionState`, commit `d2d6877`.)*
 
-### S4 — Real WebSocketChannel port (client + sandbox hub)   [PLANNED]
+### S4 — Real WebSocketChannel port (client + sandbox hub)   [DONE]
 - 📐 Contracts: `Transport`/`WebSocketChannel` — the hibernation-safe WS hub
   (`ctx.acceptWebSocket`, ping/pong, broadcast) behind a port.
 - 🟢 Green-line: conformance test (broadcast reaches a connected client; ackId
@@ -80,19 +80,29 @@ This is ADR-0004's "interface stable, adapter swappable."
   `push_error`); bridge wire format identical (cross-file-sync rule).
 - Parallel-safe: new port file + test (parallel); `session-do.ts` (serializes).
 - Research-needed: RESEARCH — CF DO hibernation + WS observability facts vs. live docs.
-- Depends on: S1.
+- Depends on: S1. *(Landed 2026-06-07 — `DoWebSocketChannel`, commit `746176c`.)*
 
-### S5 — Real SandboxProvider adapter (Modal, behind the port)   [PLANNED]
-- 📐 Contracts: `SandboxProvider` 13-state lifecycle (create/start/snapshot/
-  restore/reattach/stop/destroy/getStatus) + heartbeat-loss protocol.
-- 🟢 Green-line: `ModalProvider` conformance test against the lifecycle FSM +
-  fault catalog (create fail, heartbeat lost, reattach fail → restore) green;
-  controller drives a real spawn through it in a gated integration test.
-- 🔴 Red-lines: WS-drops-on-snapshot invariant honored; reconnect window ≥ Modal
-  ceiling (~62s); no Modal specifics leak above the port.
-- Parallel-safe: `src/lib/sandbox/modal-provider.ts` + test (parallel).
-- Research-needed: RESEARCH — Modal lifecycle/snapshot/restore mechanics vs. live docs.
-- Depends on: S1; pairs with S3/S4 before the flip.
+### S5 — Real SandboxProvider adapter (LocalProvider, local-first)   [DONE]
+- 📐 Contracts: `SandboxProvider` 13-state lifecycle (create/restore/snapshot/
+  reattach/stop/destroy/getStatus + pause/resume/archive/fork/resize) behind a
+  pluggable `SandboxStore` seam (`MemorySandboxStore` for tests, `FsSandboxStore`
+  for local dev).
+- 🟢 Green-line: `LocalProvider` conformance + lifecycle test (20 tests) green
+  against the same FSM the `FakeProvider` passes; full suite green.
+- 🔴 Red-lines: identical lifecycle FSM to the fake; filesystem/in-memory only —
+  no DB, no cloud; `destroy` is hard teardown.
+- Parallel-safe: `src/lib/sandbox/local-provider.ts` + test (parallel).
+- Research-needed: NO.
+- Depends on: S1. *(Landed 2026-06-07, commit `3823880`. Layer 1 of 3: local →
+  sandbox → Modal, per ADR-0004 "local-disk adapter first" + PC-01.)*
+
+### S5-cloud — Real SandboxProvider adapter (Modal)   [PLANNED · demoted]
+- The original S5, demoted to a later cloud swap (PC-01): add the Modal adapter
+  behind the **same** `SandboxProvider` port AFTER the local-first loop is proven.
+  Same contract + fault catalog as LocalProvider; lifecycle/snapshot/restore +
+  heartbeat (reconnect window ≥ ~62s) and the WS-drops-on-snapshot invariant.
+- Research-needed: RESEARCH — Modal lifecycle/snapshot/restore vs. live docs.
+- Depends on: S5 (LocalProvider).
 
 ### S6 — Real CodingAgent adapter (OpenCode bridge)   [PLANNED]
 - 📐 Contracts: `CodingAgent.startSession/prompt/stop/status`; per-message `seq`;
@@ -134,9 +144,9 @@ This is ADR-0004's "interface stable, adapter swappable."
 
 ## Open plan-contracts (revisit, don't stall)
 
-- **PC-01:** Does S5 (real Modal) ship before S8, or do we flip on fakes→local
-  first (ADR-0004 "local-disk adapter first") and demote Modal to a later swap?
-  *Captured for decision — default: local/fake e2e flip first, Modal as S5 after.*
+- **PC-01:** ✅ RESOLVED — local-first flip first. **LocalProvider is S5** (landed
+  2026-06-07); **Modal is demoted to S5-cloud**, a later swap behind the same
+  `SandboxProvider` port once the local loop is proven (ADR-0004).
 - **PC-02:** Eviction loses the in-memory event log (controller `#runs`/sink not
   persisted). Acceptable until S2 lands a durable sink? *Default: yes, S2 closes it.*
 - **PC-03:** Do S6 (OpenCode) and S7 (LiteLLM) merge into one "real agent path"

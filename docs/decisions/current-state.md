@@ -1,7 +1,7 @@
 # Current state — where we are, where to pick up
 
 > **DRAFT — confirm.** Read this second (after `README.md`), before the code. Update it at
-> the end of every work session. Snapshot date: 2026-06-05.
+> the end of every work session. Snapshot date: 2026-06-07.
 
 ## The one-paragraph frame
 
@@ -29,15 +29,26 @@ infra — then grow it outward rung by rung (ADR-0006), swapping Modal off the c
   `test/bridge-protocol-parity.test.ts`.
 - **Design** — `docs/design/sandboxes-and-snapshots/` + the recovered retrospective at
   `docs/design/architecture-retrospective/`.
-- **Controller-mode bridgehead (W1b S1)** — `SANDBOX_RUNTIME=controller` through the real
-  SessionDO with fakes; `DoAgentController` wired in the DO. Committed.
-  `test/integration/controller-mode-do.test.ts` +
-  `test/integration/controller-mode-disruption-do.test.ts` green. ADR-0007 → Accepted.
+- **W1b cutover — S1–S5 landed** (controller mode through the real DO; real adapters
+  swapped one port at a time, each conformance + fault green):
+  - **S1** `SANDBOX_RUNTIME=controller` through the real SessionDO with fakes;
+    `DoAgentController` wired in the DO. `controller-mode-do.test.ts` +
+    `controller-mode-disruption-do.test.ts` green. ADR-0007 → Accepted.
+  - **S2** `SqlEventSink` — durable DO-SQLite EventSink, monotonic `(runId, seq)`,
+    broadcast preserved (`CompositeDurableSink`). Commit `e6dccd8`.
+  - **S3** `DoSqliteSessionState` over the `SqlExecutor` port + `DisruptingSessionState`
+    fault tests. Commits `d2d6877`/`be18f16`.
+  - **S4** `DoWebSocketChannel` over a `WebSocketHub` seam + shared `runChannelContract`
+    harness. Commit `746176c`.
+  - **S5** `LocalProvider` — filesystem/in-memory `SandboxProvider`, full 13-state FSM
+    (local-first; layer 1 of 3: local → sandbox → Modal). Commit `3823880`.
 
-## What's in the working tree, NOT committed
+## Committed this session (was "working tree")
 
-- `AGENTS.md` edits (uncommitted scratch).
-- **This packet** (`docs/decisions/`) + the recovered pack copy — all additive, untracked.
+- The decisions packet (`docs/decisions/`) incl. `why-cutover.md` + the doc map, the
+  recovered retrospective, the S2–S5 adapters, and the cutover-guide updates — all in git.
+- Parked for later: `docs/decisions/parked/auth-toggle.patch` (dev auth bypass, **out of
+  cutover scope** — see learnings L-010).
 
 ## The big shift this session
 
@@ -48,19 +59,18 @@ infra — then grow it outward rung by rung (ADR-0006), swapping Modal off the c
 - **Layered memory, repo docs authoritative**, cloud at most a mirror. (ADR-0005)
 
 
-## Where to pick up — NEXT SPRINT: S3 (Real SessionState port)
+## Where to pick up — S1–S5 DONE; next is the real agent path
 
-S1 (controller-mode bridgehead through real DO with fakes) landed 2026-06-05. S2 (Real
-EventSink — durable DO SQLite with monotonic `(runId, seq)`, broadcast preserved) landed
-2026-06-06. All controller seams proven via contract + disruption tests through the real
-SessionDO; ADR-0007 promoted to Accepted. The old numbered path (0–4) is superseded by the
-sprint plan in `docs/decisions/sprints/epic-01-w1b-cutover.md`.
+S1–S4 landed as planned; **S5 = `LocalProvider`** (local-first) landed 2026-06-07 — the
+original Modal-S5 is demoted to **S5-cloud**, a later swap behind the same port (ADR-0004,
+PC-01). All controller seams proven via contract + disruption tests through the real
+SessionDO. Plan + statuses: `sprints/epic-01-w1b-cutover.md`.
+**Remaining in E01:** S6 (Real CodingAgent — OpenCode; **the agent comes last**, after the
+plumbing is proven), S7 (Real Gateway — LiteLLM), S5-cloud (Modal, the cloud swap), then S8
+(the flip — delete the inline Modal path). Per the local-first ladder, the flip can run on
+the local loop before Modal is added.
 
-**Next: S3 — Real SessionState port** (DO SQLite with hibernate→wake round-trip).
-Then S4 (Real WebSocketChannel), S5–7 (real Modal, OpenCode, LiteLLM adapters), and
-finally S8 (the flip — delete inline Modal path).
-
-### Backlog (after S3–S4 land)
+### Backlog (after the cutover lands)
 - Fakes for cross-cutting ports without one (identity, blob, observability, metering).
 - Frontend reach (Phase D) — (c) from ADR-0007 follow-ups, deferred.
 
