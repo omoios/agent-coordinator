@@ -48,6 +48,7 @@
     "cutover:build": "cd docs/cutover-guide && npm run build"
   },
   "dependencies": {
+    "@agent-coordinator/acp-client": "file:packages/acp-client",
     "@agentclientprotocol/sdk": "^0.25.0",
     "@better-auth/api-key": "^1.6.9",
     "autumn-js": "^1.2.27",

@@ -46,3 +46,6 @@ scripts/*
 !scripts/check-single-transport.ts
 !scripts/check-adapter-coverage.ts
 !scripts/check-architectural-rules.ts
+
+# scratch/diagnostic artifacts (not source)
+downloads/
