@@ -16,6 +16,7 @@ const groups = [
     items: [
       { to: "/roadmap", ic: "▲", t: "Roadmap & sprints" },
       { to: "/code-map", ic: "❖", t: "Where to look" },
+      { to: "/traces", ic: "⊡", t: "Pipeline traces" },
       { to: "/logging", ic: "▤", t: "See what's happening" },
     ],
   },

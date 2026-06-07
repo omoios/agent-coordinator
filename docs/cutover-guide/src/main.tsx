@@ -12,6 +12,7 @@ import Roadmap from "./pages/Roadmap";
 import SprintDetail from "./pages/SprintDetail";
 import CodeMap from "./pages/CodeMap";
 import Logging from "./pages/Logging";
+import { TracesIndex, TraceDetail } from "./pages/Traces";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
@@ -26,6 +27,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <Route path="roadmap/:sprint" element={<SprintDetail />} />
           <Route path="code-map" element={<CodeMap />} />
           <Route path="logging" element={<Logging />} />
+          <Route path="traces" element={<TracesIndex />} />
+          <Route path="traces/:scenario" element={<TraceDetail />} />
         </Route>
       </Routes>
     </HashRouter>

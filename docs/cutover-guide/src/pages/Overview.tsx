@@ -49,20 +49,29 @@ export default function Overview() {
         <h2>Where things stand right now</h2>
         <Callout kind="ok" tag="Done · S1–S5">
           <p>
-            Five ports have real adapters behind them: EventSink (S2, SqlEventSink), SessionState
-            (S3, DoSqliteSessionState), Transport (S4, DoWebSocketChannel), and SandboxProvider
-            (S5, LocalProvider — layer 1 of 3). All gated behind{" "}
-            <code>SANDBOX_RUNTIME=controller</code>. Production untouched. 1135 tests green across
-            102 files. Adapter construction consolidated into one composition root with a
-            build-failing guard.
+            Four ports have real adapters built: EventSink (S2, SqlEventSink — wired) and
+            SessionState (S3, DoSqliteSessionState — wired); SandboxProvider (S5, LocalProvider —
+            built, but FakeProvider is still the controller-mode default) and Transport (S4,
+            DoWebSocketChannel — built, but InProcessChannel still fills the slot). The CodingAgent
+            is still the EchoCodingAgent stub (S6). All gated behind{" "}
+            <code>SANDBOX_RUNTIME=controller</code>; production untouched. 315 cutover-surface tests
+            green across 33 files (verified 2026-06-07). Adapter construction consolidated into one
+            composition root with a build-failing guard.
           </p>
         </Callout>
         <Callout kind="warn" tag="Next · S6">
           <p>
-            Real CodingAgent — replace the echo agent with the real OpenCode bridge behind the
-            CodingAgent port. Mock first, then one command at a time.
+            <strong>Real CodingAgent — OpenCode bridge.</strong> Hardest sprint. The bridge has no
+            interface — just 2105 lines of hardwired SSE consumption with 10 documented
+            silent-degradation flakes. Before any real agent runs, each flake gets a failing
+            conformance test (
+            <code>docs/design/coding-agent-seam/current-reality-and-flake-catalog.md</code>
+            ), then fixed. The gate engine is already in place: composition-root guard,
+            conformance registry, walking skeleton, disruption suite, bridge protocol parity,
+            handoff integrity check. 315 cutover-surface tests green.
           </p>
         </Callout>
+
       </section>
 
       <section>

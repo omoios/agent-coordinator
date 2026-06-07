@@ -1,5 +1,5 @@
 import { useParams, Link } from "react-router-dom";
-import { Badge, Callout, FileChip, PageNav } from "../components/ui";
+import { Badge, Callout, CodeBlock, FileChip, PageNav } from "../components/ui";
 import { SPRINTS, sprintBySlug } from "../data/sprints";
 
 const badgeKind = (s: string) => (s === "done" ? "done" : s === "next" ? "next" : "later") as
@@ -50,6 +50,21 @@ export default function SprintDetail() {
           <Callout kind="ok" tag="Done">
             <p>{sprint.whatWasDone}</p>
           </Callout>
+        </section>
+      )}
+
+      {(sprint.codeExample || sprint.codeExamples) && (
+        <section>
+          <h2>Code</h2>
+          {sprint.codeExample && (
+            <CodeBlock code={sprint.codeExample} file={sprint.codeFile} />
+          )}
+          {sprint.codeExamples?.map((ce, i) => (
+            <div key={i} style={{ marginBottom: 16 }}>
+              <h3>{ce.label}</h3>
+              <CodeBlock code={ce.code} file={ce.file} />
+            </div>
+          ))}
         </section>
       )}
 

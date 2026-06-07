@@ -31,6 +31,7 @@
     "void:build": "void build",
     "typecheck": "void prepare && tsc --noEmit",
     "check:composition-root": "node scripts/check-composition-root.ts",
+    "trace:capture": "vitest run test/acceptance/controller-acceptance --reporter=verbose > /tmp/trace-output.txt 2>&1 && node scripts/extract-trace-json.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage.enabled --coverage.provider=istanbul --coverage.include='src/**' --coverage.exclude='**/*.config.*' --coverage.exclude='**/*.d.ts' --coverage.exclude='test/**' --coverage.exclude='packages/**' --coverage.exclude='drizzle/**' --coverage.reporter=text-summary --coverage.reporter=html --coverage.reporter=json-summary --coverage.reportsDirectory=./coverage",
@@ -38,7 +39,9 @@
     "test-gen": "cd tools/test-gen && npx tsx scripts/orchestrate.ts",
     "test-gen:setup": "cd tools/test-gen && bash scripts/setup.sh",
     "logs": "node scripts/cf-logs.ts",
-    "generate:sdk": "tsx scripts/generate-sdk-contracts.ts"
+    "generate:sdk": "tsx scripts/generate-sdk-contracts.ts",
+    "cutover": "cd docs/cutover-guide && npm run dev",
+    "cutover:build": "cd docs/cutover-guide && npm run build"
   },
   "dependencies": {
     "@better-auth/api-key": "^1.6.9",

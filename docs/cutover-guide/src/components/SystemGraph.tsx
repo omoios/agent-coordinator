@@ -114,11 +114,11 @@ const nodes: Node<NodeData>[] = [
     blurb: "Maps each AgentEvent to a wire frame, persists it, and broadcasts it to the browser over the WebSocket.",
   }),
   N("rProv", 1200, 70, {
-    t: "ModalProvider",
-    s: "S5 — swap later",
+    t: "LocalProvider",
+    s: "S5 — built (not yet default)",
     kind: "real",
-    file: "src/lib/sandbox/modal-provider.ts",
-    blurb: "The real sandbox adapter. Becomes the default only after it passes the SAME contract + fault tests as the fake.",
+    file: "src/lib/sandbox/local-provider.ts",
+    blurb: "The first real sandbox adapter (filesystem/in-memory). Passes the SAME contract + fault tests as the fake; FakeProvider is still the controller-mode default. Modal/Daytona come later (S5-cloud).",
   }),
   N("rAgent", 1200, 210, {
     t: "OpenCodeAgent",
@@ -128,11 +128,11 @@ const nodes: Node<NodeData>[] = [
     blurb: "The real coding-agent adapter (OpenCode over the bridge). Same interface, swapped in at the composition root.",
   }),
   N("rSink", 1200, 350, {
-    t: "DO-SQLite sink",
-    s: "S2 — next",
+    t: "SqlEventSink",
+    s: "S2 — done (wired)",
     kind: "real",
-    file: "(epic-01 S2)",
-    blurb: "Durable event sink with a monotonic (runId, seq). The first fake → real swap on the roadmap.",
+    file: "src/lib/controller/sqlite-event-sink.ts",
+    blurb: "Durable event sink with a monotonic (runId, seq). Wired now via CompositeDurableSink alongside DoEventBroadcaster — the first fake → real swap, done.",
   }),
 ];
 
