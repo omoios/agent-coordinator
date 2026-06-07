@@ -46,12 +46,31 @@ interface SandboxState {
   connectCount: number;
 }
 
+// ── Return types for prompt/dropMidStream ──────────────────────────────────
+
+/** Normalized event with text + seq at top level (flattened from bridge payload). */
+export interface PromptEvent extends InboundEvent {
+  text?: string;   // extracted from payload.text for token events
+  seq?: number;    // run-monotonic sequence number
+}
+
+export interface PromptResult {
+  events: PromptEvent[];
+  messageId: string;
+}
+
+export interface DropMidStreamResult extends PromptResult {
+  reconnected: boolean;
+  droppedAfter: number;
+}
+
 export class FakeControlPlane {
   readonly #http: Server;
   readonly #wss: WebSocketServer;
   readonly #sandboxes = new Map<string, SandboxState>();
   #autoAck = true;
   #port = 0;
+  #lastProvisioned = "";
 
   private constructor() {
     this.#http = createServer();
@@ -94,6 +113,7 @@ export class FakeControlPlane {
     const sandboxId = `sb-${randomUUID()}`;
     const sessionId = randomUUID();
     const sandboxAuthToken = randomUUID() + randomUUID();
+    this.#lastProvisioned = sandboxId;
     this.#sandboxes.set(sandboxId, {
       tokenHash: sha256(sandboxAuthToken),
       sessionId,
@@ -104,6 +124,108 @@ export class FakeControlPlane {
     });
     return { sandboxId, sessionId, sandboxAuthToken, controlPlaneUrl: this.url };
   }
+
+  // ── prompt — send + drain to terminal ──────────────────────────────────────
+
+  /**
+   * Send a prompt through the bridge, collect every event until execution_complete.
+   *
+   * The LocalSandboxBridge already handles the `prompt` command (routes it to
+   * the CodingAgent and forwards every AgentEvent back via #forward). This method
+   * composes the existing send + waitForEvent + eventsFor into a single call.
+   *
+   * `sandboxId` defaults to the last provisioned sandbox (one-sandbox convenience).
+   */
+  async prompt(
+    text: string,
+    opts: { sandboxId?: string; timeoutMs?: number } = {},
+  ): Promise<PromptResult> {
+    const sandboxId = opts.sandboxId ?? this.#lastProvisioned;
+    const messageId = randomUUID();
+    const timeoutMs = opts.timeoutMs ?? 60_000;
+
+    const state = this.#sandboxes.get(sandboxId);
+    if (!state) throw new Error(`unknown sandbox ${sandboxId}`);
+    const startLen = state.events.length;
+
+    this.send(sandboxId, { type: "prompt", content: text, messageId });
+
+    await this.waitForEvent(
+      sandboxId,
+      (e) => e.type === "execution_complete" && e.messageId === messageId,
+      timeoutMs,
+    );
+
+    const raw = state.events.slice(startLen).filter((e) => e.messageId === messageId);
+    return { events: raw.map(normalizeEvent), messageId };
+  }
+
+  /**
+   * Send a prompt, drop the bridge WS partway through, await reconnect, then
+   * drain the remaining events through terminal. The caller asserts
+   * reconnect-resume invariants (zero-loss, zero-duplicate seq).
+   */
+  async promptThenDropMidStream(
+    text: string,
+    opts: {
+      dropAfterEvents: number;
+      reconnectWithinMs: number;
+      sandboxId?: string;
+      timeoutMs?: number;
+    },
+  ): Promise<DropMidStreamResult> {
+    const sandboxId = opts.sandboxId ?? this.#lastProvisioned;
+    const messageId = randomUUID();
+    const timeoutMs = opts.timeoutMs ?? 90_000;
+    const pollMs = 50;
+
+    const state = this.#sandboxes.get(sandboxId);
+    if (!state) throw new Error(`unknown sandbox ${sandboxId}`);
+    const startLen = state.events.length;
+
+    this.send(sandboxId, { type: "prompt", content: text, messageId });
+
+    // Wait for dropAfterEvents new events matching our messageId.
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const newEvents = state.events
+        .slice(startLen)
+        .filter((e) => e.messageId === messageId);
+      if (newEvents.length >= opts.dropAfterEvents) break;
+      if (Date.now() > deadline)
+        throw new Error(
+          `timeout waiting for ${opts.dropAfterEvents} events on ${sandboxId} (got ${newEvents.length})`,
+        );
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+
+    this.dropConnection(sandboxId);
+
+    let reconnected = false;
+    try {
+      await this.waitForReconnect(sandboxId, opts.reconnectWithinMs);
+      reconnected = true;
+    } catch {
+      /* caught by assertion on reconnected field */
+    }
+
+    if (reconnected) {
+      await this.waitForEvent(
+        sandboxId,
+        (e) => e.type === "execution_complete" && e.messageId === messageId,
+        timeoutMs,
+      );
+    }
+
+    const raw = state.events.slice(startLen).filter((e) => e.messageId === messageId);
+    return {
+      events: raw.map(normalizeEvent),
+      reconnected,
+      droppedAfter: opts.dropAfterEvents,
+      messageId,
+    };
+  }
+
 
   setAutoAck(on: boolean): void {
     this.#autoAck = on;
@@ -208,6 +330,14 @@ export class FakeControlPlane {
       (kind === "ready" ? state.readyResolvers : state.reconnectResolvers).push(wrapped);
     });
   }
+}
+
+/** Flatten bridge payload.text → top-level text for test assertion ergonomics. */
+function normalizeEvent(e: InboundEvent): PromptEvent {
+  const text = typeof (e as { payload?: { text?: unknown } }).payload?.text === "string"
+    ? (e as { payload?: { text?: string } }).payload!.text
+    : undefined;
+  return { ...e, text, seq: e.seq };
 }
 
 export const startFakeControlPlane = (opts?: { port?: number }): Promise<FakeControlPlane> =>

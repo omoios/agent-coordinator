@@ -30,6 +30,15 @@ export interface LocalRuntimeHandle {
 /** Wire agent + transport into a bridge and dial the control plane. Throws on a
  *  fatal handshake (the bridge bails instead of retrying). */
 export async function startLocalSandboxRuntime(cfg: LocalRuntimeConfig): Promise<LocalRuntimeHandle> {
+  // Open the agent session before the bridge starts accepting commands.
+  // AcpAgent.startSession opens the ACP transport; other agents may use the handle.
+  const handle = {
+    provider: "local-process",
+    sandboxId: cfg.identity.sandboxId,
+    providerObjectId: cfg.identity.sandboxId,
+  };
+  const { agentSessionId } = await cfg.agent.startSession(handle);
+
   const bridge = new LocalSandboxBridge(
     { agent: cfg.agent, transport: cfg.transport, identity: cfg.identity },
     cfg.bridgeOptions,
