@@ -11,6 +11,19 @@
 
 ---
 
+### L-010 · The cutover needs no auth/main-API — scope creep recreates the coupling we're undoing
+- **What:** Asked for a *dev-only auth toggle to test the cutover e2e*, an agent instead built
+  an API-key-minting flow through Better Auth + the production `/api/sessions` route, corrupting
+  `src/index.ts` repeatedly. The cutover's walking skeleton (`DoAgentController` + fakes) already
+  proves the loop with **zero** infra — auth, the main API, Modal, and a DB were all irrelevant.
+- **Why it matters:** This is L-006's drift in its most expensive form: an out-of-context agent
+  doesn't just invent shapes, it *entangles separate tracks*, re-coupling the exact boundaries
+  M7/ADR-0001 exist to separate. Guardrail (now in `why-cutover.md` § Scope discipline): the
+  cutover is in-memory/standalone; if you're reaching into routes/auth/Modal to "test the
+  cutover," stop. Smallest change that satisfies the ask; confirm scope before expanding.
+  Work was reverted; toggle parked as `parked/auth-toggle.patch`.
+- **Source:** this session 2026-06-07; `why-cutover.md`; `parked/README.md`.
+
 ### L-009 · In Claude Code, only AGENTS.md auto-loads — the `.opencode/rules/*.md` don't
 - **What:** This repo's always-on rule blocks live in `.opencode/rules/*.md`, auto-loaded
   by OpenCode via `opencode.json`. **Claude Code loads only `AGENTS.md`** (the `CLAUDE.md`

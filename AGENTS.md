@@ -180,8 +180,9 @@ Grounded in the code, prioritized. (See `.sisyphus/plans/server-modernization-pl
 ## Decisions packet — read FIRST when working on the architecture rewrite
 
 **`docs/decisions/` is the living source of truth** for the hexagonal rewrite (the move off
-super-coupled/Modal-hardwired toward ports-&-adapters). Read order: `docs/decisions/README.md`
-→ `current-state.md` → the relevant ADR — **before** touching code. The non-negotiable rules
+super-coupled/Modal-hardwired toward ports-&-adapters). Read order: `docs/decisions/why-cutover.md`
+(why we're doing this + what NOT to do) → `docs/decisions/README.md` → `current-state.md` → the
+relevant ADR — **before** touching code. The non-negotiable rules
 (staged in `docs/decisions/rules-for-agents.md`, graduating here as they harden):
 
 - **A port is a bundle**, not an interface: `(interface, ≥1 real adapter, 1 fake adapter, 1 contract test, 1 fault catalog)`. **DoD = passing contract + fault tests, never prose.**

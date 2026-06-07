@@ -14,6 +14,7 @@
 
 | File | Holds | Cadence |
 |---|---|---|
+| `why-cutover.md` | **Read first.** Why the cutover exists, the approach, and what NOT to do | rarely |
 | `README.md` (this) | The map + how to use the packet + the rules→AGENTS.md plan | rarely |
 | `decision-log.md` | Index of every ADR with status (Proposed / Accepted / Superseded) | per decision |
 | `adr/NNNN-*.md` | One Architecture Decision Record each: context → decision → consequences | per decision |
@@ -39,8 +40,8 @@ Companion (already in repo):
 
 ## How to use it (for any agent, including future-me)
 
-1. **Start here, then `current-state.md`.** Don't read the code first — read where we
-   decided to be.
+1. **Read `why-cutover.md` first, then `current-state.md`.** Don't read the code first —
+   read *why* we're doing this and what NOT to do, then where we are.
 2. **A decision is an ADR.** Small or large, if we *chose* something, it gets a numbered
    record. Cite the source (recovered pack item, git SHA, or "Kevin, <date>").
 3. **A port is a bundle**, never a bare interface:
