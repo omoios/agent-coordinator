@@ -3,9 +3,9 @@
 Canonical guide for every AI tool working in this repo (Claude Code, OpenCode, Omoi, …).
 `CLAUDE.md` is a **symlink to this file** — edit `AGENTS.md` only.
 
-> **How this is loaded.** This file is the always-on entry. The small **always-on safety
-> rules** live as separate blocks in `.opencode/rules/*.md` (OpenCode auto-loads them via
-> `opencode.json`; other tools read them when the trigger in the table below matches). The
+> **How this is loaded.** This file is the always-on entry. For navigation, start with
+> **[`CODEBASE_MAP.md`](CODEBASE_MAP.md)** — the layout map for the entire codebase.
+> The small **always-on safety rules** live as separate blocks in `.opencode/rules/*.md`
 > deep "why" is **not inlined** — it lives in `docs/references/01-…05.md` and the design
 > pack; load those on demand. Keep this file dense and lean.
 

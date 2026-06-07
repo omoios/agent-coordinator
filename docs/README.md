@@ -3,8 +3,9 @@
 Brief summaries of documents in this directory. When a new doc is added, add an
 entry here with a one-line description.
 
-**New here?** Read [`../REPOSITORY_SUMMARY.md`](../REPOSITORY_SUMMARY.md) (architecture overview) and
-[`../THE_STORY_OF_THIS_REPO.md`](../THE_STORY_OF_THIS_REPO.md) (history) at the repo root first. For
+**New here?** Start with [`../CODEBASE_MAP.md`](../CODEBASE_MAP.md) (navigation map for the entire codebase),
+then [`../REPOSITORY_SUMMARY.md`](../REPOSITORY_SUMMARY.md) (architecture overview) and
+[`../THE_STORY_OF_THIS_REPO.md`](../THE_STORY_OF_THIS_REPO.md) (history). For
 what is **actually built vs. planned**, the authoritative list is [`gaps-and-issues/`](./gaps-and-issues/).
 
 ---
@@ -34,7 +35,8 @@ what is **actually built vs. planned**, the authoritative list is [`gaps-and-iss
 | `design/` | Design pack + the recovered `architecture-retrospective/` (M1–M7, conformance model, port registry) |
 | `gaps-and-issues/` | **Catalog of all known gaps, missing backends, un-wired features, and architectural debt** — most actionable docs |
 | `handoff/` | Session handoff documents |
-| `references/` | Deep-dive reference docs (01–05: DO, spawn flow, bridge protocol, etc.) |
+| `references/` | Deep-dive reference docs (01–05: DO, spawn flow, bridge protocol, etc.) — [reading order](./references/README.md) |
+| `runbooks/` | Operational debugging procedures — [index](./runbooks/README.md) |
 | `upstream-reference/` | Upstream reference materials (vendored; different product/naming — not authoritative for this repo) |
 
 ---
