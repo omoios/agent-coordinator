@@ -223,6 +223,7 @@ export class AcpAgent implements CodingAgent {
     content: string;
     model: string | null;
     messageId: string;
+    meta?: Record<string, unknown>;
   }): AsyncIterable<AgentEvent> {
     const conn = this.#conn;
     const sessionId = this.#sessionId;
@@ -246,11 +247,17 @@ export class AcpAgent implements CodingAgent {
       if (ev) push(ev);
     };
 
+    // Per-turn sender identity (meta.userId) overrides the per-run owner (#userId)
+    // when stamping ACP _meta; absent both → no _meta (no phantom identity).
+    const turnUserId =
+      typeof input.meta?.userId === "string" ? input.meta.userId : undefined;
+    const effectiveUserId = turnUserId ?? this.#userId;
+
     conn
       .prompt({
         sessionId,
         prompt: [{ type: "text", text: input.content }],
-        ...(this.#userId ? { _meta: { userId: this.#userId } } : {}),
+        ...(effectiveUserId ? { _meta: { userId: effectiveUserId } } : {}),
       })
       .then((res) => {
         push({

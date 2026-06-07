@@ -16,6 +16,9 @@ import {
 import { acpIsCritical } from "../../src/lib/sandbox/local-bridge/acp-criticality";
 import { durableAcpStream } from "../../src/lib/sandbox/local-bridge/durable-acp-stream";
 import { AcpAgent, type AcpTransport } from "../../src/lib/agent/acp-agent";
+import { wrapCodingAgent } from "../../src/lib/sandbox/local-bridge/acp-sandbox-runtime";
+import type { AcpAgentInput } from "@agent-coordinator/acp-client";
+import type { AgentEvent, CodingAgent } from "../../src/lib/agent/coding-agent";
 
 // ── In-memory bidirectional frame link (same pattern as acp-over-durable) ──────
 
@@ -135,9 +138,14 @@ async function wireAgent(userId?: string): Promise<AcpAgent> {
   return new AcpAgent({ name: "test-acp", cwd: "/workspace", userId, transport });
 }
 
-async function drainPrompt(agent: AcpAgent): Promise<string> {
+async function drainPrompt(agent: AcpAgent, meta?: Record<string, unknown>): Promise<string> {
   let lastKind = "";
-  for await (const ev of agent.prompt({ content: "hi", model: null, messageId: "m1" })) {
+  for await (const ev of agent.prompt({
+    content: "hi",
+    model: null,
+    messageId: "m1",
+    ...(meta ? { meta } : {}),
+  })) {
     lastKind = ev.kind;
   }
   return lastKind;
@@ -157,5 +165,65 @@ describe("userId threads through our AcpAgent (not just a raw client)", () => {
     await agent.startSession({ provider: "test", sandboxId: "s", providerObjectId: "s" });
     await drainPrompt(agent);
     expect(captured).toBeUndefined();
+  });
+});
+
+// ── Step 3: per-turn sender identity overrides the per-run owner ────────────────
+
+describe("per-turn meta.userId overrides the per-run owner (AcpAgent.prompt)", () => {
+  it("prompt-time meta.userId wins over the constructor userId", async () => {
+    const agent = await wireAgent("u_run");
+    await agent.startSession({ provider: "test", sandboxId: "s", providerObjectId: "s" });
+    const lastKind = await drainPrompt(agent, { userId: "u_turn" });
+    expect(lastKind).toBe("execution_complete");
+    expect(captured).toEqual({ userId: "u_turn" });
+  });
+
+  it("prompt-time meta.userId works even without a per-run owner", async () => {
+    const agent = await wireAgent(undefined);
+    await agent.startSession({ provider: "test", sandboxId: "s", providerObjectId: "s" });
+    await drainPrompt(agent, { userId: "u_turn" });
+    expect(captured).toEqual({ userId: "u_turn" });
+  });
+
+  it("no per-turn meta → falls back to the per-run owner", async () => {
+    const agent = await wireAgent("u_run");
+    await agent.startSession({ provider: "test", sandboxId: "s", providerObjectId: "s" });
+    await drainPrompt(agent);
+    expect(captured).toEqual({ userId: "u_run" });
+  });
+});
+
+// ── The production seam: wrapCodingAgent must forward the router's per-turn meta ──
+
+describe("wrapCodingAgent forwards per-turn meta to the inner agent.prompt", () => {
+  it("hands the router's input.meta straight to agent.prompt", async () => {
+    let seen: Record<string, unknown> | undefined;
+    let sawMetaKey = false;
+    const spy: CodingAgent = {
+      name: "spy",
+      startSession: async () => ({ agentSessionId: "s" }),
+      stop: async () => {},
+      status: async () => ({ healthy: true }),
+      async *prompt(input): AsyncIterable<AgentEvent> {
+        sawMetaKey = "meta" in input;
+        seen = input.meta;
+        yield { kind: "token", messageId: input.messageId, seq: 1, payload: { text: "ok" } };
+      },
+    };
+
+    const run = wrapCodingAgent(spy);
+    const input: AcpAgentInput = {
+      session: { id: "sess-1", cwd: "/w", additionalDirectories: [], mcpServers: [] },
+      promptText: "hi",
+      signal: new AbortController().signal,
+      meta: { userId: "u_turn" },
+    };
+    const out: string[] = [];
+    for await (const chunk of run(input)) out.push(chunk);
+
+    expect(out.join("")).toBe("ok");
+    expect(sawMetaKey).toBe(true);
+    expect(seen).toEqual({ userId: "u_turn" });
   });
 });

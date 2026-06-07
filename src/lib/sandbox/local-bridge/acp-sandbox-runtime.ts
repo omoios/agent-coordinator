@@ -48,6 +48,7 @@ export function wrapCodingAgent(agent: CodingAgent): (input: AcpAgentInput) => A
       content: input.promptText,
       model: null,
       messageId: input.session.id,
+      meta: input.meta,
     })) {
       if (ev.kind === "token" && typeof ev.payload?.text === "string") {
         yield ev.payload.text;
