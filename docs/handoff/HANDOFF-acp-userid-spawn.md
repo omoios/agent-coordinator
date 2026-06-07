@@ -107,8 +107,11 @@ The run owner now reaches the spawn. Remaining to close frontend→omp:
 [✓] AcpAgent.prompt         → stamps _meta.userId               (c424502)
 [✓] buildAcpAgent + sandbox → RUN_USER_ID → AcpAgent({userId})  (f6e39f0)
 [✓] spawn injection         → RUN_USER_ID at #spawnFor + prod systemVars  (c47116a)
-[ ] frontend                → resolveContext userId → session.actor_user_id → verify e2e
-[ ] dynamic per-message     → wrapCodingAgent forwards runAgent.meta to inner AcpAgent
+[~] frontend                → resolveContext userId → session.actor_user_id WIRED + verified
+                              (route-auth sets c.get(userId); POST /api/sessions → DO /init);
+                              only the real chat sign-in e2e remains (manual, OAuth-gated)
+[✓] dynamic per-message     → wrapCodingAgent forwards meta.userId; AcpAgent honors per-turn
+                              over per-run (a22b2ef)
 ```
 
 ## Load-bearing gotchas (do not relearn the hard way)
