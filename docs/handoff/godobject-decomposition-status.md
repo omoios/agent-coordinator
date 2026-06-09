@@ -7,10 +7,13 @@ abstractions. Topology (oracle-validated): ONE worker, `createXRouter()` ->
 actor but its internals become composed collaborators in `src/do/session/*`.
 
 ## Current activity (as of this writing)
-- **D2 DONE** (`0bb7e52`); now on **D3** (run-record + flush). Working tree CLEAN.
-  D2 extracted the secret/env cluster to `src/do/session/sandbox-env.ts` (it is now
-  the SOURCE of mergeSandboxEnvVars + RESERVED_SYSTEM_KEYS; session-do re-exports
-  them; SessionInfo is type-only imported -> no cycle). The "D2 plan" section below
+- **D3 DONE** (run-record + flush); now on **D4** (message-queue). Working tree CLEAN.
+  D3 extracted `buildRunRecord`/`flushRunToPostgres`/`recordProviderUsage`/
+  `pushRunStatusChanged`/`addSessionCost` to `src/do/session/run-record.ts` via a
+  per-call `RunRecordContext` deps bundle (`{sql, env, log, getSession, sandboxId,
+  traceId}`); the flush-attempt telemetry (`flushAttempts`/`lastFlushStatus`) stays
+  on the DO delegate. Orphaned imports (`agentRuns`/`agentRunEvents`/`providerUsage`/
+  `pushOrgEvent`/`EventTypes`) removed from session-do. The "D3 plan" section below
   is now historical (executed as written).
 - Cadence rule (from the oracle): ship each slice ALONE, full suite green, NO
   fixture edits, one commit per verified slice. NEVER weaken a fail-closed /
@@ -37,12 +40,12 @@ NOT extracted (left inline on purpose): `/api/events/ws` (OrgEventsDO stream),
 `/api/runs/*` (already Void handlers), `/accept-invitation/:id`, root/meta,
 `/api/inject-test-session` (dev).
 
-### DO phase — 2/8 done, D3 in progress
+### DO phase — 3/8 done, D4 next
 | Slice | What | Status |
 |---|---|---|
 | D1 | SQLite schema -> `src/do/session/schema.ts` (`initSessionSchema(sql)`) | DONE `aee6e14` |
 | D2 | sandbox-env + secrets -> `src/do/session/sandbox-env.ts` | DONE `0bb7e52` |
-| D3 | run-record + flush (`buildRunRecord`/`flushRunToPostgres`/`pushRunStatusChanged`/`recordProviderUsage`/`addSessionCost`) | NEXT — planned (see below) |
+| D3 | run-record + flush -> `src/do/session/run-record.ts` (RunRecordContext deps bundle; telemetry stays on DO) | DONE |
 | D4 | message-queue (`processMessageQueue`/`createMessage`/list/get/stop/markFailed/...) | pending |
 | D5 | bridge-events (`processSandboxEvent`/`persistEvent`/`handleAck`/file_*_ack) | pending |
 | D6 | ws-hub (`handleWebSocketUpgrade`/`webSocketMessage`/Close/Error/`broadcastToClients`) | pending |
