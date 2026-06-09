@@ -149,3 +149,25 @@ a warm flag into api_create_sandbox) and free a slot (or upgrade the plan). S5c-
 (real-Modal e2e: spawn → dial-back → file_put → boot-with-secrets → stop) can now run
 against the live app once ALLOWED_CONTROL_PLANE_HOSTS is set + a real sandbox spawn is
 driven; get_sandbox_by_id still returns a hardcoded READY (real-state poll = follow-up).
+
+## Live smoke against the deployed app (2026-06-09)
+
+Validated the deployed `open-inspect` end-to-end (simplest-first → escalate):
+1. `GET api_health` → 200 (cold start ~7s; retry with patience).
+2. No-auth `POST api_create_sandbox` / `api_sandbox_lifecycle` → 401.
+3. Authenticated `api_sandbox_lifecycle {action:"status"}` on a bogus id → 200 `{status:"destroyed"}`.
+   (Local `.dev.vars` MODAL_API_SECRET matches the deployed `internal-api` secret, so a
+   `Bearer <msTs>.<hmacSha256(secret,ts)>` token is accepted.)
+4. REAL `api_create_sandbox` (control_plane_url:"" → allowed by rule 1) → spawned
+   `sb-P7eoNiFaMKuAlWJtQdfQed`, status `warming`, 200.
+5. `lifecycle status` → `ready`; `lifecycle stop` → `terminate()` called → `destroyed`.
+
+**Confirmed limitation (empirical):** `lifecycle status` AFTER `stop` STILL returns `ready`.
+`get_sandbox_by_id` (manager.py) hardcodes `SandboxStatus.READY` for any id `Sandbox.from_id`
+resolves, so the status path can't reflect a termination — `getStatus()` can't detect a
+stopped sandbox in prod. The mock returns `destroyed` after stop, so conformance is green but
+NOT faithful on post-stop status. **Next fix:** poll real Modal state (`sandbox.poll()` /
+returncode) in `get_sandbox_by_id` (or the status path) instead of hardcoding READY, then redeploy.
+
+Still pending for the FULL run (dial-back → file_put → boot-with-secrets): a publicly-reachable
+control plane (deployed CF Worker or a tunnel) + `ALLOWED_CONTROL_PLANE_HOSTS` set on the Modal app.
