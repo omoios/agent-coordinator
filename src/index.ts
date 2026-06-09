@@ -32,6 +32,11 @@ import {
 import { GET as runsList } from "../routes/api/runs/index";
 import { GET as runGet } from "../routes/api/runs/[id]";
 import { POST as runApproval } from "../routes/api/runs/[id]/approval";
+// Domain routers extracted from this monolith (slice W1+). Plain Hono routers
+// mounted via app.route(); global middleware below still wraps them.
+import { createModelsRouter } from "./routes/models";
+import { createProviderKeysRouter } from "./routes/provider-keys";
+import { MODEL_DEFAULT_SECRET_KEY } from "./lib/provider-key-names";
 import {
   createEnvironmentRepo,
   EnvironmentConflictError,
@@ -1568,200 +1573,11 @@ app.get("/api/audit", async (c) => {
 });
 
 // ── Models & provider keys ───────────────────────────────────────────────────
-// Provider keys are stored as ordinary tenant secrets (per-tenant AES-GCM via
-// the existing secret-repo) under the conventional env-var name a provider's SDK
-// reads, e.g. "OPENAI_API_KEY". No new table. The reserved key below holds the
-// org's default model id (also a tenant secret, NOT a schema table).
-const MODEL_DEFAULT_SECRET_KEY = "__MODEL_DEFAULT__";
-
-// Conventional env-var key name <-> provider id. The key names are exactly the
-// ones the sandbox/provider SDKs read (see crypto.PROVIDER_API_KEYS). Provider
-// ids are lowercase. This is a mapping table, NOT a default — an unknown
-// provider gets a derived "<PROVIDER>_API_KEY" name and is rejected if it does
-// not resolve to a known provider key (no silent fallback to any provider).
-const PROVIDER_KEY_NAMES: Record<string, string> = {
-  anthropic: "ANTHROPIC_API_KEY",
-  openai: "OPENAI_API_KEY",
-  fireworks: "FIREWORKS_API_KEY",
-  gemini: "GEMINI_API_KEY",
-  groq: "GROQ_API_KEY",
-  openrouter: "OPENROUTER_API_KEY",
-  deepseek: "DEEPSEEK_API_KEY",
-  together: "TOGETHER_API_KEY",
-  zai: "ZAI_API_KEY",
-  ollama: "OLLAMA_API_KEY",
-};
-const KEY_NAME_TO_PROVIDER: Record<string, string> = Object.fromEntries(
-  Object.entries(PROVIDER_KEY_NAMES).map(([provider, keyName]) => [keyName, provider]),
-);
-
-// GET /api/models — the models this org has actually used, derived from the
-// recorded provider_usage rows. provider = id.split("/")[0]; a bare model id
-// (no "/") maps to "unknown" — never a guessed provider. Empty array is fine.
-app.get("/api/models", async (c) => {
-  const authError = await requireAuth(c);
-  if (authError) return authError;
-  const scopeError = requireScope("secrets:read")(c);
-  if (scopeError) return scopeError;
-  const roleError = await requireCapability(c, "secret", "read_metadata");
-  if (roleError) return roleError;
-
-  const organizationId = c.get("organizationId");
-  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-  const rows = await db
-    .selectDistinct({ model: providerUsage.model })
-    .from(providerUsage)
-    .where(eq(providerUsage.organizationId, organizationId));
-
-  const models = rows
-    .map((r) => r.model)
-    .filter((m): m is string => typeof m === "string" && m.length > 0)
-    .map((id) => {
-      const slash = id.indexOf("/");
-      // provider = the segment before the first "/"; bare ids => "unknown".
-      const provider = slash > 0 ? id.slice(0, slash) : "unknown";
-      return { id, provider };
-    });
-
-  return c.json({ models });
-});
-
-// GET /api/models/defaults — the org's default model id (reserved tenant
-// secret). Returns null when never set. No provider is ever injected.
-app.get("/api/models/defaults", async (c) => {
-  const authError = await requireAuth(c);
-  if (authError) return authError;
-  const scopeError = requireScope("secrets:read")(c);
-  if (scopeError) return scopeError;
-  const roleError = await requireCapability(c, "secret", "read_metadata");
-  if (roleError) return roleError;
-
-  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-  const secretRepo = createSecretRepo(db);
-  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  const defaultModel = await secretRepo.get(ctx, c.env.ENCRYPTION_KEY, MODEL_DEFAULT_SECRET_KEY);
-  return c.json({ defaultModel: defaultModel ?? null });
-});
-
-// PUT /api/models/defaults — persist the org's default model id as a reserved
-// tenant secret (round-tripped via the same per-tenant AES-GCM store). The
-// value is a model id, not a secret, but reusing the store avoids a new table.
-app.put("/api/models/defaults", async (c) => {
-  const authError = await requireAuth(c);
-  if (authError) return authError;
-  const scopeError = requireScope("secrets:write")(c);
-  if (scopeError) return scopeError;
-  const roleError = await requireCapability(c, "secret", "create");
-  if (roleError) return roleError;
-
-  let body: { defaultModel?: unknown };
-  try {
-    body = await c.req.json<{ defaultModel?: unknown }>();
-  } catch {
-    return c.json({ error: "Invalid JSON body" }, 400);
-  }
-  if (typeof body.defaultModel !== "string" || body.defaultModel.trim().length === 0) {
-    return c.json({ error: "defaultModel is required and must be a non-empty string" }, 400);
-  }
-  const defaultModel = body.defaultModel.trim();
-  if (defaultModel.length > 256) {
-    return c.json({ error: "defaultModel must be at most 256 characters" }, 400);
-  }
-
-  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-  const secretRepo = createSecretRepo(db);
-  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  await secretRepo.set(ctx, c.env.ENCRYPTION_KEY, {
-    key: MODEL_DEFAULT_SECRET_KEY,
-    value: defaultModel,
-  });
-  return c.json({ ok: true });
-});
-
-// GET /api/provider-keys — list configured provider keys (metadata only: which
-// providers have a key + when it was created). The secret VALUES are never read
-// or returned. lastFour is omitted: we never decrypt the key here.
-app.get("/api/provider-keys", async (c) => {
-  const authError = await requireAuth(c);
-  if (authError) return authError;
-  const scopeError = requireScope("secrets:read")(c);
-  if (scopeError) return scopeError;
-  const roleError = await requireCapability(c, "secret", "read_metadata");
-  if (roleError) return roleError;
-
-  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-  const secretRepo = createSecretRepo(db);
-  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  const secrets = await secretRepo.list(ctx, { scope: "org" });
-
-  const providerKeys = secrets
-    .filter((s) => s.key in KEY_NAME_TO_PROVIDER)
-    .map((s) => ({
-      provider: KEY_NAME_TO_PROVIDER[s.key],
-      createdAt:
-        s.createdAt instanceof Date ? s.createdAt.toISOString() : String(s.createdAt),
-    }));
-
-  return c.json({ providerKeys });
-});
-
-// POST /api/provider-keys { provider, apiKey } — store a provider key under its
-// conventional env-var name via the existing per-tenant encrypted secret store.
-// The apiKey value is NEVER logged. provider is validated against the known
-// mapping table (no silent fallback to any provider).
-app.post("/api/provider-keys", async (c) => {
-  const authError = await requireAuth(c);
-  if (authError) return authError;
-  const scopeError = requireScope("secrets:write")(c);
-  if (scopeError) return scopeError;
-  const roleError = await requireCapability(c, "secret", "create");
-  if (roleError) return roleError;
-
-  let body: { provider?: unknown; apiKey?: unknown };
-  try {
-    body = await c.req.json<{ provider?: unknown; apiKey?: unknown }>();
-  } catch {
-    return c.json({ error: "Invalid JSON body" }, 400);
-  }
-  if (typeof body.provider !== "string" || body.provider.trim().length === 0) {
-    return c.json({ error: "provider is required and must be a string" }, 400);
-  }
-  if (typeof body.apiKey !== "string" || body.apiKey.length === 0) {
-    return c.json({ error: "apiKey is required and must be a string" }, 400);
-  }
-  if (body.apiKey.length > 8192) {
-    return c.json({ error: "apiKey must be at most 8192 characters" }, 400);
-  }
-  const provider = body.provider.trim().toLowerCase();
-  const keyName = PROVIDER_KEY_NAMES[provider];
-  if (!keyName) {
-    return c.json(
-      { error: `Unknown provider '${provider}'. Known: ${Object.keys(PROVIDER_KEY_NAMES).join(", ")}` },
-      400,
-    );
-  }
-
-  const db = getPgDb(c.env.HYPERDRIVE.connectionString);
-  const secretRepo = createSecretRepo(db);
-  const ctx = { userId: c.get("userId"), organizationId: c.get("organizationId") };
-  await secretRepo.set(ctx, c.env.ENCRYPTION_KEY, { key: keyName, value: body.apiKey });
-
-  // Audit the mutation (provider + key NAME only — NEVER the apiKey value).
-  try {
-    await createAuditLogger(db, c.get("correlation")?.trace_id).log({
-      organizationId: ctx.organizationId,
-      userId: ctx.userId,
-      action: AuditActions.SECRET_UPDATED,
-      targetType: "secret",
-      targetId: keyName,
-      metadata: JSON.stringify({ provider, scope: "org" }),
-    });
-  } catch {
-    // audit must not block the provider-key write
-  }
-
-  return c.json({ ok: true });
-});
+// Extracted into domain routers (src/routes/{models,provider-keys}.ts).
+// MODEL_DEFAULT_SECRET_KEY (imported at top) is still used by the secrets routes
+// below until slice W2 moves them too.
+app.route("/", createModelsRouter());
+app.route("/", createProviderKeysRouter());
 
 app.get("/api/secrets", async (c) => {
   const authError = await requireAuth(c);
