@@ -1,13 +1,12 @@
 import { Hono } from "hono";
 import type { Context, Handler } from "hono";
 import { cors } from "hono/cors";
-import { eq, and, desc, sql, gte, lte, ilike, or } from "drizzle-orm";
+import { eq, and, desc, gte, lte, ilike, or } from "drizzle-orm";
 import { createAuth } from "./lib/auth";
 import { resolveContext, resolveSessionAndDo } from "./lib/resolve-context";
 import { createSessionRepo } from "./lib/session-repo";
 import { createAuditLogger, AuditActions } from "./lib/audit";
 import { isLocalDevEnvironment } from "./lib/debug-action-gate";
-import { withPgDb } from "./db/pg/client";
 import { getPgDb } from "./db/pg/pool";
 import { environmentProfile, agentRuns } from "./db/pg/schema";
 import { user, organization, member, team, session as sessionTable, invitation, account, apikey } from "./db/pg/auth-schema";
@@ -32,6 +31,14 @@ import {
 import { GET as runsList } from "../routes/api/runs/index";
 import { GET as runGet } from "../routes/api/runs/[id]";
 import { POST as runApproval } from "../routes/api/runs/[id]/approval";
+// Migrated meta + health handlers (Void file-routes, Phase 2 / Group A). Bodies
+// live in routes/*; mounted below since wrangler's entry is still this file.
+import { GET as rootGet } from "../routes/index";
+import { GET as healthGet } from "../routes/health";
+import { GET as openapiGet } from "../routes/openapi.json";
+import { GET as docsGet } from "../routes/docs";
+import { GET as configGet } from "../routes/api/config";
+import { GET as healthDbGet } from "../routes/health/db";
 // Domain routers extracted from this monolith (slice W1+). Plain Hono routers
 // mounted via app.route(); global middleware below still wraps them.
 import { createModelsRouter } from "./routes/models";
@@ -80,7 +87,6 @@ import {
   withCorrelationHeaders,
   type CorrelationContext,
 } from "./lib/correlation";
-import { buildOpenApiDocument, docsHtml } from "./openapi-document";
 
 export { SessionDO, OrgEventsDO };
 
@@ -165,62 +171,16 @@ app.use("*", async (c, next) => {
   }
 });
 
-app.get("/", (c) => {
-  return c.text("agent-coordinator");
-});
-
-app.get("/health", (c) => {
-  return c.json({ status: "ok" });
-});
-
-// Schema-first OpenAPI document, generated from the Zod contracts in
-// src/contracts/ (the same source the generated SDK types come from). The
-// server URL is derived from the request so the spec is correct in any env.
-app.get("/openapi.json", (c) => {
-  const url = new URL(c.req.url);
-  const serverUrl = `${url.protocol}//${url.host}`;
-  return c.json(buildOpenApiDocument(serverUrl));
-});
-
-// Scalar-rendered reference UI for the spec above (CDN, no build step).
-app.get("/docs", (c) => c.html(docsHtml("/openapi.json")));
-
-// Public, unauthenticated capability probe. The frontend reads this on load to
-// decide which sign-in options to surface, so the sign-in page stays usable
-// (email/password "Workz" auth) even before GitHub OAuth credentials are set.
-app.get("/api/config", (c) => {
-  const clientId = c.env.GITHUB_CLIENT_ID?.trim();
-  const githubConfigured = Boolean(clientId) && clientId !== "stub";
-  return c.json({
-    emailPassword: true,
-    githubConfigured,
-    githubAppConfigured: Boolean(c.env.GITHUB_APP_ID && c.env.GITHUB_APP_PRIVATE_KEY),
-  });
-});
-
-// Local-dev-only connectivity probe: proves Worker -> Hyperdrive -> Postgres.
-// Gated exactly like /api/inject-test-session (404 in prod). Fold into a real
-// health surface (or drop) once the Postgres metadata store lands (Slice 4).
-app.get("/health/db", async (c) => {
-  if (!isLocalDevEnvironment(c.env)) {
-    return c.json({ error: "not found" }, 404);
-  }
-  const hyperdrive = c.env.HYPERDRIVE;
-  if (!hyperdrive) {
-    return c.json({ ok: false, error: "HYPERDRIVE binding not configured" }, 503);
-  }
-  try {
-    const result = await withPgDb(hyperdrive.connectionString, (db) =>
-      db.execute(sql`select 1 as ok`),
-    );
-    return c.json({ ok: true, via: "hyperdrive", rows: result.rows });
-  } catch (err) {
-    return c.json(
-      { ok: false, error: err instanceof Error ? err.message : String(err) },
-      502,
-    );
-  }
-});
+// ── Meta + health (migrated to Void file-routes, Phase 2 / Group A) ───────────
+// Handler bodies live in routes/{index,health,openapi.json,docs,api/config,
+// health/db}.ts; wrangler's entry is still this file, so the Void exports are
+// mounted here. defineHandler returns a Hono-compatible (c) => Response handler.
+app.get("/", rootGet as unknown as AppHandler);
+app.get("/health", healthGet as unknown as AppHandler);
+app.get("/openapi.json", openapiGet as unknown as AppHandler);
+app.get("/docs", docsGet as unknown as AppHandler);
+app.get("/api/config", configGet as unknown as AppHandler);
+app.get("/health/db", healthDbGet as unknown as AppHandler);
 
 app.all("/api/auth/*", async (c) => {
   const auth = createAuth({
