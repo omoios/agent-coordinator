@@ -7,18 +7,22 @@ abstractions. Topology (oracle-validated): ONE worker, `createXRouter()` ->
 actor but its internals become composed collaborators in `src/do/session/*`.
 
 ## Current activity (as of this writing)
-- **D4 DONE** (message data-access layer); now on **D5** (bridge-events). Working tree CLEAN.
-  D4 extracted the pure-SQLite message/artifact/events helpers (selectMessages/
-  selectMessage/selectArtifacts/selectMessageEvents/insertMessage/getProcessingMessage/
-  markMessageFailed/markProcessingCompleted/countPendingMessages/cleanupOldMessages,
-  + MAX_MESSAGES) to `src/do/session/messages.ts` as `sql`-taking functions;
-  `ProcessingMessage` is now exported from session-do and imported type-only.
-  DELIBERATELY LEFT ON THE DO: `processMessageQueue` (the FIFO dispatcher = the
-  single-actor coordination core) + createMessage's orchestration (persistEvent/
-  broadcast/dispatch) + clearProcessingMessage's drain — per the architectural
-  rules, dispatch "motion" stays on the actor. Thin DO delegates keep every caller
-  unchanged. (D3 before it: run-record via RunRecordContext deps bundle, telemetry
-  stays on the DO.)
+- **D5 DONE** (events-table data-access); D1-D5 = the full DO data/resolution layer
+  is now extracted. Working tree CLEAN. D5 added `insertEvent(sql, event)` to
+  `src/do/session/messages.ts` (which already owns the `events` table via
+  selectMessageEvents); `persistEvent` is now a thin delegate. DELIBERATELY LEFT ON
+  THE DO: `processSandboxEvent` (the inbound event switch), `handleAck`/the
+  `pendingAcks` re-send machinery (in-memory actor state), `handleSandboxError`
+  (HTTP handler) — all single-actor coordination.
+- **KEY FINDING for D6/D7**: the DO's remaining bulk is single-actor *coordination*
+  (`processMessageQueue`, `processSandboxEvent`, the WS hibernation hub, spawn +
+  Modal orchestration, the ACK machinery, alarms). Per `.opencode/rules/architectural-rules.md`
+  (skeleton-vs-motion; one CF actor owns webSocketMessage/alarm/fetch), this is
+  "motion" that MUST stay on the DO — it does NOT decompose into `src/do/session/*`
+  modules without a stable seam. D6 (ws-hub) and D7 (spawn) therefore are NOT clean
+  data-layer extractions like D1-D5; they need a design decision (likely: leave the
+  coordination on the DO; extract only any remaining pure SQL e.g. ws_client_mapping
+  CRUD / sandbox_state reads), NOT a mechanical move. Reassess before executing.
 - Cadence rule (from the oracle): ship each slice ALONE, full suite green, NO
   fixture edits, one commit per verified slice. NEVER weaken a fail-closed /
   tenant-isolation test. DO collaborators live in `src/do/session/*` (not src/lib).
@@ -44,14 +48,14 @@ NOT extracted (left inline on purpose): `/api/events/ws` (OrgEventsDO stream),
 `/api/runs/*` (already Void handlers), `/accept-invitation/:id`, root/meta,
 `/api/inject-test-session` (dev).
 
-### DO phase — 4/8 done, D5 next
+### DO phase — 5/8 data-layer slices done; D6/D7 are coordination (reassess)
 | Slice | What | Status |
 |---|---|---|
 | D1 | SQLite schema -> `src/do/session/schema.ts` (`initSessionSchema(sql)`) | DONE `aee6e14` |
 | D2 | sandbox-env + secrets -> `src/do/session/sandbox-env.ts` | DONE `0bb7e52` |
 | D3 | run-record + flush -> `src/do/session/run-record.ts` (RunRecordContext deps bundle; telemetry stays on DO) | DONE |
 | D4 | message data-access -> `src/do/session/messages.ts` (pure SQL helpers; dispatcher `processMessageQueue` stays on the DO) | DONE |
-| D5 | bridge-events (`processSandboxEvent`/`persistEvent`/`handleAck`/file_*_ack) | pending |
+| D5 | events data-access -> `insertEvent` in `src/do/session/messages.ts` (`persistEvent` delegate; `processSandboxEvent`/ACK machinery stay on the DO) | DONE |
 | D6 | ws-hub (`handleWebSocketUpgrade`/`webSocketMessage`/Close/Error/`broadcastToClients`) | pending |
 | D7 | spawn (`spawnSandbox`/`doSpawn` + Modal call) — RISKIEST; also extend `check:composition-root`/`check:architectural-rules` DO_FILE matching to follow moved code | pending |
 | D8 | optional: split the `__`-action dispatch in `handleHttpRequest` | pending |

@@ -59,6 +59,7 @@ import {
   selectMessage,
   selectArtifacts,
   selectMessageEvents,
+  insertEvent,
   insertMessage,
   getProcessingMessage as getProcessingMessageFn,
   markMessageFailed as markMessageFailedFn,
@@ -693,23 +694,7 @@ export class SessionDO implements DurableObject {
   }
 
   private persistEvent(event: Record<string, unknown>): void {
-    const id = crypto.randomUUID();
-    const eventType = String(event.type || "unknown");
-    const messageId = event.messageId as string | null;
-    // ackId is set on critical events in processSandboxEvent; null otherwise.
-    // OR IGNORE + the partial-unique events_ack_id_uidx index dedups a re-sent
-    // critical event (same ackId) to a single persisted row. Non-critical events
-    // (ack_id NULL) are never constrained, so they always persist.
-    const ackId = (event.ackId as string | undefined) ?? null;
-
-    this.sql.exec(
-      "INSERT OR IGNORE INTO events (id, type, data, message_id, ack_id) VALUES (?, ?, ?, ?, ?)",
-      id,
-      eventType,
-      JSON.stringify(event),
-      messageId,
-      ackId,
-    );
+    insertEvent(this.sql, event);
   }
 
   /**

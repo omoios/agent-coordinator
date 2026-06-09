@@ -57,6 +57,26 @@ export function selectMessageEvents(sql: SqlStorage, messageId: string): Message
   }));
 }
 
+export function insertEvent(sql: SqlStorage, event: Record<string, unknown>): void {
+  const id = crypto.randomUUID();
+  const eventType = String(event.type || "unknown");
+  const messageId = event.messageId as string | null;
+  // ackId is set on critical events in processSandboxEvent; null otherwise.
+  // OR IGNORE + the partial-unique events_ack_id_uidx index dedups a re-sent
+  // critical event (same ackId) to a single persisted row. Non-critical events
+  // (ack_id NULL) are never constrained, so they always persist.
+  const ackId = (event.ackId as string | undefined) ?? null;
+
+  sql.exec(
+    "INSERT OR IGNORE INTO events (id, type, data, message_id, ack_id) VALUES (?, ?, ?, ?, ?)",
+    id,
+    eventType,
+    JSON.stringify(event),
+    messageId,
+    ackId,
+  );
+}
+
 export function insertMessage(
   sql: SqlStorage,
   id: string,
