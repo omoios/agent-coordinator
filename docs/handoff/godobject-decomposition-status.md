@@ -7,9 +7,11 @@ abstractions. Topology (oracle-validated): ONE worker, `createXRouter()` ->
 actor but its internals become composed collaborators in `src/do/session/*`.
 
 ## Current activity (as of this writing)
-- Mid-**D2** (sandbox-env + secrets resolution). NO uncommitted changes — working
-  tree is CLEAN. Last commit `aee6e14` (D1). The first D2 draft was discarded (it
-  had a circular-dep import); the corrected plan is in "D2 plan" below.
+- **D2 DONE** (`0bb7e52`); now on **D3** (run-record + flush). Working tree CLEAN.
+  D2 extracted the secret/env cluster to `src/do/session/sandbox-env.ts` (it is now
+  the SOURCE of mergeSandboxEnvVars + RESERVED_SYSTEM_KEYS; session-do re-exports
+  them; SessionInfo is type-only imported -> no cycle). The "D2 plan" section below
+  is now historical (executed as written).
 - Cadence rule (from the oracle): ship each slice ALONE, full suite green, NO
   fixture edits, one commit per verified slice. NEVER weaken a fail-closed /
   tenant-isolation test. DO collaborators live in `src/do/session/*` (not src/lib).
@@ -35,12 +37,12 @@ NOT extracted (left inline on purpose): `/api/events/ws` (OrgEventsDO stream),
 `/api/runs/*` (already Void handlers), `/accept-invitation/:id`, root/meta,
 `/api/inject-test-session` (dev).
 
-### DO phase — 1/8 done, D2 in progress
+### DO phase — 2/8 done, D3 in progress
 | Slice | What | Status |
 |---|---|---|
 | D1 | SQLite schema -> `src/do/session/schema.ts` (`initSessionSchema(sql)`) | DONE `aee6e14` |
-| D2 | sandbox-env + secrets resolution | IN PROGRESS (plan below) |
-| D3 | run-record + flush (`buildRunRecord`/`flushRunToPostgres`/`pushRunStatusChanged`/`recordProviderUsage`) | pending |
+| D2 | sandbox-env + secrets -> `src/do/session/sandbox-env.ts` | DONE `0bb7e52` |
+| D3 | run-record + flush (`buildRunRecord`/`flushRunToPostgres`/`pushRunStatusChanged`/`recordProviderUsage`/`addSessionCost`) | NEXT — planned (see below) |
 | D4 | message-queue (`processMessageQueue`/`createMessage`/list/get/stop/markFailed/...) | pending |
 | D5 | bridge-events (`processSandboxEvent`/`persistEvent`/`handleAck`/file_*_ack) | pending |
 | D6 | ws-hub (`handleWebSocketUpgrade`/`webSocketMessage`/Close/Error/`broadcastToClients`) | pending |
@@ -93,3 +95,24 @@ Make `src/do/session/sandbox-env.ts` the SOURCE of the env-merge + secret cluste
 
 ## The live todo (same as the todo tool)
 DO collaborators: [D2 in_progress] D3 D4 D5 D6 D7 D8 — all per the table above.
+
+## D3 plan (NEXT — more coupled than D1/D2)
+`buildRunRecord`/`flushRunToPostgres`/`recordProviderUsage`/`pushRunStatusChanged`/`addSessionCost`
+read the DO's own SQLite (`this.sql`) + `this.getSession()`, and `flushRunToPostgres`
+MUTATES instance telemetry (`this.flushAttempts`/`this.lastFlushStatus`). So it is NOT a
+verbatim move — use a deps-bundle seam:
+- New `src/do/session/run-record.ts`: functions take
+  `deps = { sql: SqlStorage, env: Env, log: Logger, getSession: () => SessionInfo | null }`.
+  `buildRunRecord(deps, status)`, `flushRunToPostgres(deps, status)` (RUN_FLUSH_DISABLED
+  check + buildRunRecord + `withPgDb` upsert of agentRuns/agentRunEvents),
+  `recordProviderUsage(deps, event)`, `pushRunStatusChanged(deps, status, extra)`,
+  `addSessionCost(sql, event)`.
+- TELEMETRY stays on the DO: keep `if (this.getSession()) { this.flushAttempts++;
+  this.lastFlushStatus = status }` in the thin DO delegate, then call the standalone.
+- Keep thin delegates so the waitUntil call sites are unchanged (execution_complete
+  ~649/654, alarm reclaimed ~837, __flush_preview ~1000, /flush ~1223, controller/acp
+  drain ~1808-1893, stop ~2047).
+- Imports: agentRuns/agentRunEvents (../../db/pg/schema), providerUsage (../../db/pg/app-schema),
+  withPgDb (../../db/pg/client), pushOrgEvent (../../lib/push-org-event), EventTypes
+  (../../schemas/platform-event), Env, Logger, `type SessionInfo from ../session-do`.
+- Verify: typecheck + the `__flush_preview` run-flush unit + route.test + full suite + guards.
