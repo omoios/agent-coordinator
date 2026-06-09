@@ -7,14 +7,18 @@ abstractions. Topology (oracle-validated): ONE worker, `createXRouter()` ->
 actor but its internals become composed collaborators in `src/do/session/*`.
 
 ## Current activity (as of this writing)
-- **D3 DONE** (run-record + flush); now on **D4** (message-queue). Working tree CLEAN.
-  D3 extracted `buildRunRecord`/`flushRunToPostgres`/`recordProviderUsage`/
-  `pushRunStatusChanged`/`addSessionCost` to `src/do/session/run-record.ts` via a
-  per-call `RunRecordContext` deps bundle (`{sql, env, log, getSession, sandboxId,
-  traceId}`); the flush-attempt telemetry (`flushAttempts`/`lastFlushStatus`) stays
-  on the DO delegate. Orphaned imports (`agentRuns`/`agentRunEvents`/`providerUsage`/
-  `pushOrgEvent`/`EventTypes`) removed from session-do. The "D3 plan" section below
-  is now historical (executed as written).
+- **D4 DONE** (message data-access layer); now on **D5** (bridge-events). Working tree CLEAN.
+  D4 extracted the pure-SQLite message/artifact/events helpers (selectMessages/
+  selectMessage/selectArtifacts/selectMessageEvents/insertMessage/getProcessingMessage/
+  markMessageFailed/markProcessingCompleted/countPendingMessages/cleanupOldMessages,
+  + MAX_MESSAGES) to `src/do/session/messages.ts` as `sql`-taking functions;
+  `ProcessingMessage` is now exported from session-do and imported type-only.
+  DELIBERATELY LEFT ON THE DO: `processMessageQueue` (the FIFO dispatcher = the
+  single-actor coordination core) + createMessage's orchestration (persistEvent/
+  broadcast/dispatch) + clearProcessingMessage's drain — per the architectural
+  rules, dispatch "motion" stays on the actor. Thin DO delegates keep every caller
+  unchanged. (D3 before it: run-record via RunRecordContext deps bundle, telemetry
+  stays on the DO.)
 - Cadence rule (from the oracle): ship each slice ALONE, full suite green, NO
   fixture edits, one commit per verified slice. NEVER weaken a fail-closed /
   tenant-isolation test. DO collaborators live in `src/do/session/*` (not src/lib).
@@ -40,13 +44,13 @@ NOT extracted (left inline on purpose): `/api/events/ws` (OrgEventsDO stream),
 `/api/runs/*` (already Void handlers), `/accept-invitation/:id`, root/meta,
 `/api/inject-test-session` (dev).
 
-### DO phase — 3/8 done, D4 next
+### DO phase — 4/8 done, D5 next
 | Slice | What | Status |
 |---|---|---|
 | D1 | SQLite schema -> `src/do/session/schema.ts` (`initSessionSchema(sql)`) | DONE `aee6e14` |
 | D2 | sandbox-env + secrets -> `src/do/session/sandbox-env.ts` | DONE `0bb7e52` |
 | D3 | run-record + flush -> `src/do/session/run-record.ts` (RunRecordContext deps bundle; telemetry stays on DO) | DONE |
-| D4 | message-queue (`processMessageQueue`/`createMessage`/list/get/stop/markFailed/...) | pending |
+| D4 | message data-access -> `src/do/session/messages.ts` (pure SQL helpers; dispatcher `processMessageQueue` stays on the DO) | DONE |
 | D5 | bridge-events (`processSandboxEvent`/`persistEvent`/`handleAck`/file_*_ack) | pending |
 | D6 | ws-hub (`handleWebSocketUpgrade`/`webSocketMessage`/Close/Error/`broadcastToClients`) | pending |
 | D7 | spawn (`spawnSandbox`/`doSpawn` + Modal call) — RISKIEST; also extend `check:composition-root`/`check:architectural-rules` DO_FILE matching to follow moved code | pending |

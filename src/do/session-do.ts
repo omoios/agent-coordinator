@@ -54,6 +54,18 @@ import {
   flushRunToPostgres as flushRunToPostgresFn,
   pushRunStatusChanged as pushRunStatusChangedFn,
 } from "./session/run-record";
+import {
+  selectMessages,
+  selectMessage,
+  selectArtifacts,
+  selectMessageEvents,
+  insertMessage,
+  getProcessingMessage as getProcessingMessageFn,
+  markMessageFailed as markMessageFailedFn,
+  markProcessingCompleted,
+  countPendingMessages,
+  cleanupOldMessages as cleanupOldMessagesFn,
+} from "./session/messages";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -61,7 +73,6 @@ const EXECUTION_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const INACTIVITY_MS = 30 * 60 * 1000; // 30 minutes
 const CONNECTING_TIMEOUT_MS = 30 * 1000; // 30 seconds
 const STALE_HEARTBEAT_MS = 60 * 1000; // 1 minute
-const MAX_MESSAGES = 1000;
 
 // ROLE_STATEMENTS, RESERVED_SYSTEM_KEYS, mergeSandboxEnvVars + the tenant-secret
 // resolution moved to ./session/sandbox-env (slice D2). Re-exported so
@@ -70,7 +81,7 @@ export { mergeSandboxEnvVars, RESERVED_SYSTEM_KEYS } from "./session/sandbox-env
 
 
 // ── Types ────────────────────────────────────────────────────────────────────
-interface ProcessingMessage {
+export interface ProcessingMessage {
   id: string;
   author_id: string;
   started_at: number;
@@ -1264,32 +1275,19 @@ export class SessionDO implements DurableObject {
   }
 
   private async listMessages(): Promise<Response> {
-    const stmt = this.sql.exec(
-      "SELECT id, author_id, content, status, started_at, error_message, created_at FROM messages ORDER BY created_at ASC",
-    );
-    const rows = [...stmt];
-    return new Response(JSON.stringify(rows), {
+    return new Response(JSON.stringify(selectMessages(this.sql)), {
       headers: { "Content-Type": "application/json" },
     });
   }
 
   private async listArtifacts(): Promise<Response> {
-    const rows = [
-      ...this.sql.exec(
-        "SELECT id, type, url, metadata, created_at FROM artifacts ORDER BY created_at ASC",
-      ),
-    ];
-    return new Response(JSON.stringify(rows), {
+    return new Response(JSON.stringify(selectArtifacts(this.sql)), {
       headers: { "Content-Type": "application/json" },
     });
   }
 
   private async getMessage(id: string): Promise<Response> {
-    const stmt = this.sql.exec(
-      "SELECT id, author_id, content, status, started_at, error_message, created_at FROM messages WHERE id = ?",
-      id,
-    );
-    const row = [...stmt][0];
+    const row = selectMessage(this.sql, id);
     if (!row) {
       return new Response(JSON.stringify({ error: "Message not found" }), {
         status: 404,
@@ -1356,11 +1354,7 @@ export class SessionDO implements DurableObject {
   }
 
   private reconcileSessionStatusAfterExecution(success: boolean): void {
-    const stmt = this.sql.exec(
-      "SELECT COUNT(*) as cnt FROM messages WHERE status = 'pending'",
-    );
-    const row = [...stmt][0];
-    const hasPending = row && Number(row.cnt) > 0;
+    const hasPending = countPendingMessages(this.sql) > 0;
 
     if (hasPending) {
       // More messages queued — processMessageQueue() called from clearProcessingMessage will dispatch
@@ -1385,18 +1379,7 @@ export class SessionDO implements DurableObject {
   }
 
   private async getMessageEvents(messageId: string): Promise<Response> {
-    const stmt = this.sql.exec(
-      "SELECT id, type, data, created_at FROM events WHERE message_id = ? ORDER BY created_at ASC, rowid ASC",
-      messageId,
-    );
-    const rows = [...stmt];
-    const events = rows.map((r) => ({
-      id: String(r.id),
-      type: String(r.type),
-      data: r.data ? JSON.parse(String(r.data)) : null,
-      created_at: Number(r.created_at),
-    }));
-    return new Response(JSON.stringify(events), {
+    return new Response(JSON.stringify(selectMessageEvents(this.sql, messageId)), {
       headers: { "Content-Type": "application/json" },
     });
   }
@@ -1413,23 +1396,14 @@ export class SessionDO implements DurableObject {
     }
 
     const id = crypto.randomUUID();
-    this.sql.exec(
-      "INSERT INTO messages (id, author_id, content) VALUES (?, ?, ?)",
-      id,
-      body.author_id,
-      body.content,
-    );
+    insertMessage(this.sql, id, body.author_id, body.content);
     this.log.info("message.enqueue", { message_id: id, author_id: body.author_id, source: "http" });
 
     this.cleanupOldMessages();
 
-    const stmt = this.sql.exec(
-      "SELECT id, author_id, content, status, started_at, error_message, created_at FROM messages WHERE id = ?",
-      id,
-    );
-    const row = [...stmt][0];
+    const row = selectMessage(this.sql, id);
 
-    // NEW: Insert user_message event for the event stream
+    // Insert user_message event for the event stream
     this.persistEvent({
       type: "user_message",
       messageId: id,
@@ -1437,7 +1411,7 @@ export class SessionDO implements DurableObject {
       content: body.content,
     });
 
-    // NEW: Broadcast that a new prompt is queued
+    // Broadcast that a new prompt is queued
     this.broadcastToClients({
       type: "prompt_queued",
       messageId: id,
@@ -1459,18 +1433,7 @@ export class SessionDO implements DurableObject {
   }
 
   private getProcessingMessage(): ProcessingMessage | null {
-    const stmt = this.sql.exec(
-      "SELECT id, author_id, started_at FROM messages WHERE status = 'processing' LIMIT 1",
-    );
-    const rows = [...stmt];
-    if (rows.length === 0) return null;
-
-    const row = rows[0];
-    return {
-      id: String(row.id),
-      author_id: String(row.author_id),
-      started_at: Number(row.started_at),
-    };
+    return getProcessingMessageFn(this.sql);
   }
 
   private isProcessing(): boolean {
@@ -1478,17 +1441,11 @@ export class SessionDO implements DurableObject {
   }
 
   private markMessageFailed(id: string, errorMessage: string): void {
-    this.sql.exec(
-      "UPDATE messages SET status = 'failed', error_message = ? WHERE id = ?",
-      errorMessage,
-      id,
-    );
+    markMessageFailedFn(this.sql, id, errorMessage);
   }
 
   private clearProcessingMessage(): void {
-    this.sql.exec(
-      "UPDATE messages SET status = 'completed', completed_at = unixepoch('subsecond') WHERE status = 'processing'",
-    );
+    markProcessingCompleted(this.sql);
     // After clearing, try to dispatch the next pending message (FIFO drain)
     this.processMessageQueue();
   }
@@ -1948,17 +1905,7 @@ export class SessionDO implements DurableObject {
   }
 
   private cleanupOldMessages(): void {
-    this.sql.exec(`
-      DELETE FROM messages WHERE id NOT IN (
-        SELECT id FROM messages ORDER BY created_at DESC LIMIT ?
-      )
-    `, MAX_MESSAGES);
-
-    const staleThreshold = Math.floor((Date.now() - 24 * 60 * 60 * 1000) / 1000);
-    this.sql.exec(
-      "DELETE FROM ws_client_mapping WHERE created_at < ?",
-      staleThreshold,
-    );
+    cleanupOldMessagesFn(this.sql);
   }
 
   private isSpawningSandbox = false;
