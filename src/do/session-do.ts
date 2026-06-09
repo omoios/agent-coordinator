@@ -1543,7 +1543,7 @@ export class SessionDO implements DurableObject {
       // controller.prompt() streams AgentEvents into the sink, which the
       // DoEventBroadcaster relays onto the DO's persist+broadcast path.
       // The for-await drains the entire stream before returning.
-      await ctrl.prompt(session.id, content, session.model ?? null);
+      await ctrl.prompt(session.id, content, session.model ?? null, messageId);
 
       this.log.info("controller.prompt.complete", { message_id: messageId });
       this.clearProcessingMessage();

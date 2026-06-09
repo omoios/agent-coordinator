@@ -24,7 +24,7 @@ export interface AgentController {
    * Send a prompt to a running agent and return the new message id. `model` is
    * "provider/id"; provider is derived as model.split("/")[0], bare → "unknown".
    */
-  prompt(runId: string, content: string, model: string | null): Promise<{ messageId: string }>;
+  prompt(runId: string, content: string, model: string | null, messageId?: string): Promise<{ messageId: string }>;
 
   /**
    * Request a graceful cancellation of the named run.

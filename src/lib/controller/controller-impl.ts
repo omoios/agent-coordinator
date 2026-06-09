@@ -129,6 +129,7 @@ export class DoAgentController implements AgentController {
     runId: string,
     content: string,
     model: string | null,
+    requestedMessageId?: string,
   ): Promise<{ messageId: string }> {
     const state = this.#runs.get(runId);
     if (!state) throw new Error(`run ${runId} not found`);
@@ -136,7 +137,10 @@ export class DoAgentController implements AgentController {
     // Provider is derived as model.split("/")[0]; bare → "unknown" (the
     // provider-neutrality convention, §9). The CodingAgent receives the raw
     // model string and may route accordingly.
-    const messageId = this.#newId();
+    // Use the DO's queued message id when provided so the broadcast tokens
+    // correlate with the frontend's POSTed message (the SDK filters tokens by
+    // messageId); fall back to a fresh id for direct/test callers.
+    const messageId = requestedMessageId ?? this.#newId();
 
     for await (const event of this.#agent.prompt({ content, model, messageId })) {
       // Re-sequence to a run-monotonic seq. Agents number events per-message

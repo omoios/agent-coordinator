@@ -54,21 +54,39 @@ of the tiers below.
 ## Tier A — local frontend loop, echo agent (no LLM, proves FE↔creds↔DO↔reply)
 
 Make the chat round-trip locally with zero cloud deps. The "agent" is an in-DO echo.
+**Use wrangler's `--var` (NOT `.dev.vars`)** — the vitest suite reads `.dev.vars`, so a
+persisted `SANDBOX_RUNTIME=controller` there breaks tests that assume the default (no
+sandbox). Set it on the dev process only:
 
 ```bash
-# 1. one-time: deps + pg0 + local migrations
-npm run setup
-# 2. enable the in-process controller (echo) for local spawn:
-echo 'SANDBOX_RUNTIME=controller' >> .dev.vars          # local-only; absent in prod
-# 3. run the stack
-npm run dev:local                                         # control plane :8789 + chat :5174
+npm run setup                                             # one-time: deps + pg0 + local migrations
+# control plane in controller (echo) mode — flag scoped to THIS process, .dev.vars untouched:
+npx wrangler dev --port 8789 --var SANDBOX_RUNTIME:controller
+# (for the full stack incl. chat SPA: run `npm run dev:local` in another shell, or point the
+#  SPA at http://localhost:8789 with VITE_CHAT_MODE=real + VITE_API_KEY=<ac_ key>.)
 ```
-Then in the SPA (built `VITE_CHAT_MODE=real`, `VITE_API_KEY=<an ac_ key>`, `VITE_BASE_URL=http://localhost:8789`):
-type a task → it creates a session, opens the `?key=` WS, POSTs the message, and the DO streams the
-prompt back word-by-word over the **real** WS with **real** api-key auth. This exercises the entire
-frontend → control-plane → DO → stream-back loop and the credential plumbing — only the model is
-replaced by an echo. (Gated in `doSpawn` line ~2088 / `processMessageQueue`; `SANDBOX_RUNTIME` is
-read in `src/env.ts`.)
+
+Then either drive it headlessly (the SPA's exact request sequence) or from the browser:
+
+```bash
+# headless driver — create session → auth'd WS → POST message → stream the reply:
+npx tsx scripts/demo-frontend-roundtrip.ts
+#   PROMPT  -> "Hello pipeline — echo this back so I can see the loop."
+#   REPLY   <- "Hello pipeline — echo this back so I can see the loop."
+#   tokens: 12 total, 12 correlate to messageId=… → SDK/SPA-renderable.  VERIFIED 2026-06-09.
+```
+
+This exercises the entire frontend → control-plane → DO → stream-back loop and the credential
+plumbing (real `?key=`/Bearer auth, real WS) — only the model is replaced by an echo. Gated in
+`doSpawn` (~2088) / `processMessageQueue` (~1714); `SANDBOX_RUNTIME` is read in `src/env.ts`.
+
+**Two gotchas this slice surfaced (both fixed/handled):**
+- The create handler only seeds the DO's session row when the session has BOTH `repo_owner` +
+  `repo_name` (sessions.ts ~509) — a title-only session never spawns. The SPA's /start page always
+  carries a repo; the driver does too.
+- The SDK filters stream tokens by `messageId` (streaming-core.ts:141). The controller now threads
+  the POSTed message id into `ctrl.prompt` (controller-impl.ts) so echo/controller tokens correlate
+  and render in the SPA — previously it minted its own id and the SPA dropped them.
 
 ## Tier B — real agent locally (PROVEN 2026-06-09, no cloud, no frontend)
 
@@ -99,7 +117,9 @@ back over an authenticated, reconnect-surviving WebSocket** — exactly the DO�
 ## Tier C — the real full thing (frontend → real agent in a cloud sandbox)
 
 This is the literal end-to-end and requires a **deployed, publicly reachable** control plane (the Modal
-sandbox dials back to `CONTROL_PLANE_URL`; localhost is unreachable from Modal).
+sandbox dials back to `CONTROL_PLANE_URL`; localhost is unreachable from Modal). **Deploy target: push
+to Cloudflare on the omoios domain** (the domain is already in Cloudflare — pick the Omoi OS / omoios
+setup so `CONTROL_PLANE_URL`/`BETTER_AUTH_URL` resolve to a public origin Modal can reach back).
 
 1. **Model credential** — pick one:
    - set `LITELLM_BASE_URL` (already `https://litellm.omoios.dev` in `wrangler.jsonc`) + `wrangler secret put LITELLM_MASTER_KEY`; or
