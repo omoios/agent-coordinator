@@ -171,3 +171,23 @@ returncode) in `get_sandbox_by_id` (or the status path) instead of hardcoding RE
 
 Still pending for the FULL run (dial-back → file_put → boot-with-secrets): a publicly-reachable
 control plane (deployed CF Worker or a tunnel) + `ALLOWED_CONTROL_PLANE_HOSTS` set on the Modal app.
+
+## FIXED: real-state status poll (2026-06-09)
+
+`SandboxManager.get_sandbox_by_id` (manager.py) no longer hardcodes `SandboxStatus.READY`.
+After `Sandbox.from_id` resolves, it calls `modal_sandbox.poll()` (None while running, an
+exit code once terminated) and returns `None` for a terminated sandbox — so the status path
+reports `destroyed` and a repeat stop stays idempotent. No web-function/endpoint change (still 8).
+
+Redeployed (`modal deploy deploy.py` → 3.86s) and re-ran the live cycle:
+- create → `sb-UE45HOsXN6sSSG77LVYkR4`
+- status (pre-stop) → `ready`
+- stop → `destroyed`
+- status (POST-stop) → **`destroyed`** (was `ready` before the fix) ✓
+
+The mock-Modal conformance test already returned `destroyed` after stop, so it was faithful to
+this fixed behavior — reality now matches it; conformance unchanged (7/7). Verified:
+manager.py compiles, modal-provider.conformance 7/7.
+
+Remaining for the FULL run (dial-back → file_put → boot-with-secrets): still needs a
+publicly-reachable control plane + `ALLOWED_CONTROL_PLANE_HOSTS`.
