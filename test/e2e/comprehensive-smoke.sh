@@ -1162,7 +1162,7 @@ phase_11_modal() {
   # Define Modal API URLs
   local health_url="${MODAL_BASE}-api-health.modal.run"
   local create_url="${MODAL_BASE}-api-create-sandbox.modal.run"
-  local warm_url="${MODAL_BASE}-api-warm-sandbox.modal.run"
+  local lifecycle_url="${MODAL_BASE}-api-sandbox-lifecycle.modal.run"
   local snap_url="${MODAL_BASE}-api-snapshot-sandbox.modal.run"
   local restore_url="${MODAL_BASE}-api-restore-sandbox.modal.run"
   local build_url="${MODAL_BASE}-api-build-repo-image.modal.run"
@@ -1199,27 +1199,8 @@ phase_11_modal() {
       fail "$PHASE_IDX" "11.2 Sandbox creation success = true" "${p11_create_BODY:0:200}"
     fi
 
-    # 11.3 POST api_warm_sandbox → 200 (if MODAL_TOKEN set, 60s timeout)
-    local warm_tmp
-    warm_tmp=$(mktemp)
-    TEMP_FILES+=("$warm_tmp")
-    local warm_code
-    warm_code=$(curl -s --max-time 60 -w "%{http_code}" -o "$warm_tmp" -X POST "$warm_url" \
-      -H "Authorization: $MODAL_TOKEN" \
-      -H "Content-Type: application/json" \
-      -d "{\"repo_owner\":\"omoios\",\"repo_name\":\"agent-coordinator\",\"control_plane_url\":\"$BASE_URL\"}" 2>/dev/null || echo "000")
-    local warm_body
-    warm_body=$(cat "$warm_tmp" 2>/dev/null || echo "")
-    if [ "$warm_code" = "200" ]; then
-      pass "$PHASE_IDX" "11.3 POST api_warm_sandbox status 200"
-    elif [ "$warm_code" = "000" ]; then
-      skip "$PHASE_IDX" "11.3 POST api_warm_sandbox timed out (60s)"
-    else
-      fail "$PHASE_IDX" "11.3 POST api_warm_sandbox" "HTTP 200" "HTTP $warm_code | ${warm_body:0:100}"
-    fi
   else
     skip "$PHASE_IDX" "11.2 POST api_create_sandbox (no MODAL_TOKEN)"
-    skip "$PHASE_IDX" "11.3 POST api_warm_sandbox (no MODAL_TOKEN)"
   fi
 
   # 11.4 POST api_snapshot_sandbox missing sandbox_id → 400 with auth, 401 without
@@ -1264,10 +1245,10 @@ phase_11_modal() {
     "{\"session_id\":\"test\",\"repo_owner\":\"o\",\"repo_name\":\"r\",\"control_plane_url\":\"$BASE_URL\",\"sandbox_auth_token\":\"t\"}"
   assert_status "$PHASE_IDX" "11.8 POST create_sandbox no auth status 401" "$p11_create_unauth_CODE" "401"
 
-  # 11.9 POST api_warm_sandbox no auth → 401
-  do_curl_json p11_warm_unauth POST "$warm_url" \
-    "{\"repo_owner\":\"o\",\"repo_name\":\"r\",\"control_plane_url\":\"$BASE_URL\"}"
-  assert_status "$PHASE_IDX" "11.9 POST warm_sandbox no auth status 401" "$p11_warm_unauth_CODE" "401"
+  # 11.9 POST api_sandbox_lifecycle no auth → 401
+  do_curl_json p11_lifecycle_unauth POST "$lifecycle_url" \
+    "{\"action\":\"status\",\"sandbox_id\":\"test\"}"
+  assert_status "$PHASE_IDX" "11.9 POST sandbox_lifecycle no auth status 401" "$p11_lifecycle_unauth_CODE" "401"
 
   # 11.10 POST api_snapshot_sandbox no auth → 401
   do_curl_json p11_snap_unauth POST "$snap_url" \

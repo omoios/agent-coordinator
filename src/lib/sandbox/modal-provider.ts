@@ -160,7 +160,8 @@ export class ModalProvider implements SandboxProvider {
   async reattach(
     handle: SandboxHandle,
   ): Promise<SandboxHandle | null> {
-    const data = await this.#post("api_sandbox_status", {
+    const data = await this.#post("api_sandbox_lifecycle", {
+      action: "status",
       sandbox_id: handle.providerObjectId,
     });
     if (data === null) return null;
@@ -187,20 +188,23 @@ export class ModalProvider implements SandboxProvider {
   }
 
   async stop(_handle: SandboxHandle): Promise<void> {
-    await this.#post("api_stop_sandbox", {
+    await this.#post("api_sandbox_lifecycle", {
+      action: "stop",
       sandbox_id: _handle.providerObjectId,
     });
   }
 
   async destroy(handle: SandboxHandle): Promise<void> {
     // Hard teardown — force flag tells Modal not to attempt graceful shutdown.
-    await this.#post("api_stop_sandbox", {
+    await this.#post("api_sandbox_lifecycle", {
+      action: "stop",
       sandbox_id: handle.providerObjectId,
       force: true,
     });
   }
   async getStatus(handle: SandboxHandle): Promise<SandboxStatus> {
-    const data = await this.#post("api_sandbox_status", {
+    const data = await this.#post("api_sandbox_lifecycle", {
+      action: "status",
       sandbox_id: handle.providerObjectId,
     });
     if (data === null) {

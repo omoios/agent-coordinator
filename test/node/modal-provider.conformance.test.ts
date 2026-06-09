@@ -108,27 +108,20 @@ function startMockServer(): Promise<number> {
         });
         break;
       }
-      case "/api-sandbox-status": {
+      case "/api-sandbox-lifecycle": {
         // ModalProvider sends sandbox_id = handle.providerObjectId = modal_object_id
         const sid = body.sandbox_id as string;
-        const isAlive = alive.has(sid);
+        if (body.action === "stop") {
+          alive.delete(sid);
+          jsonResponse(res, 200, { success: true, data: { status: "destroyed" } });
+          break;
+        }
+        // action === "status" — faithful to real Modal: get_sandbox_by_id reports
+        // the literal "ready" for any reachable sandbox (NOT "running"), so this
+        // exercises mapModalStatus("ready") — a missing mapping fails the suite.
         jsonResponse(res, 200, {
           success: true,
-          data: {
-            // Faithful to real Modal: get_sandbox_by_id reports the literal
-            // "ready" for any reachable sandbox (NOT "running"). This exercises
-            // mapModalStatus("ready") so a missing mapping would fail the suite.
-            status: isAlive ? "ready" : "destroyed",
-          },
-        });
-        break;
-      }
-      case "/api-stop-sandbox": {
-        // ModalProvider sends sandbox_id = handle.providerObjectId = modal_object_id
-        alive.delete(body.sandbox_id as string);
-        jsonResponse(res, 200, {
-          success: true,
-          data: { status: "destroyed" },
+          data: { status: alive.has(sid) ? "ready" : "destroyed" },
         });
         break;
       }

@@ -3395,7 +3395,7 @@ export class SessionDO implements DurableObject {
       const modalApiUrl = env.MODAL_API_URL;
       if (modalApiUrl && env.MODAL_API_SECRET) {
         const authToken = await generateModalToken(env.MODAL_API_SECRET);
-        await fetch(modalEndpointUrl(modalApiUrl, "api_stop_sandbox"), {
+        await fetch(modalEndpointUrl(modalApiUrl, "api_sandbox_lifecycle"), {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -3404,7 +3404,7 @@ export class SessionDO implements DurableObject {
               sandbox_id: sandbox.modal_sandbox_id,
             }),
           },
-          body: JSON.stringify({ sandbox_id: sandbox.modal_sandbox_id }),
+          body: JSON.stringify({ action: "stop", sandbox_id: sandbox.modal_sandbox_id }),
         });
       }
     } catch (error) {

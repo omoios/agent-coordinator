@@ -113,3 +113,39 @@ the count.
    endpoint (`api_sandbox_lifecycle{action}`) AND drop the unused `api_warm_sandbox`
    (verified: NO references in src/chat/sdk/cli) → net 8. Update modal-provider.ts +
    web_api.py + the mock/conformance, re-verify, redeploy.
+
+## RESOLVED + DEPLOYED (2026-06-09) — consolidated to 8, option 2 taken
+
+Took option 2 (no billing). First checked whether the existing app could just be
+turned on: `modal app history open-inspect` → "Could not find a deployed app named
+'open-inspect'" — it was NEVER successfully deployed (the `stopped` entry was
+rolled-back residue), so there was nothing to turn on/modify in place; the 8-cap is
+a hard ceiling a single app can't exceed.
+
+Consolidation (commit pending):
+- `web_api.py`: removed `api_warm_sandbox` (unused) AND `api_stop_sandbox` +
+  `api_sandbox_status`; added ONE `api_sandbox_lifecycle` endpoint dispatching on
+  `{action: "status"|"stop"}` (same get_sandbox_by_id → terminate()/status.value
+  logic, same auth/log structure). Net 10 → **8 web functions**.
+- `modal-provider.ts`: stop()/destroy() → `api_sandbox_lifecycle {action:"stop"}`;
+  getStatus()/reattach() → `{action:"status"}`.
+- `session-do.ts`: the inline teardown `stopSandbox()` now POSTs
+  `api_sandbox_lifecycle {action:"stop"}` (was `api_stop_sandbox` — would have 404'd
+  post-deploy). `modal-url.test.ts` + `comprehensive-smoke.sh` updated off the
+  removed names.
+- Mock-Modal conformance test routes `/api-sandbox-lifecycle` by action; still 7/7.
+
+**Deployed:** `uv run modal deploy deploy.py` → "App deployed in 4.495s!". The 8 web
+functions: api_create_sandbox, api_sandbox_lifecycle, api_health, api_snapshot_sandbox,
+api_restore_sandbox, api_build_repo_image, api_validate_environment,
+api_delete_provider_image. `modal app list` shows `open-inspect` = **deployed**
+(was stopped). Live: https://omoios--open-inspect-api-sandbox-lifecycle.modal.run
+
+Verification: typecheck; test:node 97 (modal-provider.conformance 7); web_api.py
+compiles; modal-url + revoke-model-key green; adapter-coverage (ModalProvider covered).
+
+Note: `api_warm_sandbox` is gone — if warm-pooling is wanted later, re-add it (or fold
+a warm flag into api_create_sandbox) and free a slot (or upgrade the plan). S5c-3
+(real-Modal e2e: spawn → dial-back → file_put → boot-with-secrets → stop) can now run
+against the live app once ALLOWED_CONTROL_PLANE_HOSTS is set + a real sandbox spawn is
+driven; get_sandbox_by_id still returns a hardcoded READY (real-state poll = follow-up).

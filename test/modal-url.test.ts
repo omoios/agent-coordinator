@@ -11,8 +11,8 @@ describe("modalEndpointUrl", () => {
   });
 
   it("derives every endpoint Modal exposes", () => {
-    expect(modalEndpointUrl(base, "api_stop_sandbox")).toBe(
-      "https://kivo360--open-inspect-api-stop-sandbox.modal.run",
+    expect(modalEndpointUrl(base, "api_sandbox_lifecycle")).toBe(
+      "https://kivo360--open-inspect-api-sandbox-lifecycle.modal.run",
     );
     expect(modalEndpointUrl(base, "api_build_repo_image")).toBe(
       "https://kivo360--open-inspect-api-build-repo-image.modal.run",
