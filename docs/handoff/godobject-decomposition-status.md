@@ -7,13 +7,15 @@ abstractions. Topology (oracle-validated): ONE worker, `createXRouter()` ->
 actor but its internals become composed collaborators in `src/do/session/*`.
 
 ## Current activity (as of this writing)
-- **D5 DONE** (events-table data-access); D1-D5 = the full DO data/resolution layer
-  is now extracted. Working tree CLEAN. D5 added `insertEvent(sql, event)` to
-  `src/do/session/messages.ts` (which already owns the `events` table via
-  selectMessageEvents); `persistEvent` is now a thin delegate. DELIBERATELY LEFT ON
-  THE DO: `processSandboxEvent` (the inbound event switch), `handleAck`/the
-  `pendingAcks` re-send machinery (in-memory actor state), `handleSandboxError`
-  (HTTP handler) — all single-actor coordination.
+- **D6 DONE** (ws_client_mapping data-access). Working tree CLEAN. D6 extracted the
+  per-connection ws-client lifecycle SQL (`upsertWsClientMapping` on subscribe,
+  `deleteWsClientMapping` on sandbox/client disconnect + ws error) to
+  `src/do/session/ws-clients.ts`, DRYing the 3 identical delete-by-ws_id calls.
+  DELIBERATELY LEFT ON THE DO: the WS hub itself — `handleWebSocketUpgrade`/accept,
+  `broadcastToClients`, the hibernation `webSocketMessage`/`Close`/`Error` handlers
+  (they hold `this.ctx`/WebSocket runtime handles and ARE the single-actor coordination).
+  The 24h stale-sweep stays in messages.ts cleanupOldMessages (housekeeping).
+  (D5 before it: events INSERT -> insertEvent in messages.ts.)
 - **KEY FINDING for D6/D7**: the DO's remaining bulk is single-actor *coordination*
   (`processMessageQueue`, `processSandboxEvent`, the WS hibernation hub, spawn +
   Modal orchestration, the ACK machinery, alarms). Per `.opencode/rules/architectural-rules.md`
@@ -48,7 +50,7 @@ NOT extracted (left inline on purpose): `/api/events/ws` (OrgEventsDO stream),
 `/api/runs/*` (already Void handlers), `/accept-invitation/:id`, root/meta,
 `/api/inject-test-session` (dev).
 
-### DO phase — 5/8 data-layer slices done; D6/D7 are coordination (reassess)
+### DO phase — 6/8 data-layer slices done; D7 (spawn) is coordination (reassess)
 | Slice | What | Status |
 |---|---|---|
 | D1 | SQLite schema -> `src/do/session/schema.ts` (`initSessionSchema(sql)`) | DONE `aee6e14` |
@@ -56,7 +58,7 @@ NOT extracted (left inline on purpose): `/api/events/ws` (OrgEventsDO stream),
 | D3 | run-record + flush -> `src/do/session/run-record.ts` (RunRecordContext deps bundle; telemetry stays on DO) | DONE |
 | D4 | message data-access -> `src/do/session/messages.ts` (pure SQL helpers; dispatcher `processMessageQueue` stays on the DO) | DONE |
 | D5 | events data-access -> `insertEvent` in `src/do/session/messages.ts` (`persistEvent` delegate; `processSandboxEvent`/ACK machinery stay on the DO) | DONE |
-| D6 | ws-hub (`handleWebSocketUpgrade`/`webSocketMessage`/Close/Error/`broadcastToClients`) | pending |
+| D6 | ws-client data-access -> `src/do/session/ws-clients.ts` (per-connection upsert/delete; the WS hub coordination stays on the DO) | DONE |
 | D7 | spawn (`spawnSandbox`/`doSpawn` + Modal call) — RISKIEST; also extend `check:composition-root`/`check:architectural-rules` DO_FILE matching to follow moved code | pending |
 | D8 | optional: split the `__`-action dispatch in `handleHttpRequest` | pending |
 Keep ALL `__`-prefixed test actions ON the DO (they are the verification harness),

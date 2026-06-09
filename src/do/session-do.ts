@@ -67,6 +67,10 @@ import {
   countPendingMessages,
   cleanupOldMessages as cleanupOldMessagesFn,
 } from "./session/messages";
+import {
+  upsertWsClientMapping,
+  deleteWsClientMapping,
+} from "./session/ws-clients";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -477,8 +481,8 @@ export class SessionDO implements DurableObject {
           break;
         case "subscribe":
           if (data.participant_id && data.client_id) {
-            this.sql.exec(
-              "INSERT OR REPLACE INTO ws_client_mapping (ws_id, participant_id, client_id) VALUES (?, ?, ?)",
+            upsertWsClientMapping(
+              this.sql,
               this.extractWsId(tags),
               data.participant_id,
               data.client_id,
@@ -750,7 +754,7 @@ export class SessionDO implements DurableObject {
 
     if (tags.includes("sandbox")) {
       // Remove ws_client_mapping entries for this sandbox
-      this.sql.exec("DELETE FROM ws_client_mapping WHERE ws_id = ?", wsId);
+      deleteWsClientMapping(this.sql, wsId);
 
       // ACP mode: a drop is transient by contract — the sandbox re-dials and the
       // DO re-accepts (rebind). Notify the durable transport (it keeps the ACP
@@ -771,7 +775,7 @@ export class SessionDO implements DurableObject {
       }
     } else {
       // Client disconnect
-      this.sql.exec("DELETE FROM ws_client_mapping WHERE ws_id = ?", wsId);
+      deleteWsClientMapping(this.sql, wsId);
     }
   }
 
@@ -780,7 +784,7 @@ export class SessionDO implements DurableObject {
   async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
     const tags = this.ctx.getTags(ws);
     const wsId = this.extractWsId(tags);
-    this.sql.exec("DELETE FROM ws_client_mapping WHERE ws_id = ?", wsId);
+    deleteWsClientMapping(this.sql, wsId);
   }
 
   // ── alarm() — the watchdog ────────────────────────────────────────────────
