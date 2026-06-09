@@ -71,6 +71,12 @@ import {
   upsertWsClientMapping,
   deleteWsClientMapping,
 } from "./session/ws-clients";
+import {
+  type SandboxState,
+  readSandboxState,
+  setSandboxStatus,
+  touchSandboxHeartbeat,
+} from "./session/sandbox-state";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -92,15 +98,6 @@ export interface ProcessingMessage {
   started_at: number;
 }
 
-interface SandboxState {
-  id?: string;
-  status: "pending" | "spawning" | "connecting" | "ready" | "running" | "stale" | "stopped" | "failed";
-  last_heartbeat: number;
-  last_activity: number;
-  auth_token_hash: string | null;
-  modal_sandbox_id: string | null;
-
-}
 
 // ── SessionDO ────────────────────────────────────────────────────────────────
 export class SessionDO implements DurableObject {
@@ -1807,43 +1804,15 @@ export class SessionDO implements DurableObject {
   }
 
   private getSandboxState(): SandboxState {
-    const stmt = this.sql.exec(
-      "SELECT status, last_heartbeat, last_activity, auth_token_hash, modal_sandbox_id FROM sandbox_state WHERE id = 'default'",
-    );
-    const rows = [...stmt];
-    if (rows.length === 0) {
-      return {
-        status: "pending",
-        last_heartbeat: 0,
-        last_activity: 0,
-        auth_token_hash: null,
-        modal_sandbox_id: null,
-      };
-    }
-    const row = rows[0];
-    return {
-      status: String(row.status) as SandboxState["status"],
-      last_heartbeat: Number(row.last_heartbeat),
-      last_activity: Number(row.last_activity),
-      auth_token_hash: row.auth_token_hash ? String(row.auth_token_hash) : null,
-      modal_sandbox_id: row.modal_sandbox_id ? String(row.modal_sandbox_id) : null,
-    };
+    return readSandboxState(this.sql);
   }
 
   private updateSandboxStatus(status: SandboxState["status"]): void {
-    this.sql.exec(
-      "UPDATE sandbox_state SET status = ? WHERE id = 'default'",
-      status,
-    );
+    setSandboxStatus(this.sql, status);
   }
 
   private updateSandboxHeartbeat(): void {
-    const now = Date.now();
-    this.sql.exec(
-      "UPDATE sandbox_state SET last_heartbeat = ?, last_activity = ? WHERE id = 'default'",
-      now,
-      now,
-    );
+    touchSandboxHeartbeat(this.sql, Date.now());
   }
 
   private broadcastToClients(message: object): void {

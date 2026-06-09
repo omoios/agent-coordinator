@@ -7,24 +7,29 @@ abstractions. Topology (oracle-validated): ONE worker, `createXRouter()` ->
 actor but its internals become composed collaborators in `src/do/session/*`.
 
 ## Current activity (as of this writing)
-- **D6 DONE** (ws_client_mapping data-access). Working tree CLEAN. D6 extracted the
-  per-connection ws-client lifecycle SQL (`upsertWsClientMapping` on subscribe,
-  `deleteWsClientMapping` on sandbox/client disconnect + ws error) to
-  `src/do/session/ws-clients.ts`, DRYing the 3 identical delete-by-ws_id calls.
-  DELIBERATELY LEFT ON THE DO: the WS hub itself — `handleWebSocketUpgrade`/accept,
-  `broadcastToClients`, the hibernation `webSocketMessage`/`Close`/`Error` handlers
-  (they hold `this.ctx`/WebSocket runtime handles and ARE the single-actor coordination).
-  The 24h stale-sweep stays in messages.ts cleanupOldMessages (housekeeping).
-  (D5 before it: events INSERT -> insertEvent in messages.ts.)
-- **KEY FINDING for D6/D7**: the DO's remaining bulk is single-actor *coordination*
-  (`processMessageQueue`, `processSandboxEvent`, the WS hibernation hub, spawn +
-  Modal orchestration, the ACK machinery, alarms). Per `.opencode/rules/architectural-rules.md`
-  (skeleton-vs-motion; one CF actor owns webSocketMessage/alarm/fetch), this is
-  "motion" that MUST stay on the DO — it does NOT decompose into `src/do/session/*`
-  modules without a stable seam. D6 (ws-hub) and D7 (spawn) therefore are NOT clean
-  data-layer extractions like D1-D5; they need a design decision (likely: leave the
-  coordination on the DO; extract only any remaining pure SQL e.g. ws_client_mapping
-  CRUD / sandbox_state reads), NOT a mechanical move. Reassess before executing.
+- **D7 DONE** (sandbox_state canonical accessors). Working tree CLEAN. D7 extracted the
+  three shared sandbox_state accessors — `readSandboxState` (the canonical SELECT +
+  default-row fallback + the `SandboxState` type), `setSandboxStatus`,
+  `touchSandboxHeartbeat` — to `src/do/session/sandbox-state.ts`. DELIBERATELY LEFT
+  ON THE DO: `doSpawn`/`spawnSandbox` (token mint + Modal HMAC + the Modal API call +
+  circuit breaker + audit) AND the ~20 field-by-field sandbox_state UPDATEs scattered
+  through spawn/watchdog/lifecycle — those status transitions ARE the 13-state FSM
+  "motion" and stay on the actor. No guard-script changes were needed (doSpawn did
+  NOT move, so the DO_FILE matching still covers it; guards still green).
+  (D6 before it: ws_client_mapping per-connection SQL -> ws-clients.ts.)
+- **DECOMPOSITION COMPLETE for the extractable surface.** D1-D7 pulled every clean
+  data/resolution layer out of the SessionDO god object into 6 `src/do/session/*`
+  collaborator modules (schema, sandbox-env, run-record, messages, ws-clients,
+  sandbox-state). What REMAINS in session-do.ts is, by design, single-actor
+  *coordination* ("motion"): `processMessageQueue` (FIFO dispatch), `processSandboxEvent`
+  (inbound event switch), `doSpawn`/`spawnSandbox` (Modal orchestration + FSM),
+  the WS hibernation hub (`broadcastToClients` + `webSocketMessage`/`Close`/`Error`),
+  the ACK re-send machinery, and the alarm watchdog. Per
+  `.opencode/rules/architectural-rules.md` (skeleton-vs-motion; one CF actor owns
+  webSocketMessage/alarm/fetch), this MUST stay on the one actor and does NOT
+  decompose into modules without a stable seam — extracting it would fragment the
+  FSM and break tenant isolation. D8 (split the `__`-action dispatch) is OPTIONAL
+  cosmetic cleanup, NOT a decomposition need.
 - Cadence rule (from the oracle): ship each slice ALONE, full suite green, NO
   fixture edits, one commit per verified slice. NEVER weaken a fail-closed /
   tenant-isolation test. DO collaborators live in `src/do/session/*` (not src/lib).
@@ -50,7 +55,7 @@ NOT extracted (left inline on purpose): `/api/events/ws` (OrgEventsDO stream),
 `/api/runs/*` (already Void handlers), `/accept-invitation/:id`, root/meta,
 `/api/inject-test-session` (dev).
 
-### DO phase — 6/8 data-layer slices done; D7 (spawn) is coordination (reassess)
+### DO phase — 7/8 done (D1-D7 = all extractable data/resolution layers); D8 optional
 | Slice | What | Status |
 |---|---|---|
 | D1 | SQLite schema -> `src/do/session/schema.ts` (`initSessionSchema(sql)`) | DONE `aee6e14` |
@@ -59,8 +64,8 @@ NOT extracted (left inline on purpose): `/api/events/ws` (OrgEventsDO stream),
 | D4 | message data-access -> `src/do/session/messages.ts` (pure SQL helpers; dispatcher `processMessageQueue` stays on the DO) | DONE |
 | D5 | events data-access -> `insertEvent` in `src/do/session/messages.ts` (`persistEvent` delegate; `processSandboxEvent`/ACK machinery stay on the DO) | DONE |
 | D6 | ws-client data-access -> `src/do/session/ws-clients.ts` (per-connection upsert/delete; the WS hub coordination stays on the DO) | DONE |
-| D7 | spawn (`spawnSandbox`/`doSpawn` + Modal call) — RISKIEST; also extend `check:composition-root`/`check:architectural-rules` DO_FILE matching to follow moved code | pending |
-| D8 | optional: split the `__`-action dispatch in `handleHttpRequest` | pending |
+| D7 | sandbox_state accessors -> `src/do/session/sandbox-state.ts` (readSandboxState/setSandboxStatus/touchSandboxHeartbeat + SandboxState type; doSpawn + the FSM UPDATEs stay on the DO) | DONE |
+| D8 | split the `__`-action dispatch | DROPPED — optional cosmetic; the `__` actions are the test harness, stay on the DO (extracting adds complexity for no decomposition value) |
 Keep ALL `__`-prefixed test actions ON the DO (they are the verification harness),
 `isProductionBlockedDebugAction` stays first.
 
