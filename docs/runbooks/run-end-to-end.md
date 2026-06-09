@@ -1,0 +1,133 @@
+# Runbook — run the pipeline start to finish (message in → agent → message back)
+
+> Verified live 2026-06-09. The goal: a prompt enters, credentials ride through the
+> control plane to a real AI coding agent, the agent runs, and a reply streams back.
+
+## The pipeline (what actually happens)
+
+```
+chat SPA ──POST /api/sessions (x-api-key)──────────────▶ control plane (Worker)  → Postgres row + SessionDO
+   │     ──POST /api/sessions/:id/start───────────────▶ SessionDO.spawnSandbox → doSpawn
+   │     ──WS  /api/sessions/:id/ws?key=<apiKey>──────▶ SessionDO WS hub (inline auth on the upgrade)
+   │     ──POST /api/sessions/:id/messages (x-api-key)▶ SessionDO: enqueue (FIFO messages table)
+   │                                                          │
+   │                                          doSpawn assembles credentials + spawns the sandbox:
+   │                                          - SANDBOX_AUTH_TOKEN (bare) + SHA-256 stored as auth_token_hash
+   │                                          - CONTROL_PLANE_URL (the sandbox dials BACK to this)
+   │                                          - model cred: LiteLLM run-scoped virtual key OR BYOK provider key
+   │                                          - clone token (only if a repo is attached)
+   │                                                          ▼
+   │                                          sandbox boots OpenCode + bridge → dials CONTROL_PLANE_URL
+   │                                          over WSS, Authorization: Bearer <SANDBOX_AUTH_TOKEN>
+   │                                          (DO checks SHA-256 == auth_token_hash) → status `ready`
+   │                                          → processMessageQueue dispatches the prompt to the agent
+   │                                                          │
+   ◀── sandbox_event frames (token / reasoning / tool_call / execution_complete) ── DO broadcasts to the FE WS
+        SDK maps → StreamEvent → assistant-adapter → chat store → Thread renders tokens + tool cards
+```
+
+**Credentials** (frontend → server): `x-api-key` header on every REST call; browser WebSocket
+can't set headers, so the same key rides as `?key=` on the WS URL. The key is a Better-Auth
+`ac_...` api-key scoped to `(userId, organizationId)`. Source in the SPA: `VITE_API_KEY`
+(`packages/chat/src/lib/config.ts`). Base URL: `controlPlaneUrl()` = `http://localhost:8789`
+in dev, `VITE_BASE_URL` in prod (`packages/chat/src/lib/control-plane.ts`).
+
+**Credentials** (server → agent): assembled in `src/do/session-do.ts:doSpawn` (~2075), injected as
+sandbox env. A **bare prompt with no repo works** — only git ops need a GitHub token. Minimum to
+get one real model reply:
+- Control plane: `ENCRYPTION_KEY`, `CONTROL_PLANE_URL`, `MODAL_API_URL`, `MODAL_API_SECRET`.
+- **One** model credential, either:
+  - **Gateway**: `LITELLM_BASE_URL` + `LITELLM_MASTER_KEY` set → DO mints a run-scoped virtual key,
+    injects `OPENAI_BASE_URL` + `OPENAI_API_KEY`. No provider key needed.
+  - **BYOK**: a provider key stored as a tenant secret — `PUT /api/provider-keys/anthropic`
+    (or `PUT /api/secrets/ANTHROPIC_API_KEY`). Injected verbatim; OpenCode's `write-auth.js`
+    maps it into `~/.local/share/opencode/auth.json`.
+
+## The one gap to know
+
+`npm run dev:local` starts the control plane (:8789) + chat (:5174) **but wires no sandbox**.
+With no `SANDBOX_RUNTIME` set, `doSpawn` falls through to the **Modal** path, which can't run
+against localhost (Modal is cloud; it dials back to `CONTROL_PLANE_URL`, which must be publicly
+reachable). So a prompt from the local SPA **queues but never gets a reply** unless you pick one
+of the tiers below.
+
+## Tier A — local frontend loop, echo agent (no LLM, proves FE↔creds↔DO↔reply)
+
+Make the chat round-trip locally with zero cloud deps. The "agent" is an in-DO echo.
+
+```bash
+# 1. one-time: deps + pg0 + local migrations
+npm run setup
+# 2. enable the in-process controller (echo) for local spawn:
+echo 'SANDBOX_RUNTIME=controller' >> .dev.vars          # local-only; absent in prod
+# 3. run the stack
+npm run dev:local                                         # control plane :8789 + chat :5174
+```
+Then in the SPA (built `VITE_CHAT_MODE=real`, `VITE_API_KEY=<an ac_ key>`, `VITE_BASE_URL=http://localhost:8789`):
+type a task → it creates a session, opens the `?key=` WS, POSTs the message, and the DO streams the
+prompt back word-by-word over the **real** WS with **real** api-key auth. This exercises the entire
+frontend → control-plane → DO → stream-back loop and the credential plumbing — only the model is
+replaced by an echo. (Gated in `doSpawn` line ~2088 / `processMessageQueue`; `SANDBOX_RUNTIME` is
+read in `src/env.ts`.)
+
+## Tier B — real agent locally (PROVEN 2026-06-09, no cloud, no frontend)
+
+Real `opencode`/`omp` runs and replies over a real authenticated control-plane WebSocket. Prereqs:
+`opencode` on PATH with a configured `~/.local/share/opencode/auth.json` (verify: `command -v opencode`).
+
+```bash
+# fastest: real agent over stdio (ACP), single turn
+npx tsx scripts/acp-harness.ts opencode --compact --prompt "Reply: PIPELINE IS OK"
+#   → reply: "PIPELINE IS OK"  (real model)
+
+# full local control-plane WS stack: provider spawns the sandbox runtime, it dials back over a
+# real WS with the Bearer auth-token-hash handshake, runs the real agent, survives a WS drop:
+ACP_AGENT=opencode npx tsx scripts/local-acp-process-e2e.ts
+#   → control plane up at ws://… ; sandbox connected ; turn 1 end_turn (real reply) ;
+#     socket killed → re-dial (connectCount=2) → turn 2 end_turn → clean teardown.
+
+# real agent through the hexagonal controller composition (LocalProvider + AcpAgent + DoAgentController):
+npx tsx scripts/acp-full-flow.ts        # multi-turn
+npx tsx scripts/opencode-acp-conformance.ts   # asserts the CodingAgent contract
+
+# zero-dep transport/lifecycle proof (no binaries, instant):
+npx tsx scripts/acp-flow-watch.ts
+```
+This proves the half that matters most: **credentials carried to a real agent that runs and streams
+back over an authenticated, reconnect-surviving WebSocket** — exactly the DO↔sandbox contract Modal uses.
+
+## Tier C — the real full thing (frontend → real agent in a cloud sandbox)
+
+This is the literal end-to-end and requires a **deployed, publicly reachable** control plane (the Modal
+sandbox dials back to `CONTROL_PLANE_URL`; localhost is unreachable from Modal).
+
+1. **Model credential** — pick one:
+   - set `LITELLM_BASE_URL` (already `https://litellm.omoios.dev` in `wrangler.jsonc`) + `wrangler secret put LITELLM_MASTER_KEY`; or
+   - mint an api-key, then `PUT /api/provider-keys/anthropic` with your provider key (stored encrypted per-tenant).
+2. **Secrets present** on the deployed Worker: `ENCRYPTION_KEY`, `BETTER_AUTH_SECRET`, `MODAL_API_SECRET`
+   (must match the deployed Modal app's secret), `GITHUB_*` (only if cloning repos). `MODAL_API_URL`
+   is already `https://omoios--open-inspect` and the Modal app is deployed.
+3. **Deploy** the control plane: `npm run deploy` (or `npm run deploy:control-plane`). Confirm
+   `CONTROL_PLANE_URL` / `BETTER_AUTH_URL` point at the deployed origin (`wrangler.jsonc` vars).
+4. **Mint an api-key** (Better Auth `POST /api/auth/api-key/create`, or the SPA settings) and build the
+   chat with `VITE_CHAT_MODE=real`, `VITE_API_KEY=ac_...`, `VITE_BASE_URL=<deployed origin>`.
+5. Open the SPA → type a task (no repo needed for a bare prompt) → watch real tokens stream from a real
+   OpenCode sandbox.
+
+Smoke the deployed Modal leg directly with `npm run smoke:gateway` / `test/e2e/*.sh` (manual scripts).
+
+## Verify the wiring (no cloud needed)
+```bash
+npm test                                  # full suite incl. ws-streaming + surface-contract + run-flush
+npx tsx scripts/acp-flow-watch.ts         # transport/lifecycle, instant
+ACP_AGENT=opencode npx tsx scripts/local-acp-process-e2e.ts   # real agent + WS + auth + reconnect
+```
+
+## Where each piece lives
+- Frontend send/stream: `packages/chat/src/lib/{control-plane,sdk,real-adapter,chat-runtime-store}.ts`,
+  `packages/sdk/src/{streaming-core,streaming.browser,sessions,client}.ts`, `packages/assistant-adapter/src/index.ts`.
+- Server routes + WS upgrade + inline auth: `src/routes/sessions.ts`; auth resolver: `src/lib/{route-auth,resolve-context}.ts`.
+- Spawn + credential assembly: `src/do/session-do.ts:doSpawn`; env build: `src/do/session/sandbox-env.ts`;
+  model gateway: `src/lib/{litellm,model-gateway/*}.ts`; GitHub token: `src/lib/github-token-resolver.ts`.
+- Sandbox runtime (real agent): `scripts/*acp*`, `packages/sandbox-runtime/` (bridge + supervisor),
+  `packages/modal-infra/` (the cloud data plane).
