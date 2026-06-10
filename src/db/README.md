@@ -23,7 +23,7 @@ and where to make changes.
 
 ## Load-bearing gotchas
 
-1. **pg pool must not cache across requests locally.** `getPgDb` caches a `pg.Pool` at module scope — valid only behind Hyperdrive (prod). Local `wrangler dev` sets `globalThis.__PG_NO_POOL_CACHE__` to bust the cache per-request.
+1. **pg pool is per-request everywhere (never module-scoped).** `getPgDb` builds a fresh `pg.Pool` per call and never caches across requests — a pg socket can't cross request IO-contexts in workerd, which hung prod even behind Hyperdrive (a cached connection dies on Neon idle/scale-to-zero → "code had hung"). Hyperdrive does the real server-side pooling. For an explicit open/run/close lifecycle, prefer `withPgDb` (`src/db/pg/client.ts`).
 2. **`DATABASE_URL` is a prod footgun.** `pg:migrate:local` pins the local pg0 URL — a stray prod Neon URL won't be migrated by a `:local` command.
 3. **Migration `0006` can't replay from scratch with drizzle-kit.** The test migrator tolerates this (deferred FK retry), but `npm run setup` expects a pre-seeded pg0.
 

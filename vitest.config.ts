@@ -19,10 +19,6 @@ export default defineWorkersConfig(async () => {
       // Ensures the PG schema exists once before the suite (idempotent no-op
       // against an already-migrated DB). Runs in Node, not the worker isolate.
       globalSetup: ['./test/helpers/pg-global-setup.ts'],
-      // Runs INSIDE the worker isolate: disables getPgDb's cross-request pool
-      // cache, which hangs under miniflare (no Hyperdrive proxy). See the file
-      // header and src/db/pg/pool.ts for why.
-      setupFiles: ['./test/helpers/pg-no-pool-cache.ts'],
       pool: '@cloudflare/vitest-pool-workers',
       poolOptions: {
         workers: {
