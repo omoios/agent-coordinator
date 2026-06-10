@@ -28,7 +28,7 @@ import {
  */
 export class LiteLLMGateway implements ModelGateway {
   readonly name = "litellm";
-  readonly capabilities: GatewayCapabilities = { byok: false };
+  readonly capabilities: GatewayCapabilities = { byok: false, mintsKeys: true };
 
   constructor(private readonly env: Env) {}
 

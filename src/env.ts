@@ -71,6 +71,11 @@ export type Env = {
   // (/api/governance/*, /api/providers/*). Used only when MODEL_GATEWAY=bifrost.
   BIFROST_BASE_URL?: string;
   BIFROST_API_KEY?: string;
+  // Direct/BYOK mode (MODEL_GATEWAY=direct): no managed gateway. The tenant's own
+  // provider key (a tenant secret) is used directly. Optional OpenAI-compatible base
+  // URL (e.g. https://openrouter.ai/api/v1) injected as OPENAI_BASE_URL; unset → the
+  // provider's own default endpoint.
+  MODEL_PROVIDER_BASE_URL?: string;
   // "controller" → routes spawn + message loop through the decoupled port
   // layer (DoAgentController with fakes) instead of the real Modal sandbox
   // path. Dev/test only; absent in production.

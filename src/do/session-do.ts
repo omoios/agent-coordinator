@@ -2236,7 +2236,7 @@ export class SessionDO implements DurableObject {
       let sandboxSecrets = tenantSecrets;
       const modelEnv: Record<string, string> = {};
       const gateway = selectModelGateway(env);
-      if (gateway.isConfigured()) {
+      if (gateway.isConfigured() && gateway.capabilities.mintsKeys) {
         const minted = await gateway.mintRunKey({
           runId: session.id,
           tenantId: session.organization_id,
@@ -2266,12 +2266,28 @@ export class SessionDO implements DurableObject {
           byok_stripped: env.LITELLM_STRIP_BYOK === "1",
           stripped_provider_keys: stripped, // names only, never values
         });
+      } else if (gateway.isConfigured()) {
+        // Direct/BYOK passthrough (capabilities.mintsKeys === false): no key is
+        // minted — the tenant's own provider key (a tenant secret) is used directly.
+        // Inject only an optional OpenAI-compatible base URL (e.g. OpenRouter);
+        // without one the provider's default endpoint is used.
+        const base = gateway.sandboxBaseUrl();
+        if (base) modelEnv.OPENAI_BASE_URL = base;
+        this.log.info("model.gateway.byok_direct", {
+          sandbox_id: sbxId,
+          run_id: session.id,
+          organization_id: session.organization_id,
+          gateway: gateway.name,
+          base_url: base ?? null,
+          injected: base ? ["OPENAI_BASE_URL"] : [],
+          note: "BYOK passthrough — tenant provider key used directly, no minted key",
+        });
       } else {
         this.log.warn("model.gateway.not_configured", {
           sandbox_id: sbxId,
           organization_id: session.organization_id,
           message:
-            "LITELLM_BASE_URL/LITELLM_MASTER_KEY unset — legacy raw-BYOK path; set the gateway to remove provider keys from the sandbox",
+            "minting gateway unconfigured — legacy raw-BYOK path; set MODEL_GATEWAY=direct (or a gateway) to make the model-credential path explicit",
         });
       }
 

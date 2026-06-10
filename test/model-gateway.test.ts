@@ -3,6 +3,7 @@ import {
   selectModelGateway,
   LiteLLMGateway,
   BifrostGateway,
+  DirectProviderGateway,
   GatewayUnsupportedError,
 } from "../src/lib/model-gateway";
 import type { Env } from "../src/env";
@@ -22,6 +23,11 @@ const LITELLM_ENV = {
 const BIFROST_ENV = {
   MODEL_GATEWAY: "bifrost",
   BIFROST_BASE_URL: "http://bifrost.test",
+} as unknown as Env;
+
+const DIRECT_ENV = {
+  MODEL_GATEWAY: "direct",
+  MODEL_PROVIDER_BASE_URL: "https://openrouter.ai/api/v1",
 } as unknown as Env;
 
 const realFetch = globalThis.fetch;
@@ -60,6 +66,7 @@ describe("selectModelGateway", () => {
     expect(selectModelGateway({} as unknown as Env)).toBeInstanceOf(LiteLLMGateway);
     expect(selectModelGateway(LITELLM_ENV)).toBeInstanceOf(LiteLLMGateway);
     expect(selectModelGateway(BIFROST_ENV)).toBeInstanceOf(BifrostGateway);
+    expect(selectModelGateway(DIRECT_ENV)).toBeInstanceOf(DirectProviderGateway);
   });
 
   it("throws on an unknown gateway id", () => {
@@ -69,6 +76,7 @@ describe("selectModelGateway", () => {
   it("advertises the BYOK capability split", () => {
     expect(selectModelGateway(LITELLM_ENV).capabilities.byok).toBe(false);
     expect(selectModelGateway(BIFROST_ENV).capabilities.byok).toBe(true);
+    expect(selectModelGateway(DIRECT_ENV).capabilities.byok).toBe(false);
   });
 });
 
@@ -179,5 +187,39 @@ describe("BifrostGateway", () => {
     expect(calls[0].url).toBe("http://bifrost.test/api/governance/customers");
     expect(calls[0].body.budget).toMatchObject({ max_limit: 2000 });
     expect(calls[1].body.customer_id).toBe("cust-1");
+  });
+});
+
+describe("DirectProviderGateway", () => {
+  it("is BYOK-direct: no minting, no registration, always available", () => {
+    const gw = new DirectProviderGateway(DIRECT_ENV);
+    expect(gw.name).toBe("direct");
+    expect(gw.capabilities).toEqual({ byok: false, mintsKeys: false });
+    expect(gw.isConfigured()).toBe(true);
+  });
+
+  it("injects the OpenAI-compatible base URL when set, else null", () => {
+    expect(new DirectProviderGateway(DIRECT_ENV).sandboxBaseUrl()).toBe(
+      "https://openrouter.ai/api/v1",
+    );
+    expect(
+      new DirectProviderGateway({ MODEL_GATEWAY: "direct" } as unknown as Env).sandboxBaseUrl(),
+    ).toBeNull();
+  });
+
+  it("fails closed on every key-management method (the tenant key is used directly)", async () => {
+    const gw = new DirectProviderGateway(DIRECT_ENV);
+    await expect(gw.mintRunKey({ runId: "r", tenantId: "t" })).rejects.toBeInstanceOf(
+      GatewayUnsupportedError,
+    );
+    await expect(gw.createTenant({ name: "x" })).rejects.toBeInstanceOf(GatewayUnsupportedError);
+    await expect(gw.createGroup({ name: "x" })).rejects.toBeInstanceOf(GatewayUnsupportedError);
+    await expect(
+      gw.registerProviderKey({ provider: "openai", secret: "sk" }),
+    ).rejects.toBeInstanceOf(GatewayUnsupportedError);
+  });
+
+  it("revokeKey is a harmless no-op (nothing was minted)", async () => {
+    expect(await new DirectProviderGateway(DIRECT_ENV).revokeKey("anything")).toBe(true);
   });
 });

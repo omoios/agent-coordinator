@@ -21,7 +21,7 @@ import {
  */
 export class BifrostGateway implements ModelGateway {
   readonly name = "bifrost";
-  readonly capabilities: GatewayCapabilities = { byok: true };
+  readonly capabilities: GatewayCapabilities = { byok: true, mintsKeys: true };
 
   constructor(private readonly env: Env) {}
 

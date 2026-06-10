@@ -121,9 +121,20 @@ sandbox dials back to `CONTROL_PLANE_URL`; localhost is unreachable from Modal).
 to Cloudflare on the omoios domain** (the domain is already in Cloudflare — pick the Omoi OS / omoios
 setup so `CONTROL_PLANE_URL`/`BETTER_AUTH_URL` resolve to a public origin Modal can reach back).
 
-1. **Model credential** — pick one:
-   - set `LITELLM_BASE_URL` (already `https://litellm.omoios.dev` in `wrangler.jsonc`) + `wrangler secret put LITELLM_MASTER_KEY`; or
-   - mint an api-key, then `PUT /api/provider-keys/anthropic` with your provider key (stored encrypted per-tenant).
+1. **Model credential** — the gateway is a swappable port (`MODEL_GATEWAY`, `src/lib/model-gateway/`).
+   Pick one:
+   - **`MODEL_GATEWAY=direct` (BYOK-direct — recommended; no LiteLLM Enterprise, no gateway to run):**
+     mint an api-key, then `PUT /api/provider-keys/anthropic` (or `openai`/`openrouter`) with your
+     provider key — stored encrypted per-tenant and injected into the sandbox; the agent calls the
+     provider directly. For an OpenAI-compatible provider (e.g. OpenRouter) also set
+     `MODEL_PROVIDER_BASE_URL` (e.g. `https://openrouter.ai/api/v1`). No key minting/orgs needed.
+   - **`MODEL_GATEWAY=bifrost` (self-hosted OSS gateway, BYOK-capable):** set `BIFROST_BASE_URL`
+     (+`BIFROST_API_KEY`); the control plane mints run-scoped virtual keys + meters spend.
+   - **`MODEL_GATEWAY=litellm` (default):** `LITELLM_BASE_URL` + `LITELLM_MASTER_KEY`. NOTE: BYOK
+     provider-key registration + org/key management is LiteLLM **Enterprise**-gated, so prefer
+     `direct` or `bifrost`. Your own gateway = a new adapter implementing `ModelGateway`
+     (`src/lib/model-gateway/types.ts`) + a `case` in `selectModelGateway`, verified by
+     `test/model-gateway.test.ts`.
 2. **Secrets present** on the deployed Worker: `ENCRYPTION_KEY`, `BETTER_AUTH_SECRET`, `MODAL_API_SECRET`
    (must match the deployed Modal app's secret), `GITHUB_*` (only if cloning repos). `MODAL_API_URL`
    is already `https://omoios--open-inspect` and the Modal app is deployed.
