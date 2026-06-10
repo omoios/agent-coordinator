@@ -13,6 +13,7 @@ const KEY = process.env.OPENROUTER_API_KEY ?? "";
 const MODEL = process.env.TIERC_MODEL ?? "openrouter/openai/gpt-4o-mini";
 const REPO_OWNER = process.env.TIERC_OWNER ?? "autoworkz";
 const REPO_NAME = process.env.TIERC_REPO ?? "agent-coordinator";
+const BRANCH = process.env.TIERC_BRANCH ?? "main";
 const PROMPT = process.env.PROMPT ?? "Reply with exactly the two words: TIER C-LIVE. Do not use any tools.";
 const PROVISION_ONLY = process.env.PROVISION_ONLY === "1";
 
@@ -73,7 +74,7 @@ async function main(): Promise<void> {
         title: "tier c openrouter",
         repo_owner: REPO_OWNER,
         repo_name: REPO_NAME,
-        base_branch: "main",
+        base_branch: BRANCH,
         model: MODEL,
       }),
     }),
