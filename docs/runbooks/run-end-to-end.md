@@ -147,6 +147,34 @@ setup so `CONTROL_PLANE_URL`/`BETTER_AUTH_URL` resolve to a public origin Modal 
 
 Smoke the deployed Modal leg directly with `npm run smoke:gateway` / `test/e2e/*.sh` (manual scripts).
 
+## Environment proof — clone + install + run a real test suite (VERIFIED 2026-06-10)
+
+The sandbox is a real dev environment, not just a file editor — proven against a real
+public repo's actual test suite (via `scripts/prod-tier-c.ts` against the deployed prod):
+```
+repo octocat/Hello-World  → agent read README → "Hello World!"            (clone + read)
+sandbox                   → npm install left-pad + node --test → # pass 1  (deps + run)
+repo expressjs/express    → npm install (devDeps) + npm test → 1249 passing (real suite)
+```
+Recipe (any public repo with a self-contained suite):
+```bash
+KEY=$(grep -E '^OPENROUTER_API_KEY=' .dev.vars | head -1 | cut -d= -f2-)
+OPENROUTER_API_KEY="$KEY" TIERC_OWNER=<org> TIERC_REPO=<repo> TIERC_BRANCH=<default-branch> \
+  TIERC_MODEL=openrouter/openai/gpt-4o \
+  PROMPT="install dependencies and run the test suite; paste the raw output" \
+  npx tsx scripts/prod-tier-c.ts
+# watch the sandbox shell in another terminal: modal app logs open-inspect
+```
+Notes / known gaps (capability proven; productization remains):
+- **Private repos** (e.g. `omoios/agent-coordinator`) need the **GitHub App installed** on the
+  org so the spawn mints a clone token; public repos clone unauthenticated (no token).
+- **Clone-failure is silent**: `entrypoint.py:perform_git_sync` returning False only aborts in
+  validation/build mode — a normal session proceeds on an empty workspace and the agent
+  hallucinates (the earlier "Zod" answer). Fix pending: make a configured-repo clone failure
+  fatal + surfaced (`packages/sandbox-runtime/.../entrypoint.py` → `modal deploy deploy.py`).
+- **Setup autodiscovery** (environment-profiles) + **pre-built repo images** (cron, gated off)
+  are unbuilt — today setup is agent-prompted, not auto-detected, and every spawn is a cold install.
+
 ## Verify the wiring (no cloud needed)
 ```bash
 npm test                                  # full suite incl. ws-streaming + surface-contract + run-flush
