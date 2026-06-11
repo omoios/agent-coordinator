@@ -1,6 +1,6 @@
 # Next steps — agent-coordinator
 
-_Last updated 2026-06-10. Baseline: `main` @ `a519a0b` (merge of `integration/known-gaps-7`)._
+_Last updated 2026-06-11. Baseline: `main` @ `fc0c77c` (clean, pushed)._
 
 ## Where we are (proven, on main)
 The full hosted-coding-agent pipeline works **end-to-end in production**:
@@ -10,9 +10,28 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
   - clone a repo (octocat/Hello-World → agent read README → `Hello World!`)
   - install deps + run code (`npm install left-pad` + `node --test` → `# pass 1`)
   - **run a real repo's full suite** (`expressjs/express` → `npm install` + `npm test` → **1249 passing**)
-- **Prod**: `https://agent-coordinator.kevin-c73.workers.dev` (Version `856526f9`), `MODEL_GATEWAY=direct` (BYOK, OpenRouter key in `.dev.vars` + stored per-tenant).
+- **Prod**: `https://agent-coordinator.kevin-c73.workers.dev` (Version `856526f9`+ — a `wrangler secret put GITHUB_APP_PRIVATE_KEY` this session has since bumped it), `MODEL_GATEWAY=direct` (BYOK, OpenRouter key in `.dev.vars` + stored per-tenant).
 - **Rollback anchors**: tag `checkpoint-2026-06-10-env-proven`; `main` pre-merge = `d869d70` (undo the merge with `git revert -m 1 a519a0b` or `git reset --hard d869d70`).
 - Full runbook: `docs/runbooks/run-end-to-end.md`. Smoke: `npx tsx scripts/prod-tier-c.ts`. Sandbox shell logs: `modal app logs open-inspect`.
+
+## Shipped this session (all on main, pushed)
+- **God-object decomposition COMPLETE** — the original goal of this work. `index.ts` ~2,700 -> ~370
+  lines (all routes in `src/routes/*.ts`, slices W1-W7); the SessionDO's extractable data/resolution
+  layers pulled into 6 collaborator modules in `src/do/session/*` (slices D1-D7). Coordination "motion"
+  (`processMessageQueue`, `processSandboxEvent`, `doSpawn`, the WS hibernation hub, ACK re-send, alarm
+  watchdog) deliberately STAYS on the one actor per `.opencode/rules/architectural-rules.md`. Full
+  detail + per-slice commit table: `docs/handoff/godobject-decomposition-status.md`. D8 (split the
+  `__`-action dispatch) is optional cosmetic, not a decomposition need.
+- **PG pool hang fix** (`1b5ff35`) — `getPgDb` no longer caches a `pg.Pool` across requests (a cached
+  workerd socket can't cross request IO-contexts, and stale Neon connections die idle; this killed
+  GitHub sign-in + every auth DB write in prod, "code had hung"). Now per-request pools +
+  `__PG_NO_POOL_CACHE__`. Reverses the old AGENTS.md gotcha-#1 "caching is intended for efficiency".
+- **DirectProviderGateway** (`c027956`) — `MODEL_GATEWAY=direct`: BYOK-direct, no LiteLLM Enterprise;
+  `mintsKeys=false`, so doSpawn keeps the tenant's raw provider key (+ optional `OPENAI_BASE_URL`).
+- **Controller messageId fix** (`a80839f`) — `AgentController.prompt` threads the POSTed messageId so
+  the SDK doesn't drop tokens (it filters streamed tokens by messageId). Tier A echo proven 12/12.
+- **Void Phase 2 Group A** (`9648a51`) — 6 meta/health routes migrated to Void file-routes; B-F deferred
+  (`docs/gaps-and-issues/void-migration-findings.md`).
 
 ## Next, ranked (difficulty in brackets)
 
@@ -53,6 +72,12 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
 - Purge the throwaway prod test accounts created during the Tier C smokes.
 - Decide `workers.dev` vs the **omoios custom domain** for `CONTROL_PLANE_URL`/`BETTER_AUTH_URL`.
 - Cosmetic: `scripts/prod-tier-c.ts` reply reconstruction double-counts streamed token deltas (display only).
+- Rotate the **OpenRouter key** — it was pasted into chat this session (transcript-visible). The current
+  `.dev.vars` key is being kept for now by choice; rotate before it matters. (An earlier-pasted key was
+  already rotated.)
+- Prod **`GITHUB_APP_PRIVATE_KEY`** was set this session to the verified-valid PEM for app `3939828`
+  via `wrangler secret put` (the Modal-side `clone_token` bug was the real #2 fix; this secret is now the
+  confirmed-correct key regardless).
 
 ## Deferred (low priority)
 - Void migration phases 2–7 (routes already modular; payoff blocked until the Void entry-switch is unblocked).
@@ -60,6 +85,6 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
 - S8 cutover flip (delete the inline Modal path; `SANDBOX_RUNTIME` flags gate the swap).
 
 ## Recommended order
-Do **#1** (clone-failure fix) and **#2** (App install) together — that makes the agent honest on inaccessible
-repos AND able to clone your private code. Then **#3** (browser) for the "see it yourself" moment. **#4/#5**
-are the productization that turns the proven engine into a smooth product.
+**#1 (clone-failure) and #2 (private clone) are DONE** — the agent is now honest on inaccessible repos
+AND clones your private code. Start at **#3** (browser) for the "see it yourself" moment; **#4/#5** are
+the productization that turns the proven engine into a smooth product.
