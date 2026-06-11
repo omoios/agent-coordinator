@@ -150,7 +150,12 @@ async def api_create_sandbox(
 
         manager = SandboxManager()
 
-        clone_token = _resolve_clone_token()
+        # Prefer the control-plane-minted token: the worker is the authoritative
+        # credential resolver (it holds the GitHub App creds, the per-tenant context,
+        # and the entitlement decision, and mints a repo-scoped installation token).
+        # Fall back to Modal-side resolution (hardcoded PAT / env) only when the
+        # request omits one (e.g. older control planes).
+        clone_token = request.get("clone_token") or _resolve_clone_token()
 
         session_config = SessionConfig(
             session_id=request.get("session_id"),
@@ -489,7 +494,9 @@ async def api_restore_sandbox(
         timeout_seconds = int(request.get("timeout_seconds", DEFAULT_SANDBOX_TIMEOUT_SECONDS))
 
         manager = SandboxManager()
-        clone_token = _resolve_clone_token()
+        # Prefer the control-plane-minted token (see api_create_sandbox), else
+        # fall back to Modal-side resolution.
+        clone_token = request.get("clone_token") or _resolve_clone_token()
 
         code_server_enabled = bool(request.get("code_server_enabled", False))
         sandbox_settings = request.get("sandbox_settings") or None
