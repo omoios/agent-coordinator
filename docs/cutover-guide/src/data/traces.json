@@ -1,0 +1,227 @@
+{
+  "capturedAt": "2026-06-07T05:39:23.007Z",
+  "source": "test/acceptance/controller-acceptance.test.ts",
+  "path": "real DO + DoAgentController (SANDBOX_RUNTIME=controller) — real WebSocket, real D1, fake sandbox/agent adapters only",
+  "traces": [
+    {
+      "scenario": "healthy",
+      "title": "Healthy run — controller streams tokens",
+      "sessionId": "40156977-fb9f-4cd1-b6dd-1b33e93cc09c",
+      "messageId": "6dc19243-6b37-4f03-8bc3-fa2333558b0d",
+      "finalStatus": "completed",
+      "result": "pass",
+      "hops": [
+        {
+          "n": 1,
+          "label": "SESSION",
+          "detail": "POST /api/sessions → 40156977…",
+          "ok": true
+        },
+        {
+          "n": 2,
+          "label": "CONTROLLER",
+          "detail": "SANDBOX_RUNTIME=controller (NEW path)",
+          "ok": true
+        },
+        {
+          "n": 3,
+          "label": "DISRUPT",
+          "detail": "none (healthy)",
+          "ok": true
+        },
+        {
+          "n": 4,
+          "label": "INIT",
+          "detail": "sandbox auth seeded",
+          "ok": true
+        },
+        {
+          "n": 5,
+          "label": "CLIENT WS",
+          "detail": "connected before dispatch",
+          "ok": true
+        },
+        {
+          "n": 6,
+          "label": "POST MSG",
+          "detail": "id=6dc19243…  enqueued=pending",
+          "ok": true
+        },
+        {
+          "n": 7,
+          "label": "EVENTS",
+          "detail": "5 frames  tokens=true",
+          "ok": true
+        },
+        {
+          "n": 8,
+          "label": "VERIFY",
+          "detail": "status=completed (want completed)",
+          "ok": true
+        }
+      ],
+      "events": [
+        {
+          "kind": "prompt_queued",
+          "detail": "{\"type\":\"prompt_queued\",\"messageId\":\"6dc19243-6b37-4f03-8bc3-fa2333558b0d\",\"position\":0}"
+        },
+        {
+          "kind": "token",
+          "detail": "{\"type\":\"token\",\"messageId\":\"3dcb26c6-005b-49e9-ab84-663f1bdde365\",\"seq\":1,\"text\":\"implement \"}"
+        },
+        {
+          "kind": "token",
+          "detail": "{\"type\":\"token\",\"messageId\":\"3dcb26c6-005b-49e9-ab84-663f1bdde365\",\"seq\":2,\"text\":\"/login \"}"
+        },
+        {
+          "kind": "step_finish",
+          "detail": "{\"type\":\"step_finish\",\"messageId\":\"3dcb26c6-005b-49e9-ab84-663f1bdde365\",\"seq\":3}"
+        },
+        {
+          "kind": "execution_complete",
+          "detail": "{\"type\":\"execution_complete\",\"messageId\":\"3dcb26c6-005b-49e9-ab84-663f1bdde365\",\"seq\":4}"
+        }
+      ]
+    },
+    {
+      "scenario": "agent-error",
+      "title": "Forced error — CodingAgent throws mid-stream",
+      "sessionId": "4841b6c6-b131-4f63-811b-86b70bf68a37",
+      "messageId": "1994fe70-b404-4abc-a8a1-4dcf1c87d349",
+      "finalStatus": "failed",
+      "result": "pass",
+      "hops": [
+        {
+          "n": 1,
+          "label": "SESSION",
+          "detail": "POST /api/sessions → 4841b6c6…",
+          "ok": true
+        },
+        {
+          "n": 2,
+          "label": "CONTROLLER",
+          "detail": "SANDBOX_RUNTIME=controller (NEW path)",
+          "ok": true
+        },
+        {
+          "n": 3,
+          "label": "DISRUPT",
+          "detail": "seam armed: agent.error",
+          "ok": true
+        },
+        {
+          "n": 4,
+          "label": "INIT",
+          "detail": "sandbox auth seeded",
+          "ok": true
+        },
+        {
+          "n": 5,
+          "label": "CLIENT WS",
+          "detail": "connected before dispatch",
+          "ok": true
+        },
+        {
+          "n": 6,
+          "label": "POST MSG",
+          "detail": "id=1994fe70…  enqueued=pending",
+          "ok": true
+        },
+        {
+          "n": 7,
+          "label": "EVENTS",
+          "detail": "3 frames  tokens=true",
+          "ok": true
+        },
+        {
+          "n": 8,
+          "label": "VERIFY",
+          "detail": "status=failed (want failed)",
+          "ok": true
+        }
+      ],
+      "events": [
+        {
+          "kind": "prompt_queued",
+          "detail": "{\"type\":\"prompt_queued\",\"messageId\":\"1994fe70-b404-4abc-a8a1-4dcf1c87d349\",\"position\":0}"
+        },
+        {
+          "kind": "token",
+          "detail": "{\"type\":\"token\",\"messageId\":\"cc2d03b9-4126-4511-8385-adaed1c2198c\",\"seq\":1,\"text\":\"partial\"}"
+        },
+        {
+          "kind": "execution_complete",
+          "detail": "{\"type\":\"execution_complete\",\"success\":false,\"reason\":\"error\",\"messageId\":\"1994fe70-b404-4abc-a8a1-4dcf1c87d349\"}"
+        }
+      ]
+    },
+    {
+      "scenario": "provider-fail",
+      "title": "Forced error — SandboxProvider.create throws",
+      "sessionId": "ad0cdc3d-51f6-4eb0-b031-8f4dcec2d9a5",
+      "messageId": "0cf29e87-5cf3-47bd-8d19-9ea0315c3822",
+      "finalStatus": "failed",
+      "result": "pass",
+      "hops": [
+        {
+          "n": 1,
+          "label": "SESSION",
+          "detail": "POST /api/sessions → ad0cdc3d…",
+          "ok": true
+        },
+        {
+          "n": 2,
+          "label": "CONTROLLER",
+          "detail": "SANDBOX_RUNTIME=controller (NEW path)",
+          "ok": true
+        },
+        {
+          "n": 3,
+          "label": "DISRUPT",
+          "detail": "seam armed: provider.create",
+          "ok": true
+        },
+        {
+          "n": 4,
+          "label": "INIT",
+          "detail": "sandbox auth seeded",
+          "ok": true
+        },
+        {
+          "n": 5,
+          "label": "CLIENT WS",
+          "detail": "connected before dispatch",
+          "ok": true
+        },
+        {
+          "n": 6,
+          "label": "POST MSG",
+          "detail": "id=0cf29e87…  enqueued=pending",
+          "ok": true
+        },
+        {
+          "n": 7,
+          "label": "EVENTS",
+          "detail": "2 frames  tokens=false",
+          "ok": true
+        },
+        {
+          "n": 8,
+          "label": "VERIFY",
+          "detail": "status=failed (want failed)",
+          "ok": true
+        }
+      ],
+      "events": [
+        {
+          "kind": "prompt_queued",
+          "detail": "{\"type\":\"prompt_queued\",\"messageId\":\"0cf29e87-5cf3-47bd-8d19-9ea0315c3822\",\"position\":0}"
+        },
+        {
+          "kind": "execution_complete",
+          "detail": "{\"type\":\"execution_complete\",\"success\":false,\"reason\":\"error\",\"messageId\":\"0cf29e87-5cf3-47bd-8d19-9ea0315c3822\"}"
+        }
+      ]
+    }
+  ]
+}

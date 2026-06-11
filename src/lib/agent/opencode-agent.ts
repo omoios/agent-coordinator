@@ -59,26 +59,30 @@ const PREFIX_MAP: Record<string, string> = {
  * increasing so new user messages always lexicographically exceed prior
  * assistant message IDs (required by OpenCode's prompt loop guard).
  */
-function opencodeId(prefix: string): string {
+export function opencodeId(
+  prefix: string,
+  now: () => number,
+  random: () => number,
+): string {
   const prefixStr = PREFIX_MAP[prefix];
   if (!prefixStr) {
     throw new Error(`Unknown OpenCode ID prefix: ${prefix}`);
   }
 
-  const now = Date.now();
-  if (now !== _lastTs) {
-    _lastTs = now;
+  const nowVal = now();
+  if (nowVal !== _lastTs) {
+    _lastTs = nowVal;
     _counter = 0;
   }
   _counter += 1;
 
   // 48-bit ceiling (mirrors Python's `encoded & 0xFFFFFFFFFFFF`)
-  const encoded = BigInt(now) * BigInt(0x1000) + BigInt(_counter);
+  const encoded = BigInt(nowVal) * BigInt(0x1000) + BigInt(_counter);
   const mask48 = (BigInt(1) << BigInt(48)) - BigInt(1);
   const tsHex = (encoded & mask48).toString(16).padStart(12, "0");
 
   const suffix = Array.from({ length: 14 }, () =>
-    BASE62[Math.floor(Math.random() * 62)],
+    BASE62[Math.floor(random() * 62)],
   ).join("");
 
   return `${prefixStr}_${tsHex}${suffix}`;
@@ -173,11 +177,21 @@ async function* parseSseStream(
 export class OpenCodeAgent implements CodingAgent {
   readonly name = "opencode";
 
+  // R33 — nondeterminism behind injected ports so ids/timestamps are replayable.
+  // Bare references (not calls) keep the defaults out of the lint; tests pass fakes.
+  readonly #now: () => number;
+  readonly #random: () => number;
+
   private baseUrl = "";
   private sessionId = "";
   /** Current prompt's abort controller — set at the start of prompt() and
    *  cleared in its finally block. stop() aborts this to interrupt the fetch. */
   private abortController: AbortController | null = null;
+
+  constructor(deps: { now?: () => number; random?: () => number } = {}) {
+    this.#now = deps.now ?? Date.now;
+    this.#random = deps.random ?? Math.random;
+  }
 
   // ─── startSession ─────────────────────────────────────────────────────
 
@@ -252,7 +266,7 @@ export class OpenCodeAgent implements CodingAgent {
       }
 
       // 2. Build and send the prompt.
-      const ocMsgId = opencodeId("message");
+      const ocMsgId = opencodeId("message", this.#now, this.#random);
       const body = this._buildPromptBody(content, model, ocMsgId);
       const promptResp = await fetch(
         `${this.baseUrl}/session/${this.sessionId}/prompt_async`,
@@ -572,7 +586,7 @@ export class OpenCodeAgent implements CodingAgent {
               const key = `${wireType}:${currentPartId || "anon"}`;
               cumulativeText[key] =
                 (cumulativeText[key] ?? "") + delta;
-              const nowMs = Date.now();
+              const nowMs = this.#now();
               if (
                 nowMs - lastTokenEmitMs >= TOKEN_DELTA_THROTTLE_MS
               ) {

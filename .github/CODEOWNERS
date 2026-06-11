@@ -1,0 +1,34 @@
+# Compliance fence — these paths require human (@kivo360) review.
+# Agents may not edit the rules that judge them, the registry that
+# defines the system, the checks that enforce compliance, or the CI
+# config that gates merges.
+#
+# See docs/design/architecture-retrospective/registry-governance.md
+# and compliance-check.md (pack) for the governance rationale.
+
+# Rules & governance docs
+/docs/design/architecture-retrospective/  @kivo360
+/docs/decisions/                         @kivo360
+
+# Port registry (single source of truth)
+/src/lib/ports/registry.ts               @kivo360
+
+# Governance tests (Tier 2 meta-checks)
+/test/governance/                         @kivo360
+
+# Conformance tripwire
+/test/ports/conformance-registry.test.ts  @kivo360
+
+# Architectural lint gates
+/scripts/check-composition-root.ts        @kivo360
+/scripts/check-architectural-rules.ts     @kivo360
+
+# CI workflows (the compliance gate itself)
+/.github/workflows/compliance.yml         @kivo360
+/.github/workflows/ci.yml                 @kivo360
+
+# The Justfile that composes it all
+/justfile                                 @kivo360
+
+# Always-on agent rules
+/.opencode/rules/                         @kivo360

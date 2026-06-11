@@ -1,5 +1,12 @@
 # Browser & E2E Testing — Follow Best Practices
 
+> **Tier: PLAYBOOK (guidance, not a load-bearing invariant).** Unlike the isolation
+> and architecture rules, nothing here leaks tenant data or breaks the system if
+> skipped — it's how to write good browser tests. The generic Playwright material
+> mirrors the `playwright-best-practices` skill; the load-bearing, project-specific
+> parts are the **Void-SSR hydration** gotcha (Reliability) and the **browser tool
+> choice** — keep those even if you trim the rest.
+
 Applies to ANY browser-driving test work: Playwright, end-to-end, component, or
 visual-regression tests; driving/QA/dogfooding a running web app. Generic and
 project-agnostic — load it whenever the task touches browser testing.

@@ -604,6 +604,8 @@ class AgentBridge:
                 self.log.debug("bridge.ack_received", ack_id=ack_id)
         elif cmd_type == "file_put":
             await self._handle_file_put(cmd)
+        elif cmd_type == "file_get":
+            await self._handle_file_get(cmd)
         elif cmd_type == "smoke_test":
             await self._handle_smoke_test(cmd)
         else:
@@ -679,6 +681,63 @@ class AgentBridge:
             await reply(True, bytes_written=len(data))
         except Exception as e:
             self.log.warn("bridge.file_put.error", path=raw_path, exc=str(e))
+            await reply(False, error=str(e))
+
+    async def _handle_file_get(self, cmd: dict[str, Any]) -> None:
+        """Read a file from the sandbox workspace for a control-plane command.
+
+        Wire shape from DO:
+            { type: "file_get", requestId, path }
+        Reply:
+            { type: "file_get_ack", requestId, success, path, content?, error? }
+
+        `content` is null when the file does not exist (NOT an error) so the
+        control plane can map a missing file to null instead of a failure. The
+        same /workspace jail as file_put applies: anything outside is rejected.
+        """
+        from pathlib import Path
+
+        request_id = cmd.get("requestId") or cmd.get("request_id") or ""
+        raw_path = cmd.get("path") or ""
+
+        async def reply(success: bool, content: str | None = None, error: str | None = None) -> None:
+            payload: dict[str, Any] = {
+                "type": "file_get_ack",
+                "requestId": request_id,
+                "success": success,
+                "path": raw_path,
+                "content": content,
+            }
+            if error is not None:
+                payload["error"] = error
+            await self._send_event(payload)
+
+        if not request_id:
+            self.log.warn("bridge.file_get.missing_request_id")
+            return
+        if not isinstance(raw_path, str) or not raw_path:
+            await reply(False, error="path is required")
+            return
+
+        try:
+            target = Path(raw_path).resolve()
+            workspace = Path("/workspace").resolve()
+            try:
+                target.relative_to(workspace)
+            except ValueError:
+                await reply(False, error="path must be under /workspace/")
+                return
+
+            if not target.is_file():
+                # A missing file is not an error: success with null content.
+                await reply(True, content=None)
+                return
+
+            data = target.read_text("utf-8")
+            self.log.info("bridge.file_get.ok", path=str(target), bytes=len(data))
+            await reply(True, content=data)
+        except Exception as e:
+            self.log.warn("bridge.file_get.error", path=raw_path, exc=str(e))
             await reply(False, error=str(e))
 
     async def _handle_prompt(self, cmd: dict[str, Any]) -> None:

@@ -75,6 +75,9 @@ export const AgentRunContract = z.object({
   model: ModelContract,
   policy: PolicyContract,
   observability: ObservabilityContract,
+  /** Authenticated run owner — stamped by the control plane from resolveContext;
+   * the sandbox never derives it. Rides to the agent as RUN_USER_ID + ACP _meta. */
+  principal: z.object({ userId: z.string() }).optional(),
   // Present in the data model (run-contracts.md) though absent from the JSON example —
   // add as the webhook/event sinks land.
   callbacks: z

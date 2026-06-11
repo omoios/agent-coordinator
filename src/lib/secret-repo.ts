@@ -44,6 +44,28 @@ export type SecretListItem = {
   scopeId?: string | null;
 };
 
+/** Options for the secret repo's `list`: filter by repo, by org/repo scope, or by
+ *  a specific non-org scope (team/environment/user). */
+export type SecretListOptions = {
+  repoOwner?: string;
+  repoName?: string;
+  scope?: "org" | "repo";
+  /** Filter by specific non-org/repo scope type. Requires scopeType + scopeScopeId. */
+  scopeType?: ScopeType;
+  scopeScopeId?: string;
+};
+
+/** Options for the secret repo's `delete`: target a repo-scoped or non-org-scoped
+ *  secret (omit for org-level). */
+export type SecretDeleteOptions = {
+  repoOwner?: string;
+  repoName?: string;
+  /** Scope type for non-repo, non-org deletions (team/environment/user). */
+  scopeType?: ScopeType;
+  /** Scope id for non-repo, non-org deletions (teamId/environmentProfileId/userId). */
+  scopeScopeId?: string;
+};
+
 /** The generalized secret scope types, in precedence order (later wins on key collision). */
 export const SCOPE_PRECEDENCE = [
   "org",
@@ -477,14 +499,7 @@ export function createSecretRepo(
      */
     async list(
       ctx: AppContext,
-      options?: {
-        repoOwner?: string;
-        repoName?: string;
-        scope?: "org" | "repo";
-        /** Filter by specific non-org/repo scope type. Requires scopeType + scopeScopeId. */
-        scopeType?: ScopeType;
-        scopeScopeId?: string;
-      },
+      options?: SecretListOptions,
     ): Promise<SecretListItem[]> {
       const conditions = [eq(tenantSecret.organizationId, ctx.organizationId)];
 
@@ -525,14 +540,7 @@ export function createSecretRepo(
     async delete(
       ctx: AppContext,
       key: string,
-      options?: {
-        repoOwner?: string;
-        repoName?: string;
-        /** Scope type for non-repo, non-org deletions (team/environment/user). */
-        scopeType?: ScopeType;
-        /** Scope id for non-repo, non-org deletions (teamId/environmentProfileId/userId). */
-        scopeScopeId?: string;
-      },
+      options?: SecretDeleteOptions,
     ): Promise<boolean> {
       const conditions = [
         eq(tenantSecret.organizationId, ctx.organizationId),

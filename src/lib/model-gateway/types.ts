@@ -16,6 +16,12 @@
 export interface GatewayCapabilities {
   /** True if the gateway can register a tenant's own provider key at runtime. */
   readonly byok: boolean;
+  /**
+   * True if the gateway mints run-scoped keys the sandbox uses (litellm/bifrost).
+   * False for direct/BYOK passthrough, where the tenant's own provider key is used
+   * as-is and the control plane neither mints nor revokes a key.
+   */
+  readonly mintsKeys: boolean;
 }
 
 /** Scope for a run-scoped key. Group/principal/models omitted → unscoped key. */

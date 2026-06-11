@@ -1,0 +1,92 @@
+{
+  "snapshot_date": "2026-06-07T02:11:00Z",
+  "active_phase": {
+    "id": "S6",
+    "name": "Real CodingAgent adapter (OpenCode bridge)",
+    "status": "ready",
+    "description": "Real CodingAgent behind the port — OpenCode SSE bridge, golden event sequence conformance, fault test (mid-stream error, reconnect-resume)"
+  },
+  "completed_sprints": {
+    "S1": { "name": "Controller mode through real DO (all fakes)", "landed": "2026-06-05", "commit": "controller-cutover" },
+    "S2": { "name": "Real EventSink (DO SQLite, monotonic seq)", "landed": "2026-06-06", "commit": "e6dccd8" },
+    "S3": { "name": "Real SessionState port (DO SQLite)", "landed": "2026-06-06", "commit": "d2d6877" },
+    "S4": { "name": "Real WebSocketChannel port", "landed": "2026-06-07", "commit": "746176c" },
+    "S5": { "name": "Real SandboxProvider (LocalProvider, local-first)", "landed": "2026-06-07", "commit": "3823880" }
+  },
+  "steps": [
+    {
+      "id": "s6-research",
+      "name": "RESEARCH: OpenCode SSE shapes + ACP alignment",
+      "status": "pending",
+      "description": "Use fixtures+golden, not OpenAPI-pinned. Confirm bridge event shapes mirrored both sides (cross-file-sync rule)."
+    },
+    {
+      "id": "s6-adapter",
+      "name": "Build OpenCode CodingAgent adapter",
+      "status": "pending",
+      "description": "Real CodingAgent behind the port: startSession/prompt/stop/status, per-message seq. Bridge protocol changes land in BOTH sandbox-runtime and processSandboxEvent.",
+      "files": ["src/lib/agent/opencode-agent.ts (NEW)"]
+    },
+    {
+      "id": "s6-conformance",
+      "name": "Write conformance + fault tests",
+      "status": "pending",
+      "description": "Golden event sequence test + fault test (mid-stream error, reconnect-resume from seq). Bridge↔DO parity test.",
+      "files": ["test/agent/opencode-agent-conformance.test.ts (NEW)"]
+    },
+    {
+      "id": "s6-wiring",
+      "name": "Wire at composition root",
+      "status": "pending",
+      "description": "DO constructs OpenCode agent when SANDBOX_RUNTIME=controller + agent is available. Controller uses real agent instead of EchoCodingAgent.",
+      "files": ["src/do/session-do.ts", "src/lib/controller/create-controller.ts"]
+    },
+    {
+      "id": "s6-verify",
+      "name": "Verification: full cutover surface green",
+      "status": "pending",
+      "description": "All existing cutover-surface tests (315) still green, new conformance + fault tests green, typecheck clean, guard OK."
+    }
+  ],
+  "decisions": [
+    {
+      "id": "s6-provider-neutrality",
+      "question": "How to handle bare model names in the bridge?",
+      "answer": "Bare model → provider 'unknown', never 'anthropic' — per provider-neutrality rule",
+      "rationale": "Invariant from .opencode/rules/provider-neutrality.md. The bridge must not assume a default provider."
+    },
+    {
+      "id": "s6-cross-file-sync",
+      "question": "How to keep bridge protocol in sync between TS and Python?",
+      "answer": "Bridge-protocol parity test already exists (test/bridge-protocol-parity.test.ts). Any new event shapes must pass it.",
+      "rationale": "Cross-file-sync rule: changes land in BOTH sandbox-runtime (Python) and processSandboxEvent (TS)."
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "s3-faults",
+      "question": "Fault tests for SessionState (hibernation-mid-write, etc.) not yet written",
+      "context": "Deferred from S3. Can be done in parallel with S6."
+    },
+    {
+      "id": "s3-controller-consuming",
+      "question": "When should the controller start consuming sessionState?",
+      "context": "S6 (real agent) may benefit from it for prompt queue persistence."
+    },
+    {
+      "id": "s6-python-bridge",
+      "question": "Does the Python bridge need changes for the new agent adapter?",
+      "context": "The bridge already speaks the protocol. The agent adapter wraps it. Confirm no Python-side changes needed for S6."
+    },
+    {
+      "id": "kevin-d-a",
+      "question": "How hard to scrap Modal? Delete packages/modal-infra now or keep as deprecated adapter?",
+      "context": "ADR-0004 leans keep as adapter, default off. Needs Kevin's decision."
+    }
+  ],
+  "verification_checklist": [
+    { "label": "Cutover surface tests", "command": "npx vitest run test/integration test/ports test/controller test/session test/sandbox test/transport", "status": "pass", "result": "315 passed, 33 files (last run 2026-06-07)" },
+    { "label": "Typecheck", "command": "npx tsc --noEmit", "status": "pass", "result": "clean" },
+    { "label": "Composition-root guard", "command": "npx tsx scripts/check-composition-root.ts", "status": "pass", "result": "OK" }
+  ]
+}

@@ -39,7 +39,7 @@ export class ModalProvider implements SandboxProvider {
     opts: CreateOpts,
   ): Promise<SandboxHandle> {
     const [repoOwner, repoName] = contract.repo.fullName.split("/", 2);
-    const sandboxId = crypto.randomUUID();
+    const sandboxId = settingsSandboxId(opts);
 
     // Modal's pydantic schema expects snake_case keys.
     const body: Record<string, unknown> = {
@@ -67,7 +67,7 @@ export class ModalProvider implements SandboxProvider {
     if (opts.codeServerEnabled != null) {
       body.code_server_enabled = opts.codeServerEnabled;
     }
-    if (opts.settings) body.settings = { ...opts.settings };
+    if (opts.settings) body.sandbox_settings = { ...opts.settings };
     if (opts.snapshotRef) body.snapshot_image_id = opts.snapshotRef.ref;
 
     const data = await this.#post("api_create_sandbox", body);
@@ -92,8 +92,45 @@ export class ModalProvider implements SandboxProvider {
     snapshot: SnapshotRef,
     opts: CreateOpts,
   ): Promise<SandboxHandle> {
-    // A restore is a create with a snapshot reference.
-    return this.create(contract, { ...opts, snapshotRef: snapshot });
+    const [repoOwner, repoName] = contract.repo.fullName.split("/", 2);
+    const sandboxId = settingsSandboxId(opts);
+    const body: Record<string, unknown> = {
+      snapshot_image_id: snapshot.ref,
+      sandbox_id: sandboxId,
+      control_plane_url: this.#config.controlPlaneUrl ?? "",
+      sandbox_auth_token: opts.sandboxAuthToken,
+      timeout_seconds: opts.timeoutSeconds,
+      session_config: {
+        session_id: contract.runId,
+        repo_owner: repoOwner,
+        repo_name: repoName,
+        branch: contract.repo.workingBranch || contract.repo.baseBranch,
+        provider: this.name,
+        model: contract.model.defaultRoute,
+      },
+    };
+    if (opts.userEnvVars && Object.keys(opts.userEnvVars as object).length > 0) {
+      body.user_env_vars = { ...opts.userEnvVars };
+    }
+    if (opts.codeServerEnabled != null) {
+      body.code_server_enabled = opts.codeServerEnabled;
+    }
+    if (opts.settings) {
+      body.sandbox_settings = { ...opts.settings };
+    }
+    const data = await this.#post("api_restore_sandbox", body);
+    if (data === null) {
+      throw new Error(
+        "Modal api_restore_sandbox returned 404 — sandbox restore failed",
+      );
+    }
+    return {
+      provider: this.name,
+      sandboxId,
+      providerObjectId: strVal(data.modal_object_id, ""),
+      codeServerUrl: strOpt(data.code_server_url),
+      ttydUrl: strOpt(data.ttyd_url),
+    };
   }
 
   async snapshot(
@@ -113,7 +150,7 @@ export class ModalProvider implements SandboxProvider {
 
     return {
       provider: this.name,
-      ref: strVal(data.snapshot_image_id),
+      ref: strVal(data.image_id),
       runId: handle.sandboxId,
       takenAt: Date.now(),
       reason,
@@ -123,7 +160,8 @@ export class ModalProvider implements SandboxProvider {
   async reattach(
     handle: SandboxHandle,
   ): Promise<SandboxHandle | null> {
-    const data = await this.#post("api_health", {
+    const data = await this.#post("api_sandbox_lifecycle", {
+      action: "status",
       sandbox_id: handle.providerObjectId,
     });
     if (data === null) return null;
@@ -150,21 +188,23 @@ export class ModalProvider implements SandboxProvider {
   }
 
   async stop(_handle: SandboxHandle): Promise<void> {
-    await this.#post("api_stop_sandbox", {
+    await this.#post("api_sandbox_lifecycle", {
+      action: "stop",
       sandbox_id: _handle.providerObjectId,
     });
   }
 
   async destroy(handle: SandboxHandle): Promise<void> {
     // Hard teardown — force flag tells Modal not to attempt graceful shutdown.
-    await this.#post("api_stop_sandbox", {
+    await this.#post("api_sandbox_lifecycle", {
+      action: "stop",
       sandbox_id: handle.providerObjectId,
       force: true,
     });
   }
-
   async getStatus(handle: SandboxHandle): Promise<SandboxStatus> {
-    const data = await this.#post("api_health", {
+    const data = await this.#post("api_sandbox_lifecycle", {
+      action: "status",
       sandbox_id: handle.providerObjectId,
     });
     if (data === null) {
@@ -236,6 +276,12 @@ export class ModalProvider implements SandboxProvider {
 // Module-level helpers (no instance state)
 // ---------------------------------------------------------------------------
 
+/** Derive sandbox id from opts.settings.sandboxId or a random UUID. */
+function settingsSandboxId(opts: CreateOpts): string {
+  const sid = opts.settings?.sandboxId;
+  return typeof sid === "string" && sid.length > 0 ? sid : crypto.randomUUID();
+}
+
 /** Read an unknown value as a non-empty string, or return `fallback`. */
 function strVal(v: unknown, fallback = ""): string {
   return typeof v === "string" && v.length > 0 ? v : fallback;
@@ -250,6 +296,11 @@ function strOpt(v: unknown): string | undefined {
 function mapModalStatus(status: string): SandboxState {
   const lowered = status.toLowerCase();
   if (lowered === "running") return "running";
+  // get_sandbox_by_id hardcodes READY for any reachable sandbox, and the warm
+  // path reports warming/syncing — all "the box is up", not terminal.
+  if (lowered === "ready") return "running";
+  if (lowered === "warming") return "booting";
+  if (lowered === "syncing") return "bootstrapping";
   if (lowered === "starting" || lowered === "booting") return "booting";
   if (lowered === "stopping" || lowered === "cancelling") return "cancelling";
   if (lowered === "stopped" || lowered === "completed") return "completed";

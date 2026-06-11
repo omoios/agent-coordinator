@@ -79,6 +79,13 @@
     // Repo-entitlement gate: "shadow" = log/audit would-be denials but allow.
     // Flip to "enforce" only AFTER installations are linked via /api/github/setup.
     "ENTITLEMENT_ENFORCE": "shadow",
+    // Model-gateway adapter (src/lib/model-gateway). "direct" = BYOK-direct: no
+    // managed gateway; the tenant's own provider key (e.g. OPENROUTER_API_KEY, a
+    // tenant secret) is injected and used directly. "litellm"/"bifrost" are the
+    // managed minting gateways. Default (unset) is "litellm"; set "direct" to skip
+    // LiteLLM's Enterprise-gated key management. In direct mode LITELLM_BASE_URL
+    // below is ignored.
+    "MODEL_GATEWAY": "direct",
     // LiteLLM gateway (Railway: litellm-gateway). Pairs with the LITELLM_MASTER_KEY
     // secret; together they make isGatewayConfigured()=true so doSpawn mints a
     // run-scoped virtual key + routes the sandbox's OPENAI_BASE_URL here. Raw BYOK

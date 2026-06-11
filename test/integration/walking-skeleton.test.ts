@@ -8,6 +8,9 @@
  * snapshot → cancel. This is the Tier-0 proof from
  * docs/design/sandboxes-and-snapshots/architecture-ports.md (§7/§9): if this is
  * green, the domain is exercised end-to-end and a real adapter is "fill the slot."
+ *
+ * @rule R9–R22 — lifecycle, event sourcing, effects, idempotency
+ * Search: .opencode/rules/port-contracts.md, event-sourcing.md, effects-outbox.md
  */
 
 import { describe, it, expect } from "vitest";

@@ -10,6 +10,7 @@
  * proves both the happy path and each fault.
  */
 
+import type { SessionEvent, SessionStateLog, SessionStatus } from "../session/session-state";
 import type { AgentRunContract } from "../../contracts/agent-run-contract";
 import type { AgentEvent, CodingAgent } from "../agent/coding-agent";
 import type { EventSink } from "../controller/event-sink";
@@ -159,5 +160,63 @@ export class DisruptingEventSink implements EventSink {
   }
   async resumeFrom(runId: string): Promise<number> {
     return this.#inner.resumeFrom(runId);
+  }
+}
+
+/** Seam names a DisruptingSessionState can fail on (SessionStateLog methods). */
+export type SessionStateSeam =
+  | "append"
+  | "readSince"
+  | "enqueue"
+  | "updateStatus"
+  | "status"
+  | "queueDepth";
+
+/** A SessionStateLog that delegates to `inner` but throws on any seam in `failOn`. */
+export class DisruptingSessionState implements SessionStateLog {
+  readonly name: string;
+  readonly #inner: SessionStateLog;
+  readonly #failOn: ReadonlySet<SessionStateSeam>;
+
+  constructor(inner: SessionStateLog, failOn: readonly SessionStateSeam[] = []) {
+    this.#inner = inner;
+    this.#failOn = new Set(failOn);
+    this.name = `disrupting(${inner.name})`;
+  }
+
+  #trip(seam: SessionStateSeam): void {
+    if (this.#failOn.has(seam)) {
+      throw new Error(`disrupted: SessionStateLog.${seam}`);
+    }
+  }
+
+  async append(tenantId: string, event: SessionEvent): Promise<number> {
+    this.#trip("append");
+    return this.#inner.append(tenantId, event);
+  }
+
+  async readSince(tenantId: string, cursor: number): Promise<Array<SessionEvent & { seq: number }>> {
+    this.#trip("readSince");
+    return this.#inner.readSince(tenantId, cursor);
+  }
+
+  async enqueue(tenantId: string, prompt: string): Promise<void> {
+    this.#trip("enqueue");
+    return this.#inner.enqueue(tenantId, prompt);
+  }
+
+  async updateStatus(tenantId: string, status: SessionStatus): Promise<void> {
+    this.#trip("updateStatus");
+    return this.#inner.updateStatus(tenantId, status);
+  }
+
+  async status(tenantId: string): Promise<SessionStatus> {
+    this.#trip("status");
+    return this.#inner.status(tenantId);
+  }
+
+  async queueDepth(tenantId: string): Promise<number> {
+    this.#trip("queueDepth");
+    return this.#inner.queueDepth(tenantId);
   }
 }

@@ -1,0 +1,1 @@
+../../.opencode/rules/multi-tenant-invariants.md

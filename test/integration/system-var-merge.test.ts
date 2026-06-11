@@ -48,6 +48,9 @@ describe("system-var merge — reserved-key taxonomy (the keys the merge protect
         // Internal control-plane preference (org default model) — dropped from
         // sandbox env so it never leaks as a literal var.
         "__MODEL_DEFAULT__",
+        // Authenticated run owner, injected at spawn from actor_user_id /
+        // contract.principal.userId — reserved so a tenant secret can't spoof it.
+        "RUN_USER_ID",
       ].sort(),
     );
   });

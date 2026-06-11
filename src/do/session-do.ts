@@ -1,19 +1,11 @@
 import { type Env } from "../env";
 import { getPgDb } from "../db/pg/pool";
 import { withPgDb } from "../db/pg/client";
-import { agentRuns, agentRunEvents, environmentProfile, environmentProfileVersion } from "../db/pg/schema";
+import { environmentProfile, environmentProfileVersion } from "../db/pg/schema";
 import { eq, and, desc } from "drizzle-orm";
 import { isRepoEntitled } from "../lib/repo-entitlement";
-import { providerUsage } from "../db/pg/app-schema";
-import { createSecretRepo, type AccessPrincipal } from "../lib/secret-repo";
+import { type AccessPrincipal } from "../lib/secret-repo";
 import { createAuditLogger, buildSandboxStartedAudit } from "../lib/audit";
-import { member } from "../db/pg/auth-schema";
-import {
-  owner as ownerRole,
-  admin as adminRole,
-  member as memberRole,
-} from "../lib/permissions";
-import { SecretError } from "../lib/crypto";
 import { stripProviderSecrets } from "../lib/litellm";
 import { selectModelGateway } from "../lib/model-gateway";
 import {
@@ -27,8 +19,64 @@ import { correlationHeaderRecord, type CorrelationContext } from "../lib/correla
 import { createLogger, type Logger } from "../lib/logger";
 import { redactSnippet } from "../lib/redact-snippet";
 import { isProductionBlockedDebugAction } from "../lib/debug-action-gate";
-import { pushOrgEvent } from "../lib/push-org-event";
-import { EventTypes } from "../schemas/platform-event";
+
+import type { DoAgentController } from "../lib/controller/controller-impl";
+import { buildControllerRuntime } from "../lib/controller/create-controller";
+import {
+  createAcpDoRuntime,
+  createAcpDoSandboxRuntime,
+  type AcpDoRuntime,
+} from "../lib/controller/create-acp-do-runtime";
+import { CfWsFrameTransport } from "../lib/sandbox/local-bridge/cf-ws-frame-transport";
+import { createDoSqlExecutor } from "../lib/controller/do-sql-executor";
+import type { SqlExecutor } from "../lib/controller/sql-executor";
+import { DoSqliteSessionState } from "../lib/session/do-sqlite-session-state";
+import { BridgeSandboxFiles, type BridgeFileChannel } from "../lib/sandbox/bridge-sandbox-files";
+import { injectResolvedSecretsIntoSandbox } from "../lib/secrets/inject-secrets";
+import type { SandboxHandle } from "../lib/sandbox/provider";
+import type { AgentEvent } from "../lib/agent/coding-agent";
+import { parseRunContract } from "../contracts/agent-run-contract";
+import type { AgentRunContract } from "../contracts/agent-run-contract";
+import { initSessionSchema } from "./session/schema";
+import {
+  RESERVED_SYSTEM_KEYS,
+  buildSandboxEnvVars as buildSandboxEnvVarsFn,
+  fetchTenantSecrets as fetchTenantSecretsFn,
+  resolveEffectiveTenantSecrets as resolveEffectiveTenantSecretsFn,
+  buildAuthoritativeSandboxEnv as buildAuthoritativeSandboxEnvFn,
+} from "./session/sandbox-env";
+import {
+  type RunRecordContext,
+  type RunRecordSnapshot,
+  addSessionCost as addSessionCostFn,
+  recordProviderUsage as recordProviderUsageFn,
+  buildRunRecord as buildRunRecordFn,
+  flushRunToPostgres as flushRunToPostgresFn,
+  pushRunStatusChanged as pushRunStatusChangedFn,
+} from "./session/run-record";
+import {
+  selectMessages,
+  selectMessage,
+  selectArtifacts,
+  selectMessageEvents,
+  insertEvent,
+  insertMessage,
+  getProcessingMessage as getProcessingMessageFn,
+  markMessageFailed as markMessageFailedFn,
+  markProcessingCompleted,
+  countPendingMessages,
+  cleanupOldMessages as cleanupOldMessagesFn,
+} from "./session/messages";
+import {
+  upsertWsClientMapping,
+  deleteWsClientMapping,
+} from "./session/ws-clients";
+import {
+  type SandboxState,
+  readSandboxState,
+  setSandboxStatus,
+  touchSandboxHeartbeat,
+} from "./session/sandbox-state";
 
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -36,83 +84,20 @@ const EXECUTION_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 const INACTIVITY_MS = 30 * 60 * 1000; // 30 minutes
 const CONNECTING_TIMEOUT_MS = 30 * 1000; // 30 seconds
 const STALE_HEARTBEAT_MS = 60 * 1000; // 1 minute
-const MAX_MESSAGES = 1000;
 
-// Capability grants by role, derived from the single RBAC source of truth in
-// lib/permissions.ts. Mirrors the ROLE_STATEMENTS map in src/index.ts so the
-// DO-side runtime-secret gate matches the route-side requireCapability gates.
-const ROLE_STATEMENTS: Record<string, Record<string, readonly string[]>> = {
-  owner: ownerRole.statements,
-  admin: adminRole.statements,
-  member: memberRole.statements,
-};
-
-// Reserved system keys that cannot be overridden by user secrets
-export const RESERVED_SYSTEM_KEYS = new Set([
-  "SANDBOX_ID",
-  "CONTROL_PLANE_URL",
-  "SANDBOX_AUTH_TOKEN",
-  "REPO_OWNER",
-  "REPO_NAME",
-  "PYTHONUNBUFFERED",
-  // Phase 5: environment-profile fields are set only via the verified-profile
-  // gate (buildEnvironmentSpawnFields), never user secrets. Reserve them so a
-  // same-named tenant secret is dropped here and logged via secrets.repo_override
-  // rather than smuggling code-executing setup commands into the sandbox.
-  "ENVIRONMENT_SETUP_COMMANDS",
-  "ENVIRONMENT_BASE_IMAGE",
-  // Internal control-plane preference, not a secret and not a sandbox env var.
-  // Persisted as an org-scoped tenant_secret by PUT /api/models/defaults (see
-  // MODEL_DEFAULT_SECRET_KEY in src/index.ts). Reserve it so the org-scope row is
-  // DROPPED here rather than leaking a literal __MODEL_DEFAULT__ var into every
-  // sandbox the org spawns. (No system var supplies it, so it's simply removed.)
-  "__MODEL_DEFAULT__",
-]);
-
-/**
- * Pure system-var merge (privilege-escalation closure). User secrets are applied
- * first, but any key in RESERVED_SYSTEM_KEYS is dropped from the user set so the
- * system value ALWAYS wins — re-ordering this re-opens a privilege-escalation
- * path (see .opencode/rules/multi-tenant-invariants.md). Returns the merged vars
- * plus the reserved keys a user tried to set (for logging). Exported (with
- * RESERVED_SYSTEM_KEYS) so the invariant can be unit-tested directly, off the DO.
- */
-export function mergeSandboxEnvVars(
-  userSecrets: Record<string, string>,
-  systemVars: Record<string, string>,
-): { envVars: Record<string, string>; overriddenKeys: string[] } {
-  const envVars: Record<string, string> = {};
-  const overriddenKeys: string[] = [];
-  for (const [key, value] of Object.entries(userSecrets)) {
-    if (!RESERVED_SYSTEM_KEYS.has(key)) {
-      envVars[key] = value;
-    } else {
-      overriddenKeys.push(key);
-    }
-  }
-  for (const [key, value] of Object.entries(systemVars)) {
-    envVars[key] = value;
-  }
-  return { envVars, overriddenKeys };
-}
+// ROLE_STATEMENTS, RESERVED_SYSTEM_KEYS, mergeSandboxEnvVars + the tenant-secret
+// resolution moved to ./session/sandbox-env (slice D2). Re-exported so
+// test/integration/system-var-merge.test.ts keeps importing them from here.
+export { mergeSandboxEnvVars, RESERVED_SYSTEM_KEYS } from "./session/sandbox-env";
 
 
 // ── Types ────────────────────────────────────────────────────────────────────
-interface ProcessingMessage {
+export interface ProcessingMessage {
   id: string;
   author_id: string;
   started_at: number;
 }
 
-interface SandboxState {
-  id?: string;
-  status: "pending" | "spawning" | "connecting" | "ready" | "running" | "stale" | "stopped" | "failed";
-  last_heartbeat: number;
-  last_activity: number;
-  auth_token_hash: string | null;
-  modal_sandbox_id: string | null;
-
-}
 
 // ── SessionDO ────────────────────────────────────────────────────────────────
 export class SessionDO implements DurableObject {
@@ -129,6 +114,22 @@ export class SessionDO implements DurableObject {
   private flushAttempts = 0;
   private lastFlushStatus: string | null = null;
 
+  // ── Controller-mode runtime ──────────────────────────────────────────────
+  // When SANDBOX_RUNTIME === "controller", the message loop routes through a
+  // DoAgentController with in-memory fakes instead of a real Modal sandbox.
+  // Prod path is untouched (the flag is absent in production).
+  private controllerRuntime: DoAgentController | null = null;
+  private disruptionSeams: Set<string> = new Set();
+  // DO-SQLite adapter for the SqlExecutor port — configured once from this.sql
+  // (Drizzle-style factory) and reused by every consumer needing the DO's
+  // private SQLite (the durable SqlEventSink now; SessionState next). Lazily
+  // memoized because this.sql is assigned in the constructor body.
+  private sqlExecutor: SqlExecutor | null = null;
+
+  // DO-SQLite adapter for the SessionStateLog port — configured once from
+  // this.sql, same memoization pattern as sqlExecutor. Reused by the controller
+  // for durable session state (status, queue, event log) across hibernation.
+  private sessionState: DoSqliteSessionState | null = null;
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
     this.env = env;
@@ -197,132 +198,33 @@ export class SessionDO implements DurableObject {
   // ── Schema ────────────────────────────────────────────────────────────────
 
   private initSchema(): void {
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS session (
-        id TEXT PRIMARY KEY,
-        session_name TEXT,
-        title TEXT,
-        repo_owner TEXT,
-        repo_name TEXT,
-        repo_id TEXT,
-        installation_id INTEGER,
-        organization_id TEXT,
-        actor_user_id TEXT,
-        api_key_id TEXT,
-        team_id TEXT,
-        environment_profile_id TEXT,
-        base_branch TEXT DEFAULT 'main',
-        branch_name TEXT,
-        base_sha TEXT,
-        current_sha TEXT,
-        opencode_session_id TEXT,
-        model TEXT,
-        reasoning_effort TEXT,
-        status TEXT DEFAULT 'created',
-        parent_session_id TEXT,
-        spawn_source TEXT,
-        spawn_depth INTEGER DEFAULT 0,
-        code_server_enabled INTEGER DEFAULT 0,
-        total_cost REAL DEFAULT 0,
-        sandbox_settings TEXT,
-        created_at INTEGER DEFAULT (unixepoch('subsecond')),
-        updated_at INTEGER DEFAULT (unixepoch('subsecond'))
-      )
-    `);
+    initSessionSchema(this.sql);
+  }
 
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS participants (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        scm_user_id TEXT,
-        scm_login TEXT,
-        scm_email TEXT,
-        scm_name TEXT,
-        role TEXT DEFAULT 'member',
-        scm_access_token_encrypted TEXT,
-        scm_refresh_token_encrypted TEXT,
-        ws_auth_token TEXT,
-        joined_at INTEGER DEFAULT (unixepoch('subsecond'))
-      )
-    `);
+  // ── Controller-mode gate ─────────────────────────────────────────────────
 
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS messages (
-        id TEXT PRIMARY KEY,
-        author_id TEXT NOT NULL,
-        content TEXT NOT NULL,
-        source TEXT DEFAULT 'web',
-        model TEXT,
-        reasoning_effort TEXT,
-        attachments TEXT,
-        callback_context TEXT,
-        status TEXT DEFAULT 'pending',
-        error_message TEXT,
-        created_at INTEGER DEFAULT (unixepoch('subsecond')),
-        started_at INTEGER,
-        completed_at INTEGER
-      )
-    `);
 
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS events (
-        id TEXT PRIMARY KEY,
-        type TEXT NOT NULL,
-        data TEXT,
-        message_id TEXT,
-        ack_id TEXT,
-        created_at INTEGER DEFAULT (unixepoch('subsecond'))
-      )
-    `);
+  // Controller-mode override (test-only; set via __set_runtime_mode).
+  // When true, controller branches activate even without the env flag,
+  // so a single test can drive controller mode without affecting the
+  // whole vitest pool.
+  #forceControllerMode = false;
+  // ACP mode (T2): the agent is driven via the REAL ACP stack (AcpClient over the
+  // durable transport). Gate/dev uses an in-DO echo router; prod swaps in a real
+  // sandbox WS. Flag-gated like controller mode; production path untouched.
+  #forceAcpMode = false;
+  #acpRuntime?: AcpDoRuntime;
+  // The DO-side durable transport over the sandbox WS (acp mode only). Built on the
+  // first sandbox connect, `rebind`ed on reconnect, fed from webSocketMessage. When
+  // set, the ACP runtime is sandbox-backed; when absent, it falls back to in-DO echo.
+  #acpTransport?: CfWsFrameTransport;
 
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS artifacts (
-        id TEXT PRIMARY KEY,
-        type TEXT NOT NULL,
-        url TEXT,
-        metadata TEXT,
-        created_at INTEGER DEFAULT (unixepoch('subsecond'))
-      )
-    `);
+  private isControllerMode(): boolean {
+    return this.env.SANDBOX_RUNTIME === "controller" || this.#forceControllerMode;
+  }
 
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS sandbox_state (
-        id TEXT PRIMARY KEY DEFAULT 'default',
-        status TEXT NOT NULL DEFAULT 'pending',
-        modal_sandbox_id TEXT,
-        modal_object_id TEXT,
-        snapshot_id TEXT,
-        snapshot_image_id TEXT,
-        auth_token_hash TEXT,
-        git_sync_status TEXT,
-        last_heartbeat INTEGER DEFAULT 0,
-        last_activity INTEGER DEFAULT 0,
-        last_spawn_error TEXT,
-        spawn_failure_count INTEGER DEFAULT 0,
-        total_cost REAL DEFAULT 0,
-        code_server_url TEXT,
-        code_server_password TEXT,
-        tunnel_urls TEXT,
-        ttyd_url TEXT,
-        ttyd_token TEXT,
-        litellm_virtual_key TEXT,
-        created_at INTEGER DEFAULT (unixepoch('subsecond'))
-      )
-    `);
-
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS ws_client_mapping (
-        ws_id TEXT PRIMARY KEY,
-        participant_id TEXT NOT NULL,
-        client_id TEXT NOT NULL,
-        created_at INTEGER DEFAULT (unixepoch('subsecond'))
-      )
-    `);
-
-    this.sql.exec(`
-      INSERT OR IGNORE INTO sandbox_state (id, status, last_heartbeat, last_activity)
-      VALUES ('default', 'pending', 0, 0)
-    `);
+  private isAcpMode(): boolean {
+    return this.env.SANDBOX_RUNTIME === "acp" || this.#forceAcpMode;
   }
 
   // ── Keepalive (hibernation-safe) ──────────────────────────────────────────
@@ -423,6 +325,20 @@ export class SessionDO implements DurableObject {
       this.scheduleAlarm(Date.now() + CONNECTING_TIMEOUT_MS);
       this.sandboxId = sandboxId;
       this.log.info("sandbox.connected", { ws_id: wsId });
+
+      // ACP mode: route this sandbox WS through the durable transport. First
+      // connect builds it; a reconnect re-binds the new socket (OD-4 — the DO
+      // re-accepts, the sandbox owns reconnect/replay). The ACP runtime is built
+      // lazily on the first prompt, so it never races the sandbox's own setup.
+      if (this.isAcpMode()) {
+        if (this.#acpTransport) {
+          this.#acpTransport.rebind(server);
+          this.log.info("acp.sandbox.rebind", { ws_id: wsId });
+        } else {
+          this.#acpTransport = new CfWsFrameTransport(server);
+        }
+      }
+
       this.processMessageQueue();
     } else {
       this.ctx.acceptWebSocket(server, ["client", wsId]);
@@ -481,6 +397,12 @@ export class SessionDO implements DurableObject {
     { resolve: (v: FilePutResult) => void; timer: number }
   >();
 
+  // Outstanding file_get requests waiting for bridge ACK. Keyed by requestId.
+  private pendingFileGets = new Map<
+    string,
+    { resolve: (v: FileGetResult) => void; timer: number }
+  >();
+
   // Outstanding smoke test requests waiting for bridge response.
   private pendingSmokeTests = new Map<
     string,
@@ -492,6 +414,15 @@ export class SessionDO implements DurableObject {
     const tags = this.ctx.getTags(ws);
 
     if (tags.includes("sandbox")) {
+      // ACP mode: the sandbox speaks ACP over the durable envelope — pump the raw
+      // frame into the transport (it dedupes + delivers to the AcpClient). Keep it
+      // OFF the legacy custom-protocol path below.
+      if (this.isAcpMode() && this.#acpTransport) {
+        this.updateSandboxHeartbeat();
+        this.#acpTransport.feed(message as string);
+        return;
+      }
+
       const event = JSON.parse(message as string) as Record<string, unknown>;
 
       this.updateSandboxHeartbeat();
@@ -521,6 +452,22 @@ export class SessionDO implements DurableObject {
         return;
       }
 
+      // Bridge → DO ack for a file_get we sent earlier. Resolve the pending read.
+      if (event.type === "file_get_ack") {
+        const requestId = String(event.requestId ?? "");
+        const pending = this.pendingFileGets.get(requestId);
+        if (pending) {
+          this.pendingFileGets.delete(requestId);
+          clearTimeout(pending.timer);
+          pending.resolve({
+            success: event.success === true,
+            content: typeof event.content === "string" ? event.content : null,
+            error: typeof event.error === "string" ? event.error : undefined,
+          });
+        }
+        return;
+      }
+
       await this.processSandboxEvent(event, ws);
     } else {
       const data = JSON.parse(message as string);
@@ -531,8 +478,8 @@ export class SessionDO implements DurableObject {
           break;
         case "subscribe":
           if (data.participant_id && data.client_id) {
-            this.sql.exec(
-              "INSERT OR REPLACE INTO ws_client_mapping (ws_id, participant_id, client_id) VALUES (?, ?, ?)",
+            upsertWsClientMapping(
+              this.sql,
               this.extractWsId(tags),
               data.participant_id,
               data.client_id,
@@ -610,6 +557,15 @@ export class SessionDO implements DurableObject {
 
     switch (eventType) {
       case "heartbeat":
+        break;
+
+      case "ready":
+        // The sandbox is up and its bridge can service file commands. Deliver the
+        // run's effective secrets as a dotenv file on the fly (control-plane ->
+        // sandbox HOST), so git/shell/tools can source them. Best-effort and
+        // capability-gated; never blocks the ready path. Legacy-bridge path only
+        // (ACP events short-circuit before this switch).
+        this.ctx.waitUntil(this.injectSecretsOnReady());
         break;
 
       case "token":
@@ -739,23 +695,7 @@ export class SessionDO implements DurableObject {
   }
 
   private persistEvent(event: Record<string, unknown>): void {
-    const id = crypto.randomUUID();
-    const eventType = String(event.type || "unknown");
-    const messageId = event.messageId as string | null;
-    // ackId is set on critical events in processSandboxEvent; null otherwise.
-    // OR IGNORE + the partial-unique events_ack_id_uidx index dedups a re-sent
-    // critical event (same ackId) to a single persisted row. Non-critical events
-    // (ack_id NULL) are never constrained, so they always persist.
-    const ackId = (event.ackId as string | undefined) ?? null;
-
-    this.sql.exec(
-      "INSERT OR IGNORE INTO events (id, type, data, message_id, ack_id) VALUES (?, ?, ?, ?, ?)",
-      id,
-      eventType,
-      JSON.stringify(event),
-      messageId,
-      ackId,
-    );
+    insertEvent(this.sql, event);
   }
 
   /**
@@ -811,7 +751,18 @@ export class SessionDO implements DurableObject {
 
     if (tags.includes("sandbox")) {
       // Remove ws_client_mapping entries for this sandbox
-      this.sql.exec("DELETE FROM ws_client_mapping WHERE ws_id = ?", wsId);
+      deleteWsClientMapping(this.sql, wsId);
+
+      // ACP mode: a drop is transient by contract — the sandbox re-dials and the
+      // DO re-accepts (rebind). Notify the durable transport (it keeps the ACP
+      // stream open across the gap) and do NOT mark the sandbox stopped. A truly
+      // dead sandbox is reaped by the heartbeat-stale / inactivity alarms.
+      if (this.isAcpMode() && this.#acpTransport) {
+        // Pass the closing socket: if the sandbox already re-dialed (rebind landed
+        // first), this close is for the OLD socket and must be ignored.
+        this.#acpTransport.notifyClose(code, ws);
+        return;
+      }
 
       if (code === 1000 || code === 1001) {
         this.updateSandboxStatus("stopped");
@@ -821,7 +772,7 @@ export class SessionDO implements DurableObject {
       }
     } else {
       // Client disconnect
-      this.sql.exec("DELETE FROM ws_client_mapping WHERE ws_id = ?", wsId);
+      deleteWsClientMapping(this.sql, wsId);
     }
   }
 
@@ -830,7 +781,7 @@ export class SessionDO implements DurableObject {
   async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
     const tags = this.ctx.getTags(ws);
     const wsId = this.extractWsId(tags);
-    this.sql.exec("DELETE FROM ws_client_mapping WHERE ws_id = ?", wsId);
+    deleteWsClientMapping(this.sql, wsId);
   }
 
   // ── alarm() — the watchdog ────────────────────────────────────────────────
@@ -931,6 +882,9 @@ export class SessionDO implements DurableObject {
           }
           if (action === "state") {
             return this.getSandboxStateJson();
+          }
+          if (segments.length === 1 && segments[0] === "files") {
+            return this.handleFileGet(request);
           }
           return new Response("Not found", { status: 404 });
         }
@@ -1088,6 +1042,172 @@ export class SessionDO implements DurableObject {
               headers: { "Content-Type": "application/json" },
             });
           }
+          if (action === "__merged_env") {
+            // Dev/test-only (hard-gated to local). Returns the exact `user_env_vars`
+            // map a spawn would hand the sandbox: the REAL tenant-secret resolve +
+            // REAL reserved-key merge (resolveEffectiveTenantSecrets +
+            // buildSandboxEnvVars), WITHOUT spawning or minting a model key. The
+            // observation seam proving a front-end secret change reaches the sandbox
+            // env, and that reserved keys (e.g. RUN_USER_ID) can't be shadowed.
+            // modelEnv is omitted here (no gateway mint); the gateway creds are
+            // proven separately by revoke-model-key.test.ts.
+            const mergedSession = this.getSession();
+            if (!mergedSession) {
+              return new Response(JSON.stringify({ error: "no session" }), {
+                status: 404,
+                headers: { "Content-Type": "application/json" },
+              });
+            }
+            const { secrets: mergedSecrets, canUseRuntime: mergedCanUse } =
+              await this.resolveEffectiveTenantSecrets(this.env, mergedSession);
+            const mergedUserEnv = this.buildSandboxEnvVars(
+              mergedSecrets,
+              this.buildAuthoritativeSandboxEnv(mergedSession, {}),
+            );
+            return new Response(
+              JSON.stringify({ user_env_vars: mergedUserEnv, can_use_runtime: mergedCanUse }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (action === "__set_disruption") {
+            // Dev/test-only (hard-gated to local). Records which seams
+            // the controller-mode factory should wrap with Disrupting*
+            // wrappers. Parse a JSON body like:
+            //   { seams: ["provider.create", "sink.append"] }
+            const body = await request
+              .json<{ seams?: string[] }>()
+              .catch(() => ({}) as { seams?: string[] });
+            if (Array.isArray(body.seams)) {
+              this.disruptionSeams = new Set(body.seams);
+            } else {
+              this.disruptionSeams = new Set();
+            }
+            return new Response(JSON.stringify({ success: true, seams: [...this.disruptionSeams] }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (action === "__set_runtime_mode") {
+            // Dev/test-only (hard-gated to local). Toggles controller mode
+            // at the DO level so a single test can drive the controller
+            // path without setting SANDBOX_RUNTIME globally in vitest bindings.
+            const body = await request
+              .json<{ mode?: string }>()
+              .catch(() => ({}) as { mode?: string });
+            this.#forceControllerMode = body.mode === "controller";
+            this.#forceAcpMode = body.mode === "acp";
+            return new Response(JSON.stringify({
+              success: true,
+              mode: this.#forceAcpMode ? "acp" : this.#forceControllerMode ? "controller" : "modal",
+            }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          if (action === "__controller_events") {
+            // Dev/test-only (hard-gated to local). Reads back BOTH event stores
+            // so a test can prove controller events persist durably in
+            // agent_run_events (the S2 EventSink rung, written via the DO
+            // SqlExecutor) AND still land in the legacy `events` table (the
+            // source buildRunRecord flushes to PG and getMessageEvents serves).
+            // Exercises the DO SqlExecutor read path against real DO SQLite.
+            const durable = [
+              ...this.sql.exec(
+                "SELECT run_id, type, seq FROM agent_run_events ORDER BY seq ASC",
+              ),
+            ].map((r) => ({
+              runId: String(r.run_id),
+              type: String(r.type),
+              seq: Number(r.seq),
+            }));
+            const maxRow = [
+              ...this.sql.exec("SELECT max(seq) as maxSeq FROM agent_run_events"),
+            ][0];
+            const legacyTypes = [
+              ...this.sql.exec(
+                "SELECT type FROM events ORDER BY created_at ASC, rowid ASC",
+              ),
+            ].map((r) => String(r.type));
+            return new Response(
+              JSON.stringify({
+                durable,
+                durableMaxSeq: maxRow?.maxSeq != null ? Number(maxRow.maxSeq) : -1,
+                legacyTypes,
+              }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (action === "__session_state_test") {
+            // Dev/test-only (hard-gated to local). Exercises the
+            // DoSqliteSessionState adapter through its full contract surface
+            // and returns the results so the conformance test can assert on
+            // them without embedding test logic in the DO.
+            const state = this.sessionState ?? new DoSqliteSessionState(
+              this.sqlExecutor ?? createDoSqlExecutor(this.sql),
+            );
+            const body = await request.json<{
+              op: string;
+              tenantId?: string;
+              type?: string;
+              data?: Record<string, unknown>;
+              cursor?: number;
+              prompt?: string;
+              status?: string;
+            }>();
+
+            let result: unknown;
+            switch (body.op) {
+              case "append": {
+                if (!body.tenantId || !body.type)
+                  return new Response('{"error":"tenantId + type required"}', { status: 400 });
+                result = await state.append(body.tenantId, {
+                  type: body.type,
+                  data: body.data ?? {},
+                });
+                break;
+              }
+              case "readSince": {
+                if (!body.tenantId || body.cursor == null)
+                  return new Response('{"error":"tenantId + cursor required"}', { status: 400 });
+                result = await state.readSince(body.tenantId, body.cursor);
+                break;
+              }
+              case "enqueue": {
+                if (!body.tenantId || !body.prompt)
+                  return new Response('{"error":"tenantId + prompt required"}', { status: 400 });
+                await state.enqueue(body.tenantId, body.prompt);
+                result = null;
+                break;
+              }
+              case "queueDepth": {
+                if (!body.tenantId)
+                  return new Response('{"error":"tenantId required"}', { status: 400 });
+                result = await state.queueDepth(body.tenantId);
+                break;
+              }
+              case "updateStatus": {
+                if (!body.tenantId || !body.status)
+                  return new Response('{"error":"tenantId + status required"}', { status: 400 });
+                await state.updateStatus(
+                  body.tenantId,
+                  body.status as "active" | "spawning" | "running" | "stopped" | "failed",
+                );
+                result = null;
+                break;
+              }
+              case "status": {
+                if (!body.tenantId)
+                  return new Response('{"error":"tenantId required"}', { status: 400 });
+                result = await state.status(body.tenantId);
+                break;
+              }
+              default:
+                return new Response(`{"error":"unknown op: ${body.op}"}`, { status: 400 });
+            }
+
+            return new Response(
+              JSON.stringify({ result }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
           // Standard POST routes (only if no action param matched above)
           if (segments.length === 1 && segments[0] === "messages") {
             const body = await request.json<{
@@ -1141,32 +1261,19 @@ export class SessionDO implements DurableObject {
   }
 
   private async listMessages(): Promise<Response> {
-    const stmt = this.sql.exec(
-      "SELECT id, author_id, content, status, started_at, error_message, created_at FROM messages ORDER BY created_at ASC",
-    );
-    const rows = [...stmt];
-    return new Response(JSON.stringify(rows), {
+    return new Response(JSON.stringify(selectMessages(this.sql)), {
       headers: { "Content-Type": "application/json" },
     });
   }
 
   private async listArtifacts(): Promise<Response> {
-    const rows = [
-      ...this.sql.exec(
-        "SELECT id, type, url, metadata, created_at FROM artifacts ORDER BY created_at ASC",
-      ),
-    ];
-    return new Response(JSON.stringify(rows), {
+    return new Response(JSON.stringify(selectArtifacts(this.sql)), {
       headers: { "Content-Type": "application/json" },
     });
   }
 
   private async getMessage(id: string): Promise<Response> {
-    const stmt = this.sql.exec(
-      "SELECT id, author_id, content, status, started_at, error_message, created_at FROM messages WHERE id = ?",
-      id,
-    );
-    const row = [...stmt][0];
+    const row = selectMessage(this.sql, id);
     if (!row) {
       return new Response(JSON.stringify({ error: "Message not found" }), {
         status: 404,
@@ -1180,247 +1287,49 @@ export class SessionDO implements DurableObject {
 
   // ── Lifecycle helpers ─────────────────────────────────────────────────────
 
-  private addSessionCost(event: Record<string, unknown>): void {
-    const cost = event.cost as number | undefined;
-    if (cost !== undefined && cost > 0) {
-      this.sql.exec(
-        "UPDATE sandbox_state SET total_cost = COALESCE(total_cost, 0) + ? WHERE id = 'default'",
-        cost,
-      );
-    }
-  }
-
-  /** Non-blocking provider usage record. Persists cost data from step_finish. */
-  private recordProviderUsage(event: Record<string, unknown>): void {
-    const cost = event.cost as number | undefined;
-    if (cost === undefined || cost <= 0) return;
-
-    const session = this.getSession();
-    if (!session) return;
-
-    this.log.info("cost.provider_recorded", {
-      organization_id: session.organization_id,
-      session_id: session.id,
-      sandbox_id: this.sandboxId ?? null,
-      provider: (event.provider as string) ?? null,
-      model: (event.model as string) ?? null,
-      amount: cost,
-      message_id: (event.messageId as string) ?? null,
-    });
-
-    try {
-      const db = getPgDb(this.env.HYPERDRIVE?.connectionString ?? "");
-      void db.insert(providerUsage).values({
-        id: crypto.randomUUID(),
-        organizationId: session.organization_id,
-        sessionId: session.id,
-        sandboxId: this.sandboxId ?? null,
-        provider: (event.provider as string) ?? "unknown",
-        model: (event.model as string) ?? "unknown",
-        amount: cost,
-        messageId: (event.messageId as string) ?? null,
-      }).catch(() => {});
-    } catch {
-      // Non-blocking — never let cost persistence fail the prompt path
-    }
-  }
-
-  // ── Durable run record (T1) ────────────────────────────────────────────────
-  // The per-DO SQLite is authoritative-but-ephemeral: when the DO hibernates or
-  // is reclaimed the run's metadata + event log are gone. On every terminal
-  // transition we snapshot a run row + its events into Postgres so they survive
-  // and become queryable per tenant. Run == session (1:1) — see the ADR in
-  // src/db/pg/schema.ts.
-  /**
-   * Build the durable run record from the DO's authoritative SQLite state.
-   * Pure read — no Postgres, no mutation — so it is unit-testable and reused by
-   * the flush. Returns null when there is no session row to snapshot.
-   */
-  private buildRunRecord(status: string): {
-    run: typeof agentRuns.$inferInsert;
-    events: (typeof agentRunEvents.$inferInsert)[];
-  } | null {
-    const session = this.getSession();
-    if (!session) return null;
-
-    const meta = [
-      ...this.sql.exec(
-        "SELECT actor_user_id, api_key_id, created_at, base_branch FROM session WHERE id = ?",
-        session.id,
-      ),
-    ][0];
-
-    const costRow = [
-      ...this.sql.exec("SELECT total_cost FROM sandbox_state WHERE id = 'default'"),
-    ][0];
-    const modelSpendUsd =
-      costRow && costRow.total_cost != null ? Number(costRow.total_cost) : 0;
-
-    // created_at is unixepoch('subsecond') — seconds with a fractional part.
-    const createdAtSec =
-      meta && meta.created_at != null ? Number(meta.created_at) : Date.now() / 1000;
-    const nowMs = Date.now();
-    const runtimeMs = Math.max(0, Math.round(nowMs - createdAtSec * 1000));
-
-    const eventRows = [
-      ...this.sql.exec(
-        "SELECT type, data, created_at FROM events ORDER BY created_at ASC, rowid ASC",
-      ),
-    ];
-
-    // Best-effort enrichment from the event stream: a PR url and a tests status
-    // if the run produced them. Both are real fields off the wire — never
-    // fabricated — and stay null when absent.
-    let prUrl: string | null = null;
-    let testsStatus: string | null = null;
-    for (const row of eventRows) {
-      const raw = typeof row.data === "string" ? row.data : null;
-      if (!raw) continue;
-      try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const candidate = parsed.prUrl ?? parsed.pr_url;
-        if (typeof candidate === "string" && candidate.length > 0) prUrl = candidate;
-        if (parsed.type === "smoke_test" && typeof parsed.result === "string") {
-          testsStatus = parsed.result;
-        }
-      } catch {
-        /* non-JSON event payload — skip enrichment for this row */
-      }
-    }
-
-    const tenantId = session.organization_id || "";
-    const run: typeof agentRuns.$inferInsert = {
-      runId: session.id,
-      tenantId,
-      repoOwner: session.repo_owner || null,
-      repoName: session.repo_name || null,
-      baseBranch: meta && meta.base_branch ? String(meta.base_branch) : session.base_branch,
-      actorUserId: meta && meta.actor_user_id ? String(meta.actor_user_id) : null,
-      apiKeyId: meta && meta.api_key_id ? String(meta.api_key_id) : null,
-      status,
-      prUrl,
-      testsStatus,
-      runtimeMs,
-      modelSpendUsd,
-      sandboxProvider: "modal",
+  // Run-record + flush logic lives in ./session/run-record (slice D3). The DO
+  // builds a fresh context per call so sandboxId / traceId snapshot the current
+  // instance state; the flush-attempt telemetry counters stay on this actor.
+  private runRecordCtx(): RunRecordContext {
+    return {
+      sql: this.sql,
+      env: this.env,
+      log: this.log,
+      getSession: () => this.getSession(),
+      sandboxId: this.sandboxId ?? null,
       traceId: this.correlation?.trace_id ?? null,
-      createdAt: new Date(Math.round(createdAtSec * 1000)),
-      updatedAt: new Date(nowMs),
     };
-
-    const events: (typeof agentRunEvents.$inferInsert)[] = eventRows.map((row, i) => ({
-      runId: session.id,
-      tenantId,
-      type: String(row.type),
-      data: typeof row.data === "string" ? row.data : null,
-      seq: i,
-      createdAt:
-        row.created_at != null ? new Date(Math.round(Number(row.created_at) * 1000)) : new Date(nowMs),
-    }));
-
-    return { run, events };
   }
 
-  /**
-   * Snapshot the run + its events into Postgres. Best-effort and non-blocking:
-   * any failure (no Hyperdrive binding, connection error, partial DO state) is
-   * logged and swallowed so it can NEVER block or fail the live run. Idempotent
-   * — re-flushing the same run upserts the row and replaces its events.
-   */
+  private addSessionCost(event: Record<string, unknown>): void {
+    addSessionCostFn(this.sql, event);
+  }
+
+  private recordProviderUsage(event: Record<string, unknown>): void {
+    recordProviderUsageFn(this.runRecordCtx(), event);
+  }
+
+  private buildRunRecord(status: string): RunRecordSnapshot | null {
+    return buildRunRecordFn(this.runRecordCtx(), status);
+  }
+
   private async flushRunToPostgres(status: string): Promise<void> {
-    try {
-      // Telemetry seam (see field decls): record the transition that drove this
-      // flush only when there is a session to snapshot, so the count reflects
-      // real durability attempts — not no-op flushes on empty DOs.
-      if (this.getSession()) {
-        this.flushAttempts += 1;
-        this.lastFlushStatus = status;
-      }
-      // Ops/test kill-switch: when set, skip the Postgres write entirely (the
-      // run already happened — durability is best-effort). Set in the vitest
-      // pool so the suite never opens real pg connections (per-flush connection
-      // churn against the locally-emulated Hyperdrive exhausts ephemeral ports
-      // and destabilizes the runtime); the real write is verified via acdev.
-      if (this.env.RUN_FLUSH_DISABLED === "1") return;
-      const connectionString = this.env.HYPERDRIVE?.connectionString;
-      if (!connectionString) {
-        // No Postgres configured (e.g. pre-PG deploy) — skip.
-        return;
-      }
-      const record = this.buildRunRecord(status);
-      if (!record) return;
-      const { run, events } = record;
-
-      await withPgDb(connectionString, async (db) => {
-        await db.transaction(async (tx) => {
-          await tx
-            .insert(agentRuns)
-            .values(run)
-            .onConflictDoUpdate({
-              target: agentRuns.runId,
-              set: {
-                tenantId: run.tenantId,
-                repoOwner: run.repoOwner,
-                repoName: run.repoName,
-                baseBranch: run.baseBranch,
-                actorUserId: run.actorUserId,
-                apiKeyId: run.apiKeyId,
-                status: run.status,
-                prUrl: run.prUrl,
-                testsStatus: run.testsStatus,
-                runtimeMs: run.runtimeMs,
-                modelSpendUsd: run.modelSpendUsd,
-                sandboxProvider: run.sandboxProvider,
-                traceId: run.traceId,
-                updatedAt: run.updatedAt,
-              },
-            });
-          // Replace the event log so re-flushes don't duplicate rows.
-          await tx.delete(agentRunEvents).where(eq(agentRunEvents.runId, run.runId));
-          if (events.length > 0) {
-            await tx.insert(agentRunEvents).values(events);
-          }
-        });
-      });
-
-      this.log.info("run.flushed", {
-        run_id: run.runId,
-        status,
-        events: events.length,
-        model_spend_usd: run.modelSpendUsd,
-      });
-    } catch (err) {
-      // Never propagate — the run already happened; durability is best-effort.
-      this.log.error("run.flush.error", {
-        status,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    // Telemetry seam (see field decls): record the transition that drove this
+    // flush only when there is a session to snapshot, so the count reflects real
+    // durability attempts — not no-op flushes on empty DOs. Stays on the DO
+    // instance because the counters are per-actor diagnostics for the tests.
+    if (this.getSession()) {
+      this.flushAttempts += 1;
+      this.lastFlushStatus = status;
     }
+    await flushRunToPostgresFn(this.runRecordCtx(), status);
   }
 
-  /**
-   * Push a `run.status_changed` platform event to the org's OrgEventsDO on a
-   * terminal run transition. Best-effort: the run already happened, so this
-   * never blocks or fails the execution path. No-ops when ORG_EVENTS is unbound.
-   */
   private async pushRunStatusChanged(
     status: string,
     extra: Record<string, unknown> = {},
   ): Promise<void> {
-    const session = this.getSession();
-    const organizationId = session?.organization_id;
-    if (!organizationId) return;
-    await pushOrgEvent(this.env, {
-      type: EventTypes.RunStatusChanged,
-      orgId: organizationId,
-      data: {
-        sessionId: session?.id ?? null,
-        runId: session?.id ?? null,
-        status,
-        ...extra,
-      },
-      timestamp: new Date().toISOString(),
-    });
+    await pushRunStatusChangedFn(this.runRecordCtx(), status, extra);
   }
 
   private async notifyToolCall(event: Record<string, unknown>): Promise<void> {
@@ -1431,11 +1340,7 @@ export class SessionDO implements DurableObject {
   }
 
   private reconcileSessionStatusAfterExecution(success: boolean): void {
-    const stmt = this.sql.exec(
-      "SELECT COUNT(*) as cnt FROM messages WHERE status = 'pending'",
-    );
-    const row = [...stmt][0];
-    const hasPending = row && Number(row.cnt) > 0;
+    const hasPending = countPendingMessages(this.sql) > 0;
 
     if (hasPending) {
       // More messages queued — processMessageQueue() called from clearProcessingMessage will dispatch
@@ -1460,18 +1365,7 @@ export class SessionDO implements DurableObject {
   }
 
   private async getMessageEvents(messageId: string): Promise<Response> {
-    const stmt = this.sql.exec(
-      "SELECT id, type, data, created_at FROM events WHERE message_id = ? ORDER BY created_at ASC, rowid ASC",
-      messageId,
-    );
-    const rows = [...stmt];
-    const events = rows.map((r) => ({
-      id: String(r.id),
-      type: String(r.type),
-      data: r.data ? JSON.parse(String(r.data)) : null,
-      created_at: Number(r.created_at),
-    }));
-    return new Response(JSON.stringify(events), {
+    return new Response(JSON.stringify(selectMessageEvents(this.sql, messageId)), {
       headers: { "Content-Type": "application/json" },
     });
   }
@@ -1488,23 +1382,14 @@ export class SessionDO implements DurableObject {
     }
 
     const id = crypto.randomUUID();
-    this.sql.exec(
-      "INSERT INTO messages (id, author_id, content) VALUES (?, ?, ?)",
-      id,
-      body.author_id,
-      body.content,
-    );
+    insertMessage(this.sql, id, body.author_id, body.content);
     this.log.info("message.enqueue", { message_id: id, author_id: body.author_id, source: "http" });
 
     this.cleanupOldMessages();
 
-    const stmt = this.sql.exec(
-      "SELECT id, author_id, content, status, started_at, error_message, created_at FROM messages WHERE id = ?",
-      id,
-    );
-    const row = [...stmt][0];
+    const row = selectMessage(this.sql, id);
 
-    // NEW: Insert user_message event for the event stream
+    // Insert user_message event for the event stream
     this.persistEvent({
       type: "user_message",
       messageId: id,
@@ -1512,7 +1397,7 @@ export class SessionDO implements DurableObject {
       content: body.content,
     });
 
-    // NEW: Broadcast that a new prompt is queued
+    // Broadcast that a new prompt is queued
     this.broadcastToClients({
       type: "prompt_queued",
       messageId: id,
@@ -1534,18 +1419,7 @@ export class SessionDO implements DurableObject {
   }
 
   private getProcessingMessage(): ProcessingMessage | null {
-    const stmt = this.sql.exec(
-      "SELECT id, author_id, started_at FROM messages WHERE status = 'processing' LIMIT 1",
-    );
-    const rows = [...stmt];
-    if (rows.length === 0) return null;
-
-    const row = rows[0];
-    return {
-      id: String(row.id),
-      author_id: String(row.author_id),
-      started_at: Number(row.started_at),
-    };
+    return getProcessingMessageFn(this.sql);
   }
 
   private isProcessing(): boolean {
@@ -1553,19 +1427,223 @@ export class SessionDO implements DurableObject {
   }
 
   private markMessageFailed(id: string, errorMessage: string): void {
-    this.sql.exec(
-      "UPDATE messages SET status = 'failed', error_message = ? WHERE id = ?",
-      errorMessage,
-      id,
-    );
+    markMessageFailedFn(this.sql, id, errorMessage);
   }
 
   private clearProcessingMessage(): void {
-    this.sql.exec(
-      "UPDATE messages SET status = 'completed', completed_at = unixepoch('subsecond') WHERE status = 'processing'",
-    );
+    markProcessingCompleted(this.sql);
     // After clearing, try to dispatch the next pending message (FIFO drain)
     this.processMessageQueue();
+  }
+
+
+  // ── Controller-mode runtime ──────────────────────────────────────────────
+
+  /**
+   * Build a DoAgentController wired to in-memory fakes, optionally wrapped
+   * with Disrupting* wrappers for the seams recorded via __set_disruption.
+   */
+  /**
+   * Build the AgentRunContract for controller-mode runs from the session row.
+   * Single source for #ensureControllerRun's startRun (the contract must be
+   * built identically wherever the controller needs one).
+   */
+  #buildContract(session: SessionInfo): AgentRunContract {
+    return parseRunContract({
+      tenantId: session.organization_id || "local",
+      workspaceId: `${session.repo_owner || "local"}/${session.repo_name || "workspace"}`,
+      runId: session.id,
+      repo: {
+        id: `${session.repo_owner}/${session.repo_name}`,
+        fullName: `${session.repo_owner}/${session.repo_name}`,
+        baseBranch: session.base_branch || "main",
+        workingBranch: `agent/${session.id}`,
+      },
+      environment: {
+        id: session.environment_profile_id || "local-env",
+        name: "local",
+        profileId: session.environment_profile_id || "local-profile",
+      },
+      model: {
+        gateway: "litellm" as const,
+        baseUrl: "http://localhost:4000",
+        defaultRoute: session.model || "openai/gpt-4o",
+        allowedRoutes: [session.model || "openai/gpt-4o"],
+      },
+      policy: {
+        maxRuntimeSeconds: 3600,
+        maxSpendCents: null,
+      },
+      observability: {
+        traceId: this.correlation?.trace_id ?? `local-${session.id}`,
+      },
+    });
+  }
+
+  #buildController(): DoAgentController {
+    // Configure the DO-SQLite executor once (the factory injects the
+    // connection), then reuse it — the durable SqlEventSink writes the DO's
+    // private SQLite through this port.
+    this.sqlExecutor ??= createDoSqlExecutor(this.sql);
+
+    // S3: Configure the DO-SQLite session state adapter once, reusing the
+    // same SqlExecutor port SqlEventSink (S2) uses. One SqlExecutor, two
+    // adapters — SqlEventSink for events, DoSqliteSessionState for session
+    // state. Both depend on the port, never on SqlStorage.
+    this.sessionState ??= new DoSqliteSessionState(this.sqlExecutor!);
+
+    return buildControllerRuntime({
+      persist: (e) => this.persistEvent(e),
+      broadcast: (m) => this.broadcastToClients(m),
+      db: this.sqlExecutor,
+      sessionState: this.sessionState,
+      disruptionSeams: this.disruptionSeams,
+    });
+  }
+
+  /**
+   * Idempotent run-init for the controller. Survives hibernation: if the
+   * controller was lost (in-memory #runs empty), rebuild it and re-run
+   * startRun — the FakeProvider is idempotent and the new handle replaces
+   * the old one. The event sink is fresh each time (not persisted), so a
+   * true eviction loses the event log; in practice miniflare never evicts
+   * (tested at the constructor level), so this is a defense against a
+   * production edge case that would require a snapshot-restore relay anyway.
+   */
+  async #ensureControllerRun(): Promise<DoAgentController> {
+    if (!this.controllerRuntime) {
+      this.controllerRuntime = this.#buildController();
+      const session = this.getSession();
+      if (!session) throw new Error("no session for run start");
+      const contract = this.#buildContract(session);
+      await this.controllerRuntime.startRun(contract);
+    }
+    return this.controllerRuntime;
+  }
+
+  /**
+   * Async prompt drain for controller mode. Pumps a pending message through
+   * the controller's agent → sink → broadcast pipeline.
+   *
+   * Launched via ctx.waitUntil from the sync processMessageQueue guard;
+   * the isProcessing() single-flight guard prevents concurrent drains.
+   */
+  async #drainControllerPrompt(
+    messageId: string,
+    content: string,
+    session: SessionInfo,
+  ): Promise<void> {
+    try {
+      const ctrl = await this.#ensureControllerRun();
+      this.log.info("controller.prompt.start", {
+        message_id: messageId,
+        model: session.model ?? null,
+      });
+
+      // controller.prompt() streams AgentEvents into the sink, which the
+      // DoEventBroadcaster relays onto the DO's persist+broadcast path.
+      // The for-await drains the entire stream before returning.
+      await ctrl.prompt(session.id, content, session.model ?? null, messageId);
+
+      this.log.info("controller.prompt.complete", { message_id: messageId });
+      this.clearProcessingMessage();
+      this.reconcileSessionStatusAfterExecution(true);
+      this.broadcastToClients({
+        type: "processing_status",
+        isProcessing: false,
+        messageId,
+      });
+      // Durable run snapshot + platform event (mirrors processSandboxEvent
+      // execution_complete path). Best-effort; waitUntil keeps the DO alive
+      // until the flush settles, never blocks the event stream.
+      this.ctx.waitUntil(this.flushRunToPostgres("completed"));
+      this.ctx.waitUntil(this.pushRunStatusChanged("completed", {
+        messageId,
+      }));
+    } catch (err) {
+      this.log.error("controller.prompt.failed", {
+        message_id: messageId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      this.markMessageFailed(messageId,
+        err instanceof Error ? err.message : "controller prompt failed");
+      this.broadcastToClients({
+        type: "execution_complete",
+        success: false,
+        reason: "error",
+        messageId,
+      });
+      this.broadcastToClients({
+        type: "processing_status",
+        isProcessing: false,
+        messageId,
+      });
+      // Durable run snapshot on failure too (mirrors the execution_complete
+      // branch in processSandboxEvent).
+      this.ctx.waitUntil(this.flushRunToPostgres("failed"));
+      this.ctx.waitUntil(this.pushRunStatusChanged("failed", {
+        messageId,
+      }));
+      this.processMessageQueue();
+    }
+  }
+  /**
+   * Build the ACP runtime once (survives hibernation by rebuild). Sandbox-backed
+   * when a real sandbox WS is connected (drives the AcpClient over the durable
+   * transport — initialize/newSession round-trip with the sandbox); otherwise the
+   * in-DO echo router (no-infra path). Built lazily on the first prompt, so the
+   * sandbox is fully wired before the DO sends `initialize`.
+   */
+  async #ensureAcpRuntime(): Promise<AcpDoRuntime> {
+    if (this.#acpRuntime) return this.#acpRuntime;
+    if (this.#acpTransport) {
+      this.#acpRuntime = await createAcpDoSandboxRuntime({
+        transport: this.#acpTransport,
+        broadcast: (m) => this.broadcastToClients(m),
+        persist: (e) => this.persistEvent(e),
+      });
+    } else {
+      this.#acpRuntime = await createAcpDoRuntime({
+        broadcast: (m) => this.broadcastToClients(m),
+        persist: (e) => this.persistEvent(e),
+      });
+    }
+    return this.#acpRuntime;
+  }
+
+  /**
+   * ACP prompt drain — mirrors #drainControllerPrompt but drives the real ACP
+   * stack. Tokens stream via the runtime's broadcast; the terminal is emitted
+   * here as an execution_complete sandbox_event (same path the sandbox uses).
+   */
+  async #drainAcpPrompt(messageId: string, content: string, _session: SessionInfo): Promise<void> {
+    try {
+      const runtime = await this.#ensureAcpRuntime();
+      this.log.info("acp.prompt.start", { message_id: messageId });
+      const { stopReason } = await runtime.prompt(messageId, content);
+
+      const event = { type: "execution_complete", success: true, stopReason, messageId };
+      this.persistEvent(event);
+      this.broadcastToClients({ type: "sandbox_event", event });
+
+      this.log.info("acp.prompt.complete", { message_id: messageId });
+      this.clearProcessingMessage();
+      this.reconcileSessionStatusAfterExecution(true);
+      this.broadcastToClients({ type: "processing_status", isProcessing: false, messageId });
+      this.ctx.waitUntil(this.flushRunToPostgres("completed"));
+      this.ctx.waitUntil(this.pushRunStatusChanged("completed", { messageId }));
+    } catch (err) {
+      this.log.error("acp.prompt.failed", {
+        message_id: messageId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      this.markMessageFailed(messageId, err instanceof Error ? err.message : "acp prompt failed");
+      this.broadcastToClients({ type: "execution_complete", success: false, reason: "error", messageId });
+      this.broadcastToClients({ type: "processing_status", isProcessing: false, messageId });
+      this.ctx.waitUntil(this.flushRunToPostgres("failed"));
+      this.ctx.waitUntil(this.pushRunStatusChanged("failed", { messageId }));
+      this.processMessageQueue();
+    }
   }
 
   // ── FIFO Message Queue ──────────────────────────────────────────────────
@@ -1581,10 +1659,14 @@ export class SessionDO implements DurableObject {
       return;
     }
 
-    // Skip if no sandbox socket connected
-    const sandboxSockets = this.ctx.getWebSockets("sandbox");
-    if (sandboxSockets.length === 0) {
-      return;
+    // Skip if no sandbox socket connected — unless in controller mode,
+    // where the controller IS the sandbox and no WS is expected.
+    let sandboxSockets: WebSocket[] = [];
+    if (!this.isControllerMode() && !this.isAcpMode()) {
+      sandboxSockets = this.ctx.getWebSockets("sandbox");
+      if (sandboxSockets.length === 0) {
+        return;
+      }
     }
 
     // Get the oldest pending message (FIFO — ORDER BY created_at ASC LIMIT 1)
@@ -1622,9 +1704,35 @@ export class SessionDO implements DurableObject {
       messageId,
     });
 
-    // Send prompt to sandbox bridge
+    // Get the session for model info (both controller + sandbox paths need it)
     const session = this.getSession();
 
+    // ── Controller-mode dispatch ──────────────────────────────────────
+    // Route through DoAgentController with fakes instead of the sandbox WS.
+    // waitUntil keeps the DO alive until the async prompt drain completes;
+    // the isProcessing() guard prevents a second concurrent drain.
+    if (this.isControllerMode() && session) {
+      this.log.info("controller.dispatch", {
+        message_id: messageId,
+        author_id: authorId,
+      });
+      this.ctx.waitUntil(
+        this.#drainControllerPrompt(messageId, content, session),
+      );
+      return;
+    }
+
+    // ── ACP-mode dispatch ─────────────────────────────────────────────
+    // Drive the prompt through the REAL ACP stack (AcpClient over the durable
+    // transport). Same broadcast/persist path; agent is the in-DO echo router
+    // (gate) or a real sandbox WS (prod).
+    if (this.isAcpMode() && session) {
+      this.log.info("acp.dispatch", { message_id: messageId, author_id: authorId });
+      this.ctx.waitUntil(this.#drainAcpPrompt(messageId, content, session));
+      return;
+    }
+
+    // ── Sandbox-mode dispatch (production path) ────────────────────────
     this.log.info("prompt.start", {
       message_id: messageId,
       author_id: authorId,
@@ -1696,43 +1804,15 @@ export class SessionDO implements DurableObject {
   }
 
   private getSandboxState(): SandboxState {
-    const stmt = this.sql.exec(
-      "SELECT status, last_heartbeat, last_activity, auth_token_hash, modal_sandbox_id FROM sandbox_state WHERE id = 'default'",
-    );
-    const rows = [...stmt];
-    if (rows.length === 0) {
-      return {
-        status: "pending",
-        last_heartbeat: 0,
-        last_activity: 0,
-        auth_token_hash: null,
-        modal_sandbox_id: null,
-      };
-    }
-    const row = rows[0];
-    return {
-      status: String(row.status) as SandboxState["status"],
-      last_heartbeat: Number(row.last_heartbeat),
-      last_activity: Number(row.last_activity),
-      auth_token_hash: row.auth_token_hash ? String(row.auth_token_hash) : null,
-      modal_sandbox_id: row.modal_sandbox_id ? String(row.modal_sandbox_id) : null,
-    };
+    return readSandboxState(this.sql);
   }
 
   private updateSandboxStatus(status: SandboxState["status"]): void {
-    this.sql.exec(
-      "UPDATE sandbox_state SET status = ? WHERE id = 'default'",
-      status,
-    );
+    setSandboxStatus(this.sql, status);
   }
 
   private updateSandboxHeartbeat(): void {
-    const now = Date.now();
-    this.sql.exec(
-      "UPDATE sandbox_state SET last_heartbeat = ?, last_activity = ? WHERE id = 'default'",
-      now,
-      now,
-    );
+    touchSandboxHeartbeat(this.sql, Date.now());
   }
 
   private broadcastToClients(message: object): void {
@@ -1783,17 +1863,7 @@ export class SessionDO implements DurableObject {
   }
 
   private cleanupOldMessages(): void {
-    this.sql.exec(`
-      DELETE FROM messages WHERE id NOT IN (
-        SELECT id FROM messages ORDER BY created_at DESC LIMIT ?
-      )
-    `, MAX_MESSAGES);
-
-    const staleThreshold = Math.floor((Date.now() - 24 * 60 * 60 * 1000) / 1000);
-    this.sql.exec(
-      "DELETE FROM ws_client_mapping WHERE created_at < ?",
-      staleThreshold,
-    );
+    cleanupOldMessagesFn(this.sql);
   }
 
   private isSpawningSandbox = false;
@@ -1821,38 +1891,16 @@ export class SessionDO implements DurableObject {
   private resetCircuitBreaker(): void {
     this.circuitBreakerFailures = 0;
   }
-  /**
-   * Build environment variables for sandbox spawn.
-   * Merge order: user vars first, system vars override reserved keys.
-   * This prevents malicious user secrets from shadowing system-critical keys.
-   */
+  // Secret-resolution + sandbox-env moved to ./session/sandbox-env (slice D2);
+  // these thin delegates pass the DO's logger into the pure functions.
   private buildSandboxEnvVars(
     userSecrets: Record<string, string>,
     systemVars: Record<string, string>,
   ): Record<string, string> {
-    const { envVars, overriddenKeys } = mergeSandboxEnvVars(userSecrets, systemVars);
-    if (overriddenKeys.length > 0) {
-      this.log.info("secrets.repo_override", {
-        keys: overriddenKeys,
-        count: overriddenKeys.length,
-      });
-    }
-    return envVars;
+    return buildSandboxEnvVarsFn(userSecrets, systemVars, this.log);
   }
 
-  /**
-   * Fetch and decrypt the effective tenant secrets for a run, resolving across
-   * the generalized scope model (org → team → repo → environment → user → run,
-   * later wins on key collision). The `target` selects which scopes apply; the
-   * resolver applies per-row exclusions and per-secret access policies, where
-   * `initiatingUserId` is the principal whose access-policy/role grants govern
-   * which secrets are visible.
-   *
-   * Provider key decryption failures propagate (throw) to halt spawn.
-   * Non-provider key failures are silently skipped.
-   * Supports ENCRYPTION_KEY_PREVIOUS for key rotation fallback.
-   */
-  private async fetchTenantSecrets(
+  private fetchTenantSecrets(
     env: Env,
     organizationId: string,
     target: {
@@ -1865,118 +1913,21 @@ export class SessionDO implements DurableObject {
       principals?: readonly AccessPrincipal[];
     } = {},
   ): Promise<Record<string, string>> {
-    if (!organizationId || !env.ENCRYPTION_KEY) {
-      if (!env.ENCRYPTION_KEY && organizationId) {
-        this.log.info("secrets.fallback_used", {
-          organization_id: organizationId,
-          reason: "no_encryption_key",
-        });
-      }
-      return {};
-    }
-
-    try {
-      const db = getPgDb(env.HYPERDRIVE?.connectionString ?? "");
-      const secretRepo = createSecretRepo(db, {
-        previousKey: env.ENCRYPTION_KEY_PREVIOUS,
-        logger: this.log,
-      });
-
-      // The resolver runs as the initiating principal so per-secret access
-      // policies (allowlist narrowing) and role grants are evaluated against
-      // the user who created the run, not a synthetic "system" identity.
-      const ctx = {
-        userId: target.userId ?? "system",
-        organizationId,
-      };
-
-      this.log.info("secrets.effective_fetch", {
-        organization_id: organizationId,
-        repo_owner: target.repoOwner ?? null,
-        repo_name: target.repoName ?? null,
-        environment_id: target.environmentId ?? null,
-        team_id: target.teamId ?? null,
-        run_id: target.runId ?? null,
-      });
-
-      return await secretRepo.getEffectiveSecrets(
-        ctx,
-        env.ENCRYPTION_KEY,
-        {
-          repoOwner: target.repoOwner,
-          repoName: target.repoName,
-          environmentId: target.environmentId,
-          teamId: target.teamId,
-          userId: target.userId,
-          runId: target.runId,
-          principals: target.principals,
-        },
-        env.ENCRYPTION_KEY_PREVIOUS,
-      );
-    } catch (error) {
-      if (error instanceof SecretError) {
-        // Provider-key decryption failure: surface it for observability (key
-        // names/reason only, never values), then halt spawn — the caller
-        // treats a thrown SecretError as fatal.
-        this.log.error("secrets.decrypt_failed", {
-          organization_id: organizationId,
-          reason: "provider_key_decrypt_failed",
-        });
-        throw error;
-      }
-      this.log.error("secrets.decrypt_failed", {
-        error,
-        organization_id: organizationId,
-      });
-      this.log.error("secrets.fetch.error", { error });
-      this.log.warn("secrets.fallback_used", {
-        organization_id: organizationId,
-        reason: "decrypt_failed",
-      });
-      return {};
-    }
+    return fetchTenantSecretsFn(env, organizationId, target, this.log);
   }
 
-  /**
-   * Whether the initiating principal holds `secret:use_runtime` — the
-   * capability required to inject org/tenant secrets into a run. Mirrors the
-   * route-side requireCapability gate, but evaluated DO-side at spawn against
-   * the run's actor. Fails closed: no actor, no membership, unknown role, or a
-   * role whose grant lacks `secret:use_runtime` => false (no secrets injected).
-   * Per-secret access policies (allowlist narrowing) are applied separately by
-   * the resolver via the initiating principal threaded into getEffectiveSecrets.
-   */
-  private async resolveRuntimeSecretPrincipal(
+  private resolveEffectiveTenantSecrets(
     env: Env,
-    organizationId: string,
-    actorUserId: string | null,
-    teamId: string | null,
-  ): Promise<{ canUseRuntime: boolean; principals: AccessPrincipal[] }> {
-    if (!actorUserId || !organizationId) return { canUseRuntime: false, principals: [] };
-    try {
-      const db = getPgDb(env.HYPERDRIVE?.connectionString ?? "");
-      const membership = await db.query.member.findFirst({
-        where: and(
-          eq(member.organizationId, organizationId),
-          eq(member.userId, actorUserId),
-        ),
-      });
-      const grants = membership ? ROLE_STATEMENTS[membership.role] : undefined;
-      const canUseRuntime = !!grants && grants.secret?.includes("use_runtime") === true;
-      // Principals the access-policy allowlist is evaluated against: the actor
-      // (user), their org role, and the run's team (when carried).
-      const principals: AccessPrincipal[] = [{ type: "user", id: actorUserId }];
-      if (membership) principals.push({ type: "role", id: membership.role });
-      if (teamId) principals.push({ type: "team", id: teamId });
-      return { canUseRuntime, principals };
-    } catch (err) {
-      this.log.warn("secrets.capability_check_failed", {
-        organization_id: organizationId,
-        reason: "membership_lookup_error",
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return { canUseRuntime: false, principals: [] };
-    }
+    session: SessionInfo,
+  ): Promise<{ secrets: Record<string, string>; canUseRuntime: boolean }> {
+    return resolveEffectiveTenantSecretsFn(env, session, this.log);
+  }
+
+  private buildAuthoritativeSandboxEnv(
+    session: SessionInfo,
+    modelEnv: Record<string, string>,
+  ): Record<string, string> {
+    return buildAuthoritativeSandboxEnvFn(session, modelEnv);
   }
 
 
@@ -2130,6 +2081,30 @@ export class SessionDO implements DurableObject {
         return;
       }
 
+      // ── Controller-mode spawn ────────────────────────────────────────
+      // When SANDBOX_RUNTIME === "controller", skip Modal entirely and
+      // use the in-process DoAgentController with fakes. No network, no
+      // sandbox, no credentials — pure local feedback loop.
+      if (this.isControllerMode()) {
+        this.sql.exec(
+          "UPDATE sandbox_state SET status = 'spawning', created_at = unixepoch('subsecond') WHERE id = 'default'",
+        );
+        this.broadcastToClients({ type: "sandbox_status", status: "spawning" });
+
+        await this.#ensureControllerRun();
+
+        this.sql.exec(
+          "UPDATE sandbox_state SET status = 'ready' WHERE id = 'default'",
+        );
+        this.broadcastToClients({ type: "sandbox_status", status: "ready" });
+
+        this.log.info("sandbox.spawn.controller_ready", {
+          session_id: session.id,
+        });
+        this.processMessageQueue();
+        return;
+      }
+
       const now = Date.now();
       const authTok = crypto.randomUUID() + crypto.randomUUID();
       const authHash = await this.sha256(authTok);
@@ -2234,37 +2209,10 @@ export class SessionDO implements DurableObject {
       // actor lacks that capability, inject NO tenant secrets (fail-closed on
       // secrets only — the run still spawns with system/model env). The resolver
       // additionally narrows per-secret via access policies for that principal.
-      const { canUseRuntime: canUseRuntimeSecrets, principals } =
-        await this.resolveRuntimeSecretPrincipal(
-          env,
-          session.organization_id,
-          session.actor_user_id,
-          session.team_id,
-        );
-      let tenantSecrets: Record<string, string> = {};
-      if (canUseRuntimeSecrets) {
-        tenantSecrets = await this.fetchTenantSecrets(
-          env,
-          session.organization_id,
-          {
-            repoOwner: session.repo_owner,
-            repoName: session.repo_name,
-            teamId: session.team_id ?? undefined,
-            environmentId: session.environment_profile_id ?? undefined,
-            userId: session.actor_user_id ?? undefined,
-            runId: session.id,
-            // Per-secret access policies are narrowed against these principals.
-            principals,
-          },
-        );
-      } else {
-        this.log.warn("secrets.use_runtime_denied", {
-          organization_id: session.organization_id,
-          run_id: session.id,
-          actor_user_id: session.actor_user_id ?? null,
-          reason: "principal_lacks_secret_use_runtime",
-        });
-      }
+      const { secrets: tenantSecrets } = await this.resolveEffectiveTenantSecrets(
+        env,
+        session,
+      );
 
       // Build system vars (reserved keys)
       const systemVars: Record<string, string> = {
@@ -2288,7 +2236,7 @@ export class SessionDO implements DurableObject {
       let sandboxSecrets = tenantSecrets;
       const modelEnv: Record<string, string> = {};
       const gateway = selectModelGateway(env);
-      if (gateway.isConfigured()) {
+      if (gateway.isConfigured() && gateway.capabilities.mintsKeys) {
         const minted = await gateway.mintRunKey({
           runId: session.id,
           tenantId: session.organization_id,
@@ -2318,12 +2266,28 @@ export class SessionDO implements DurableObject {
           byok_stripped: env.LITELLM_STRIP_BYOK === "1",
           stripped_provider_keys: stripped, // names only, never values
         });
+      } else if (gateway.isConfigured()) {
+        // Direct/BYOK passthrough (capabilities.mintsKeys === false): no key is
+        // minted — the tenant's own provider key (a tenant secret) is used directly.
+        // Inject only an optional OpenAI-compatible base URL (e.g. OpenRouter);
+        // without one the provider's default endpoint is used.
+        const base = gateway.sandboxBaseUrl();
+        if (base) modelEnv.OPENAI_BASE_URL = base;
+        this.log.info("model.gateway.byok_direct", {
+          sandbox_id: sbxId,
+          run_id: session.id,
+          organization_id: session.organization_id,
+          gateway: gateway.name,
+          base_url: base ?? null,
+          injected: base ? ["OPENAI_BASE_URL"] : [],
+          note: "BYOK passthrough — tenant provider key used directly, no minted key",
+        });
       } else {
         this.log.warn("model.gateway.not_configured", {
           sandbox_id: sbxId,
           organization_id: session.organization_id,
           message:
-            "LITELLM_BASE_URL/LITELLM_MASTER_KEY unset — legacy raw-BYOK path; set the gateway to remove provider keys from the sandbox",
+            "minting gateway unconfigured — legacy raw-BYOK path; set MODEL_GATEWAY=direct (or a gateway) to make the model-credential path explicit",
         });
       }
 
@@ -2355,7 +2319,10 @@ export class SessionDO implements DurableObject {
 
       // Merge sanitized tenant secrets (user vars) with the gateway model env
       // (system vars — authoritative, cannot be shadowed by user secrets).
-      const mergedUserEnvVars = this.buildSandboxEnvVars(sandboxSecrets, modelEnv);
+      const mergedUserEnvVars = this.buildSandboxEnvVars(
+        sandboxSecrets,
+        this.buildAuthoritativeSandboxEnv(session, modelEnv),
+      );
 
       // Log provider derivation for multi-tenant observability
       const canonicalModel = session.model;
@@ -2787,7 +2754,7 @@ export class SessionDO implements DurableObject {
       const modalApiUrl = env.MODAL_API_URL;
       if (modalApiUrl && env.MODAL_API_SECRET) {
         const authToken = await generateModalToken(env.MODAL_API_SECRET);
-        await fetch(modalEndpointUrl(modalApiUrl, "api_stop_sandbox"), {
+        await fetch(modalEndpointUrl(modalApiUrl, "api_sandbox_lifecycle"), {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -2796,7 +2763,7 @@ export class SessionDO implements DurableObject {
               sandbox_id: sandbox.modal_sandbox_id,
             }),
           },
-          body: JSON.stringify({ sandbox_id: sandbox.modal_sandbox_id }),
+          body: JSON.stringify({ action: "stop", sandbox_id: sandbox.modal_sandbox_id }),
         });
       }
     } catch (error) {
@@ -2858,6 +2825,11 @@ private async handleInit(request: Request): Promise<Response> {
       sandbox_auth_token?: string;
       organization_id?: string;
       model?: string;
+      // actor_user_id/team_id seed the secret-resolution principal so the
+      // __merged_env seam and controller paths can exercise the real
+      // capability gate + scope resolution (prod uses handleSessionInit).
+      actor_user_id?: string | null;
+      team_id?: string | null;
     }>();
 
     const repoOwner = body.repo_owner || "test-owner";
@@ -2871,9 +2843,9 @@ private async handleInit(request: Request): Promise<Response> {
 
     // Populate session
     this.sql.exec(`
-      INSERT OR REPLACE INTO session (id, session_name, repo_owner, repo_name, base_branch, current_sha, organization_id, model)
-      VALUES ('test-session', 'e2e-test', ?, ?, ?, 'HEAD', ?, ?)
-    `, repoOwner, repoName, body.base_branch || "main", orgId, model);
+      INSERT OR REPLACE INTO session (id, session_name, repo_owner, repo_name, base_branch, current_sha, organization_id, model, actor_user_id, team_id)
+      VALUES ('test-session', 'e2e-test', ?, ?, ?, 'HEAD', ?, ?, ?, ?)
+    `, repoOwner, repoName, body.base_branch || "main", orgId, model, body.actor_user_id ?? null, body.team_id ?? null);
 
     // Populate sandbox_state with auth token hash
     this.sql.exec(`
@@ -3007,54 +2979,143 @@ private async handleFilePut(request: Request): Promise<Response> {
     });
   }
 
+  const result = await this.sendFilePut(body.path, body.content, body.encoding ?? "utf-8");
+  return new Response(JSON.stringify(result), {
+    status: result.success ? 200 : result.error === "sandbox not connected" ? 409 : 502,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+// Read a file from the running sandbox's /workspace tree.
+// Query: ?path=<sandbox-relative path>. Sends a file_get command and waits
+// for the bridge's file_get_ack. A missing file resolves content: null.
+private async handleFileGet(request: Request): Promise<Response> {
+  const path = new URL(request.url).searchParams.get("path") ?? "";
+  if (!path) {
+    return new Response(JSON.stringify({ error: "path is required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const result = await this.sendFileGet(path);
+  return new Response(JSON.stringify(result), {
+    status: result.success ? 200 : result.error === "sandbox not connected" ? 409 : 502,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+// Send a file_put command over the sandbox WS and resolve on file_put_ack.
+// The reusable core shared by the HTTP handler and the BridgeSandboxFiles cloud
+// adapter (the on-the-fly file-delivery seam). A control-plane -> sandbox HOST
+// operation: it lands whether or not an agent prompt is in flight.
+private sendFilePut(
+  path: string,
+  content: string,
+  encoding: "utf-8" | "base64" = "utf-8",
+): Promise<FilePutResult> {
   const sandboxSockets = this.ctx.getWebSockets("sandbox");
   if (sandboxSockets.length === 0) {
-    return new Response(
-      JSON.stringify({ error: "sandbox not connected" }),
-      { status: 409, headers: { "Content-Type": "application/json" } },
-    );
+    return Promise.resolve({ success: false, error: "sandbox not connected" });
   }
   const ws = sandboxSockets[0];
-
   const requestId = crypto.randomUUID();
   const FILE_PUT_TIMEOUT_MS = 30_000;
-  const result = await new Promise<FilePutResult>((resolve) => {
+  return new Promise<FilePutResult>((resolve) => {
     const timer = setTimeout(() => {
       this.pendingFileOps.delete(requestId);
       resolve({ success: false, error: "bridge ack timed out" });
     }, FILE_PUT_TIMEOUT_MS) as unknown as number;
     this.pendingFileOps.set(requestId, { resolve, timer });
 
-    if (body.path && (body.path.includes("auth.json") || body.path.includes("credentials.json"))) {
+    if (path.includes("auth.json") || path.includes("credentials.json")) {
       this.log.info("auth_json.write", {
-        path: body.path,
+        path,
         sandbox_id: this.sandboxId ?? null,
         session_id: this.sessionId ?? null,
       });
     }
 
     try {
-      ws.send(JSON.stringify({
-        type: "file_put",
-        requestId,
-        path: body.path,
-        content: body.content,
-        encoding: body.encoding ?? "utf-8",
-      }));
+      ws.send(JSON.stringify({ type: "file_put", requestId, path, content, encoding }));
     } catch (e) {
       clearTimeout(timer);
       this.pendingFileOps.delete(requestId);
-      resolve({
-        success: false,
-        error: e instanceof Error ? e.message : String(e),
-      });
+      resolve({ success: false, error: e instanceof Error ? e.message : String(e) });
     }
   });
+}
 
-  return new Response(JSON.stringify(result), {
-    status: result.success ? 200 : 502,
-    headers: { "Content-Type": "application/json" },
+// Send a file_get command over the sandbox WS and resolve on file_get_ack.
+// Symmetric to sendFilePut; backs BridgeSandboxFiles.getFile. A missing file
+// resolves { success: true, content: null } (not an error).
+private sendFileGet(path: string): Promise<FileGetResult> {
+  const sandboxSockets = this.ctx.getWebSockets("sandbox");
+  if (sandboxSockets.length === 0) {
+    return Promise.resolve({ success: false, error: "sandbox not connected" });
+  }
+  const ws = sandboxSockets[0];
+  const requestId = crypto.randomUUID();
+  const FILE_GET_TIMEOUT_MS = 30_000;
+  return new Promise<FileGetResult>((resolve) => {
+    const timer = setTimeout(() => {
+      this.pendingFileGets.delete(requestId);
+      resolve({ success: false, error: "bridge ack timed out" });
+    }, FILE_GET_TIMEOUT_MS) as unknown as number;
+    this.pendingFileGets.set(requestId, { resolve, timer });
+
+    try {
+      ws.send(JSON.stringify({ type: "file_get", requestId, path }));
+    } catch (e) {
+      clearTimeout(timer);
+      this.pendingFileGets.delete(requestId);
+      resolve({ success: false, error: e instanceof Error ? e.message : String(e) });
+    }
   });
+}
+
+// Build the cloud SandboxFiles delivery channel from the DO's bridge file
+// commands. The narrow seam BridgeSandboxFiles depends on; the DO owns one
+// sandbox, so the handle is informational (commands target this DO's sandbox WS).
+private bridgeFileChannel(): BridgeFileChannel {
+  return {
+    putFile: (_handle, path, content, encoding) => this.sendFilePut(path, content, encoding),
+    getFile: (_handle, path) => this.sendFileGet(path),
+  };
+}
+
+// On-the-fly secret injection when the sandbox signals ready. Resolves the run's
+// effective secrets through the capability-gated resolver (NOT a raw store) and
+// delivers them as a dotenv via the bridge file channel. Best-effort: failures
+// are logged, never thrown — injection must not wedge a healthy sandbox.
+private async injectSecretsOnReady(): Promise<void> {
+  const session = this.getSession();
+  if (!session) return;
+  try {
+    const { secrets, canUseRuntime } = await this.resolveEffectiveTenantSecrets(
+      this.env,
+      session,
+    );
+    if (!canUseRuntime) return;
+    if (Object.keys(secrets).length === 0) return;
+    const sandboxId = this.sandboxId ?? session.id;
+    const handle: SandboxHandle = {
+      provider: "bridge",
+      sandboxId,
+      providerObjectId: sandboxId,
+    };
+    const files = new BridgeSandboxFiles(this.bridgeFileChannel());
+    const result = await injectResolvedSecretsIntoSandbox({ files, handle, secrets });
+    this.log.info("secrets.inject_on_ready", {
+      session_id: session.id,
+      path: result.path,
+      count: result.injected.length,
+    });
+  } catch (err) {
+    this.log.warn("secrets.inject_on_ready.failed", {
+      session_id: session.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 // HTTP-triggered sandbox spawn. Mirrors the WS `start` event but is
@@ -3095,7 +3156,13 @@ interface FilePutResult {
   path?: string;
 }
 
-interface SessionInfo {
+interface FileGetResult {
+  success: boolean;
+  content?: string | null;
+  error?: string;
+}
+
+export interface SessionInfo {
   id: string;
   session_name: string | null;
   repo_owner: string;

@@ -59,11 +59,16 @@ export interface CodingAgent {
    *                  `model.split("/")[0]`; bare → "unknown" (provider-neutral).
    *                  Null → let the agent decide.
    * @param messageId - Client-supplied id for this message; echoed on every event.
+   * @param meta - Optional per-turn metadata (e.g. { userId }) from the client's
+   *               ACP PromptRequest._meta. Adapters that speak ACP stamp it back
+   *               onto the outgoing prompt (per-turn overrides the per-run owner);
+   *               other adapters ignore it.
    */
   prompt(input: {
     content: string;
     model: string | null;
     messageId: string;
+    meta?: Record<string, unknown>;
   }): AsyncIterable<AgentEvent>;
 
   /** Request the agent to stop processing the current prompt. */

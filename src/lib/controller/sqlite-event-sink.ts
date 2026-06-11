@@ -13,21 +13,10 @@
  * Spec: docs/design/sandboxes-and-snapshots/architecture-ports.md
  * Invariants (.opencode/rules/): provider-neutral, DI-only, top-level import type.
  */
-
+import type { SqlExecutor } from "./sql-executor";
+export type { SqlExecutor } from "./sql-executor";
 import type { AgentEvent } from "../agent/coding-agent";
 import type { EventSink } from "./event-sink";
-
-// ---------------------------------------------------------------------------
-// Port — the shape any SQL backend must satisfy
-// ---------------------------------------------------------------------------
-
-export interface SqlExecutor {
-  /** Run a statement that returns no rows (INSERT, CREATE, …). */
-  exec(sql: string, ...params: unknown[]): void;
-
-  /** Run a query and return typed rows. */
-  query<T>(sql: string, ...params: unknown[]): T[];
-}
 
 // ---------------------------------------------------------------------------
 // Adapter

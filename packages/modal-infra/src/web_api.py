@@ -222,12 +222,9 @@ async def api_create_sandbox(
         )
 
 
-@app.function(
-    image=function_image,
-    secrets=[internal_api_secret],
-)
+@app.function(image=function_image, secrets=[internal_api_secret])
 @fastapi_endpoint(method="POST")
-async def api_warm_sandbox(
+async def api_sandbox_lifecycle(
     request: dict,
     authorization: str | None = Header(None),
     x_trace_id: str | None = Header(None),
@@ -236,16 +233,22 @@ async def api_warm_sandbox(
     x_sandbox_id: str | None = Header(None),
 ) -> dict:
     """
-    HTTP endpoint to warm a sandbox.
+    Per-sandbox lifecycle ops (status + stop) on ONE endpoint.
 
-    Requires authentication via Authorization header.
+    Consolidated from api_sandbox_status + api_stop_sandbox to stay within the
+    workspace's web-function budget. Requires authentication via Authorization.
 
     POST body:
     {
-        "repo_owner": "...",
-        "repo_name": "...",
-        "control_plane_url": "..."
+        "action": "status" | "stop",
+        "sandbox_id": "...",        // modal_object_id from control plane
+        "modal_object_id": "...",   // optional override
+        "force": false              // (stop) accepted; no behavior change
     }
+
+    Returns (status): { "success": true, "data": { "status": "...", "modal_object_id": "..." } }
+    Returns (stop):   { "success": true, "data": { "sandbox_id": "...", "status": "destroyed" } }
+    A missing sandbox resolves status "destroyed" (not an error).
     """
     start_time = time.time()
     http_status = 200
@@ -253,45 +256,64 @@ async def api_warm_sandbox(
 
     require_auth(authorization)
 
-    control_plane_url = request.get("control_plane_url", "")
-    require_valid_control_plane_url(control_plane_url)
+    action = request.get("action")
+    sandbox_id = request.get("sandbox_id")
+    modal_object_id = request.get("modal_object_id")
+    if action not in ("status", "stop"):
+        raise HTTPException(status_code=400, detail="action must be 'status' or 'stop'")
+    if not sandbox_id and not modal_object_id:
+        raise HTTPException(status_code=400, detail="sandbox_id or modal_object_id is required")
 
     try:
         from .sandbox.manager import SandboxManager
 
         manager = SandboxManager()
-        handle = await manager.warm_sandbox(
-            repo_owner=request.get("repo_owner"),
-            repo_name=request.get("repo_name"),
-            control_plane_url=control_plane_url,
-        )
+        handle = await manager.get_sandbox_by_id(sandbox_id=sandbox_id, modal_object_id=modal_object_id)
 
+        if action == "stop":
+            if handle is not None:
+                await handle.terminate()
+            return {
+                "success": True,
+                "data": {
+                    "sandbox_id": sandbox_id or modal_object_id,
+                    "status": "destroyed",
+                },
+            }
+
+        # action == "status"
+        if handle is None:
+            return {"success": True, "data": {"status": "destroyed"}}
         return {
             "success": True,
             "data": {
-                "sandbox_id": handle.sandbox_id,
                 "status": handle.status.value,
+                "modal_object_id": handle.modal_object_id,
             },
         }
+    except HTTPException as e:
+        outcome = "error"
+        http_status = e.status_code
+        raise
     except Exception as e:
         outcome = "error"
         http_status = 500
-        log.error("api.error", exc=e, endpoint_name="api_warm_sandbox")
+        log.error("api.error", exc=e, endpoint_name="api_sandbox_lifecycle")
         return {"success": False, "error": str(e)}
     finally:
         duration_ms = int((time.time() - start_time) * 1000)
         log.info(
             "modal.http_request",
             http_method="POST",
-            http_path="/api_warm_sandbox",
+            http_path="/api_sandbox_lifecycle",
             http_status=http_status,
             duration_ms=duration_ms,
             outcome=outcome,
-            endpoint_name="api_warm_sandbox",
+            endpoint_name="api_sandbox_lifecycle",
             trace_id=x_trace_id,
             request_id=x_request_id,
             session_id=x_session_id,
-            sandbox_id=x_sandbox_id,
+            sandbox_id=x_sandbox_id or sandbox_id or modal_object_id,
         )
 
 

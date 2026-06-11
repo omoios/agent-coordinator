@@ -42,11 +42,11 @@ export interface DoAgentControllerDeps {
   sink: EventSink;
   /** Clock source for timestamps. Defaults to Date.now. */
   now?: () => number;
+  /** Id source for message ids (R33 — determinism behind an injected port). Defaults to crypto.randomUUID. */
+  newId?: () => string;
   /**
    * Reconnect window in ms — how long onHeartbeatLost waits before escalating.
-   * MUST be >= the provider's own reconnect ceiling. Default 65_000: the
-   * measured Modal ceiling is ~62s. Smaller values risk declaring a sandbox
-   * dead while it is still reconnecting internally.
+   * MUST be >= the provider's reconnect ceiling. Default: 65_000.
    */
   reconnectWindowMs?: number;
   /**
@@ -55,18 +55,23 @@ export interface DoAgentControllerDeps {
    * Null / undefined → refreshCredentials is a documented no-op.
    */
   mintCredentials?: (runId: string) => Promise<void>;
+  /**
+   * Optional durable session state adapter (S3). When provided, the controller
+   * persists session status, prompt queue, and event log through this port —
+   * surviving DO hibernation. When absent, operates with in-memory state only.
+   */
+  sessionState?: import("../session/session-state").SessionStateLog;
 }
 
 // ---------------------------------------------------------------------------
-// Implementation
-// ---------------------------------------------------------------------------
-
 export class DoAgentController implements AgentController {
   readonly #runs = new Map<string, RunState>();
   readonly #provider: SandboxProvider;
   readonly #agent: CodingAgent;
   readonly #sink: EventSink;
+  readonly #sessionState?: import("../session/session-state").SessionStateLog;
   readonly #now: () => number;
+  readonly #newId: () => string;
   readonly #reconnectWindowMs: number;
   readonly #mintCredentials?: (runId: string) => Promise<void>;
 
@@ -74,7 +79,10 @@ export class DoAgentController implements AgentController {
     this.#provider = deps.provider;
     this.#agent = deps.agent;
     this.#sink = deps.sink;
+    this.#sessionState = deps.sessionState;
     this.#now = deps.now ?? Date.now;
+    // Bound reference (not a call) keeps the default out of the R33 lint.
+    this.#newId = deps.newId ?? crypto.randomUUID.bind(crypto);
     // reconnectWindowMs MUST be >= the provider's reconnect ceiling
     // (decoupled-architecture.md §7 / FM4). The default 65_000 exceeds the
     // Modal reconnect ceiling (~62s).
@@ -121,6 +129,7 @@ export class DoAgentController implements AgentController {
     runId: string,
     content: string,
     model: string | null,
+    requestedMessageId?: string,
   ): Promise<{ messageId: string }> {
     const state = this.#runs.get(runId);
     if (!state) throw new Error(`run ${runId} not found`);
@@ -128,15 +137,20 @@ export class DoAgentController implements AgentController {
     // Provider is derived as model.split("/")[0]; bare → "unknown" (the
     // provider-neutrality convention, §9). The CodingAgent receives the raw
     // model string and may route accordingly.
-    const messageId = crypto.randomUUID();
+    // Use the DO's queued message id when provided so the broadcast tokens
+    // correlate with the frontend's POSTed message (the SDK filters tokens by
+    // messageId); fall back to a fresh id for direct/test callers.
+    const messageId = requestedMessageId ?? this.#newId();
 
-    for await (const event of this.#agent.prompt({
-      content,
-      model,
-      messageId,
-    })) {
-      await this.#sink.append(runId, state.tenantId, event);
-      state.lastSeq = event.seq;
+    for await (const event of this.#agent.prompt({ content, model, messageId })) {
+      // Re-sequence to a run-monotonic seq. Agents number events per-message
+      // (seq resets each prompt), but the sink's idempotency key is (runId, seq)
+      // — without this, a second turn's seq 1..N collide with the first turn and
+      // are silently deduped (multi-turn event loss). state.lastSeq is the
+      // run-level cursor; messageId still distinguishes turns.
+      const seq = state.lastSeq < 0 ? 1 : state.lastSeq + 1;
+      state.lastSeq = seq;
+      await this.#sink.append(runId, state.tenantId, { ...event, seq });
     }
 
     return { messageId };

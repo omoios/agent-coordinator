@@ -77,3 +77,37 @@ Chat works + streams today and is regression-guarded. The Void migration is **vi
 via additive-mount**; the production entry-switch is the only blocked piece and is **not required**
 for streaming. The remaining migration work is mechanical (move ~50 routes into `routes/`, mount into
 Hono, group by `void-route-inventory.md`) — do it incrementally, never breaking the live entry.
+
+---
+
+## Update (2026-06-09) — Group A migrated; Groups B-F DEFERRED (post-W-phase reassessment)
+
+**Done this session — Phase 2 / Group A** (commit `9648a51`): the 6 public meta/health
+routes (`/`, `/health`, `/openapi.json`, `/docs`, `/api/config`, `/health/db`) moved from
+inline `app.get` in `src/index.ts` to Void file-routes in `routes/`, mounted additively
+(the proven `/api/runs` pattern: `void/handler` import + relative imports + `RouteContext`
+cast + `app.get(path, GET as unknown as AppHandler)`). Also fixed the 4 unwired stubs
+(`routes/{health,index,api/config,health/db}.ts`) that used the un-bundleable `"void"`
+main entry + `@/` alias, and deleted the inline duplicates. Full suite 1218 pass / 8 skip;
+byte-identical behavior.
+
+**Groups B-F (me, sessions CRUD, audit, secrets, WS/DO-forwarders) are DEFERRED** by
+explicit decision (Kevin, 2026-06-09). Rationale:
+- **Phase 2's core goal is already met by the W1-W7 worker decomposition.** Every route is
+  already in a modular `src/routes/*.ts` Hono sub-router (createXRouter, mounted via
+  `app.route`). B-F would only re-home that just-built code from Hono form into per-route
+  `routes/` Void form.
+- **The payoff is blocked, not just deferred.** Per the spike above, the production
+  entry-switch to Void's generated entry is BLOCKED (Void can't re-export the custom
+  hibernation DOs). So the additive-mount migration's only remaining benefit is
+  file-route DX consistency — which does not justify re-homing working, recently-modularized
+  routers now, especially the high-risk WS/DO-forwarding group (E-F).
+- **Unlike Group A, B-F have no cleanup value**: there are no dead duplicate `routes/`
+  stubs to remove (Group A removed 6), and migrating would *add* files + mount lines to
+  `src/index.ts` for deferred benefit.
+
+**Revisit when**: Void ships a custom-DO re-export hook (unblocks the entry-switch), or the
+entry-switch is otherwise decided (plan Phases 6-7). At that point migrate B-F in one pass
+alongside the entry change. The `routes/middleware/*` stubs (cors/correlation/auth) are
+likewise unwired and stay deferred (their ordering + the WS-upgrade guard make additive
+wiring non-trivial while `src/index.ts` is the entry).

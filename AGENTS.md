@@ -3,9 +3,9 @@
 Canonical guide for every AI tool working in this repo (Claude Code, OpenCode, Omoi, …).
 `CLAUDE.md` is a **symlink to this file** — edit `AGENTS.md` only.
 
-> **How this is loaded.** This file is the always-on entry. The small **always-on safety
-> rules** live as separate blocks in `.opencode/rules/*.md` (OpenCode auto-loads them via
-> `opencode.json`; other tools read them when the trigger in the table below matches). The
+> **How this is loaded.** This file is the always-on entry. For navigation, start with
+> **[`CODEBASE_MAP.md`](CODEBASE_MAP.md)** — the layout map for the entire codebase.
+> The small **always-on safety rules** live as separate blocks in `.opencode/rules/*.md`
 > deep "why" is **not inlined** — it lives in `docs/references/01-…05.md` and the design
 > pack; load those on demand. Keep this file dense and lean.
 
@@ -53,7 +53,8 @@ everyone else: read on the trigger). Violating them can break tenant isolation o
 |---|---|---|
 | `.opencode/rules/multi-tenant-invariants.md` | DO-ID format, `resolveContext` as sole org resolver, `RESERVED_SYSTEM_KEYS` merge order, per-tenant AES-GCM, GitHub-App tokens, log-no-secrets | auth, secrets, spawn/env-var build, DO routing, crypto, logging |
 | `.opencode/rules/provider-neutrality.md` | **no** default provider/model anywhere; `provider = model.split("/")[0]`; bare model → `"unknown"` never `"anthropic"` | model/provider routing, sandbox config, `bridge.py`/`entrypoint.py`/`types.py`, Modal API |
-| `.opencode/rules/cross-file-sync.md` | bridge protocol (both sides), duplicated Modal HMAC generator, generated files, `modal deploy deploy.py` only | bridge events, auth/env/DB schema, Modal auth/deploy |
+ | `.opencode/rules/architectural-rules.md` | skeleton-vs-motion separation, port/adapter invariants, event-sourced state, idempotent effects, registry bijection, deterministic domain | port interfaces, adapters, controller, event sink, state machines, DI wiring, cutover |
+ | `.opencode/rules/cross-file-sync.md` | bridge protocol (both sides), duplicated Modal HMAC generator, generated files, `modal deploy deploy.py` only | bridge events, auth/env/DB schema, Modal auth/deploy |
 
 ## Architecture (the parts that span multiple files)
 
@@ -79,7 +80,7 @@ everyone else: read on the trigger). Violating them can break tenant isolation o
 **Data stores.** D1 (local miniflare) backs the SessionDO + `session_index` (DO routing). **Postgres** via the `HYPERDRIVE` binding (pg0 on `127.0.0.1:5440` locally, Neon in prod) backs **Better Auth (users/orgs/sessions/api keys) AND app data** (`agent_runs`, `tenant_secret`, env profiles, `audit_log`). `src/lib/auth.ts` = `drizzleAdapter(getPgDb(env.HYPERDRIVE.connectionString))`. Local dev db = `agent_coordinator`; the test suite is isolated in `agent_coordinator_test`.
 
 **Three load-bearing local-dev gotchas:**
-1. **The pg pool must not cache across requests locally.** `getPgDb` caches a `pg.Pool` at module scope — valid ONLY behind a real Hyperdrive proxy (prod). Local `wrangler dev`/miniflare have no proxy, so a cached connection reuses a dead per-request socket and the worker hangs (`"…code had hung…"` — bit GitHub sign-in and every auth DB write). The root middleware in `src/index.ts` sets `globalThis.__PG_NO_POOL_CACHE__` when `isLocalDevEnvironment(env)` (`ALLOW_LOCAL_ORIGIN==="1"`, present only in `.dev.vars`); the vitest harness sets it directly. Prod omits the flag, so cross-request caching stays intact.
+1. **The pg pool is per-request EVERYWHERE — never cached at module scope (prod included).** `getPgDb` (`src/db/pg/pool.ts`) builds a fresh `pg.Pool` per call and never caches across requests. In workerd a pg socket opened in one request's IO context can't be reused from a later request's context — `pool.query()` checks out that dead socket and the request hangs (`"…code had hung…"`). This was originally thought to be a local-only issue (no Hyperdrive proxy), gated behind `globalThis.__PG_NO_POOL_CACHE__` for dev/test only — but **production hung the same way** (a cached connection dies on Neon idle / scale-to-zero, biting auth sign-up + provider-key writes + every PG endpoint), so the cache, the flag, the `pg-no-pool-cache` test setupFile, and `closePgPool` are all **removed**: per-request pools unconditionally. Hyperdrive does the real server-side pooling; `withPgDb` (`src/db/pg/client.ts`) is the explicit open/run/close variant.
 2. **`DATABASE_URL` is a prod footgun for `:remote` / raw drizzle-kit.** `npm run pg:migrate:local` is now **loopback-hardcoded** — it pins the local pg0 URL and **ignores any ambient `DATABASE_URL`** (matching `db:reset:local`, and protecting the `pg:migrate:local` call inside `dev:local`), so a stray prod Neon URL can never be migrated by a `:local` command. The ambient value still wins for `pg:migrate:remote` and a raw `drizzle-kit migrate`; `setup` still pins the local URL explicitly; `doctor` warns when `DATABASE_URL` is non-local. Keep it unset for local work.
 3. **`pg:migrate:local` (drizzle-kit) still can't replay `0006` from scratch — but the test migrator now can.** `drizzle-pg/0006` adds the `installation_repository → github_installation(installation_id)` FK *before* the unique key it needs, so a raw drizzle-kit replay of `0006` onto an empty db errors (SQLSTATE 42830), and editing `0006` would change its hash and break `__drizzle_migrations` idempotency on live dev/CI dbs — **never edit it**. The custom migrator in `test/helpers/pg-global-setup.ts` now **tolerates** this (defers any FK that fails 42830, retries after the whole chain applies — by which point `0007`'s named UNIQUE constraint exists; `eb4af34`), so the **test/CI `TEST_DATABASE_URL` from-scratch path replays cleanly** and `CREATE DATABASE … TEMPLATE` cloning is now a speed optimization, not a workaround. But `npm run setup`'s `pg:migrate:local` uses drizzle-kit (no deferral), so **fresh-machine setup still expects a pg0 that already carries the schema** (clone/branch to provision). `drizzle-pg/0009_fix_fk_ordering` idempotently guarantees the unique constraint (a `DO $$` guard, no-op on migrated dbs) but is journaled after `0006`, so it can't rescue a raw `0006` replay.
 
@@ -110,9 +111,9 @@ Bridge-protocol changes must land in **both** `packages/sandbox-runtime/` and `s
 - **Audit writes are non-blocking**: `audit.log()` failures are caught and swallowed — never make the primary operation depend on audit success.
 - **`session-do.ts` is large (~1500+ lines) on purpose** — single actor; schema/queue/spawn/event-processing share private state. Add helpers inside the class; don't extract modules without a stable boundary.
 
-## Project skills — design-pack routing
+## Project skills — design-pack routing + workflow
 
-Five project-scoped skills in `.claude/skills/` encode the `docs/design/background-agent-platform/` contracts, mapped to the `docs/design/agent-architecture-review/` slices. Claude Code auto-loads by keyword; **other harnesses use this table** — read the skill's `SKILL.md` first when the work matches. They're thin pointers (checklist + one copy-into-`src/` starter artifact, **not wired into the build**); the design pack is the source of truth and `.opencode/rules/*.md` still owns the always-on invariants.
+Seven project-scoped skills in `.claude/skills/`. Five encode the design-pack contracts (slices 1–7, §06); two are workflow skills (phase-review gate and session-state orientation). Claude Code auto-loads by keyword; **other harnesses use this table** — read the skill's `SKILL.md` first when the work matches. They're thin pointers (checklist + one copy-into-`src/` starter artifact, **not wired into the build**); the design pack is the source of truth and `.opencode/rules/*.md` still owns the always-on invariants.
 
 | Working on… | Skill | Slice |
 |---|---|---|
@@ -121,7 +122,9 @@ Five project-scoped skills in `.claude/skills/` encode the `docs/design/backgrou
 | adding/swapping a sandbox provider, lifecycle/heartbeat/cleanup | `provider-adapter-contract` (+ `sandbox-provider.ts`) | 7 |
 | `src/db/schema.ts`, migrations, run/event data placement (Postgres vs D1) | `tenant-data-boundary` (+ `agent-runs.schema.ts`, `adr-0001-*.md`) | 4 |
 | making a repo agent-runnable: env profiles, setup autodiscovery | `environment-profiles` | §06 |
-
+| **Workflow**: iterative review gate after each phase (ask→approve→commit vs iterate) | `phase-review` | all |
+| **Workflow**: session bootstrap — read state file, re-orient, track steps, verify | `project-orientation` (+ `session-state.json`) | all |
+| **Workflow**: end-of-session wrap-up — verify, update state, log actions, plan next | `task-wrap-up` | all |
 Skill management: use the **skill-freezer** skill to move skills in/out of cold storage (e.g. "pull in wiki skills", "freeze the ads stuff").
 
 ## `packages/chat` — design source of truth
@@ -168,6 +171,27 @@ Grounded in the code, prioritized. (See `.sisyphus/plans/server-modernization-pl
 - **Design-pack slices** (`.claude/skills/`: governing-agent-runs, agent-run-contract, provider-adapter-contract, tenant-data-boundary, environment-profiles) are checklists + starter artifacts, **not wired into the build**.
 - **E2E / browser-test harness is in place.** `packages/chat` has Playwright E2E (`packages/chat/e2e/`, mock mode, `npm run test:e2e`), Vitest-4 browser mode + visual regression (`npm run test:browser`), and a generated-spec tool at `tools/test-gen/` (`npm run test-gen -- smoke|capture|gen ...`; `npm run test-gen:setup` to install). **GOTCHA:** the app is Void-SSR'd, so a Playwright test must wait for hydration before interacting (`packages/chat/e2e/hydration.ts`) — a click/type before hydration is a silent no-op (NOT a trusted-event incompatibility).
 - **dev:real prod-leak footguns fixed** — the SDK requires an explicit `url` (no hardcoded prod default), chat stores resolve via `controlPlaneUrl()`, and `dev:local --real` pins/​warns on `VITE_BASE_URL`/`VITE_API_KEY` (see `.opencode/rules/browser-testing.md`).
+- **Hexagonal port/adapter layer built; S1–S5 landed, S6 ~80% (W1b cutover)** — 15 ports across 5 planes under `src/lib/{sandbox,agent,controller,transport,session,record,scm,secrets,gateway,identity,ingress,blob,observability,metering}/*.ts`, each with an in-memory **Fake** + a **fault catalog**. Proven (315 tests / 33 files green, 2026-06-07): `test/integration/walking-skeleton.test.ts` (full run lifecycle in-memory, zero infra), `test/integration/disruption.test.ts` (break each seam → assert **fail-closed**), `test/ports/conformance-registry.test.ts` (rename/drop a fake or add a port without fake+faults = **RED BUILD**). **S1–S5 landed 2026-06-05/07:** `DoAgentController` in the DO with fakes (S1) → `SqlEventSink` durable (S2, `e6dccd8`) → `DoSqliteSessionState` (S3, `d2d6877`) → `DoWebSocketChannel` (S4, `746176c`) → `LocalProvider` 13-state FSM (S5, `3823880`). **S6 (Real CodingAgent) — ~80% done.** Three real adapters behind the `CodingAgent` interface: `OpenCodeAgent` (880-line HTTP/SSE, `src/lib/agent/opencode-agent.ts`), `AcpAgent` (generic ACP to any agent binary, `src/lib/agent/acp-agent.ts`), and `OpenCodeAcpAgent` (stdio `opencode acp` preset, `src/lib/agent/opencode-acp-agent.ts`). Proven end-to-end: `scripts/opencode-acp-loop.ts` (real `opencode acp` → `LocalProvider` → `DoAgentController` → real model token → `execution_complete`); `scripts/opencode-acp-conformance.ts` (contract test, opt-in Node — child processes can't run in the Workers vitest pool). `LocalProcessProvider` + `scripts/local-sandbox-runtime.ts` now spawn real opencode in isolated sandboxes, dial back over a real WebSocket, authenticate, and reach `ready` (three spawn/handshake bugs fixed `e0e6a7a`). **Remaining S6:** (1) `FakeControlPlane.prompt`/`promptThenDropMidStream` test-harness methods for the reconnect-resume e2e in `scripts/local-process-sandbox-e2e.ts`, (2) `LocalProcessProvider` conformance runner with real agent. **Then:** S7 (LiteLLM Gateway), S5-cloud (Modal swap), S8 (the flip — delete inline Modal path). The `SANDBOX_RUNTIME=controller|acp` flags gate the swap; absent in prod.
+
+## Agent memory & continuity
+
+**Durable project state lives in THIS file** (auto-loaded every session, in both OMP and Claude Code) — treat it as the source of truth, not the memory backend. The OMP memory backend (**Hindsight**, remote `https://hindsight.omoios.dev`, `per-project-tagged`) only auto-injects a small generic slice at *session start* and does **not** re-query mid-session, so **proactively `recall`/`reflect` when starting a work segment or shifting topic** — don't trust the auto-injected `<mental_models>`/`<memories>` block to hold recent specifics. Memory is **split-brain**: OMP→Hindsight (sessions in `~/.omp/agent/sessions/`), Claude Code→claude-mem (raw transcripts in `~/.claude/projects/-Users-kevinhill-Coding-Projects-agent-coordinator/*.jsonl`); the two stores don't see each other, so "what did we do recently" means checking **both** (recall/reflect **and** mining the JSONL).
+
+## Decisions packet — read FIRST when working on the architecture rewrite
+
+**`docs/decisions/` is the living source of truth** for the hexagonal rewrite (the move off
+super-coupled/Modal-hardwired toward ports-&-adapters). Read order: `docs/decisions/why-cutover.md`
+(why we're doing this + what NOT to do) → `docs/decisions/README.md` → `current-state.md` → the
+relevant ADR — **before** touching code. The non-negotiable rules
+(staged in `docs/decisions/rules-for-agents.md`, graduating here as they harden):
+
+- **A port is a bundle**, not an interface: `(interface, ≥1 real adapter, 1 fake adapter, 1 contract test, 1 fault catalog)`. **DoD = passing contract + fault tests, never prose.**
+- **Never weaken a fail-closed/negative test to go green** — esp. cross-tenant reads. After a hard pass, re-introduce a known fault and confirm a test goes red.
+- **Interface stable, adapter swappable** — swap Modal/LiteLLM by writing a new adapter, never by changing the core's shape. Modal is being demoted to one adapter; **local-disk adapter first** (ADR-0004).
+- **Repo docs (L1) are authoritative over any memory store; cloud memory is a mirror, never the only copy.** Write durable facts the session they're decided (ADR → `decision-log.md`, action → `action-log.md`).
+- **Verify platform facts against live docs, not memory** (CF DO observability export, Modal lifecycle, gateway routing).
+
+Source decisions are recovered in `docs/design/architecture-retrospective/` (the 7-file pack: system frame, M1–M7 mistakes, principles, 14-port registry, conformance model, action sequence). The load-bearing faults are in `docs/decisions/fault-catalog.md`.
 
 ## Deeper references (load on demand)
 
@@ -175,6 +199,9 @@ Grounded in the code, prioritized. (See `.sisyphus/plans/server-modernization-pl
 - `docs/references/01-…05.md` — the "why" behind the DO, spawn flow, bridge protocol, event flow.
 - `docs/consumer-saas-example.md` — downstream consumer pattern.
 - `docs/design/background-agent-platform/` — target design pack; `docs/design/agent-architecture-review/` — as-built gap analysis.
+- `docs/design/sandboxes-and-snapshots/` — the design behind the hexagonal cutover (`decoupled-architecture.md` = keystone; `testability.md` = contract test blueprint; `port-catalog.md` = 15-port inventory with conformance registry).
+- `docs/design/coding-agent-seam/current-reality-and-flake-catalog.md` — **load-bearing for S6**: 10 silent-degradation flakes in the OpenCode SSE bridge, each with validated fix direction.
+- `docs/cutover-guide/` — interactive web dashboard showing sprint status, architecture map, data flow, code map, and failure modes. `cd docs/cutover-guide && npm run dev`.
 - `.sisyphus/plans/void-migration-plan.md` — full Void migration plan.
 - `packages/*/README.md` + `packages/*/DEVIATIONS.md` — Modal/sandbox specifics + the upstream rename.
 - `node_modules/void/docs/` — full Void API.

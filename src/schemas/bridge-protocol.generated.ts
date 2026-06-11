@@ -6,6 +6,7 @@ export const BRIDGE_PROTOCOL = {
   "bridge_events": [
     "error",
     "execution_complete",
+    "file_get_ack",
     "file_put_ack",
     "heartbeat",
     "provider_auth_error",
@@ -22,6 +23,7 @@ export const BRIDGE_PROTOCOL = {
   ],
   "control_commands": [
     "ack",
+    "file_get",
     "file_put",
     "git_sync_complete",
     "prompt",

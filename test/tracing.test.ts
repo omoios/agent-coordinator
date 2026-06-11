@@ -2,10 +2,12 @@
  * Whole-stack tracing: logger envelope, correlation helpers, and end-to-end
  * trace_id minting/propagation at the Worker edge.
  *
+ * @rule R5, R6 — boundary parsing, versioned envelope (trace_id propagation)
+ * Search: .opencode/rules/port-contracts.md
+ *
  * Restores the upstream trace_id correlation scheme (NOT OpenTelemetry) that
  * the rework dropped on the control-plane side. See src/lib/correlation.ts.
  */
-
 import { SELF, env } from "cloudflare:test";
 import { describe, it, expect, vi } from "vitest";
 import { createLogger, parseLogLevel } from "../src/lib/logger";

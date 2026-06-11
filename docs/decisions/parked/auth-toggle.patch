@@ -1,0 +1,91 @@
+diff --git a/src/index.ts b/src/index.ts
+index c42f38e..3f21706 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -24,6 +24,8 @@ import {
+   requireAuth,
+   requireCapability,
+   callerRoleGrants,
++  isAuthDisabled,
++  DEV_BYPASS_PRINCIPAL,
+   type Bindings,
+   type Variables,
+ } from "./lib/route-auth";
+@@ -872,6 +874,17 @@ app.get("/api/sessions/:id/ws", async (c) => {
+     return doStub.fetch(c.req.raw);
+   }
+ 
++  // DEV-ONLY auth bypass (DISABLE_AUTH=1, local only). Route straight to the
++  // dev-org DO, skipping the inline auth chain + PG cross-org verification.
++  if (isAuthDisabled(c.env)) {
++    c.set("userId", DEV_BYPASS_PRINCIPAL.userId);
++    c.set("organizationId", DEV_BYPASS_PRINCIPAL.organizationId);
++    c.set("principalKind", "user");
++    const doId = `${DEV_BYPASS_PRINCIPAL.organizationId}:${sessionId}`;
++    const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
++    return doStub.fetch(c.req.raw);
++  }
++
+   // 1. Resolve auth inline (NOT via requireAuth — it conflicts with WS upgrade).
+   //    Precedence matches requireAuth: x-api-key → Bearer → cookie session.
+   const auth = createAuth({
+diff --git a/src/lib/route-auth.ts b/src/lib/route-auth.ts
+index a7184e3..a84eed2 100644
+--- a/src/lib/route-auth.ts
++++ b/src/lib/route-auth.ts
+@@ -7,6 +7,7 @@ import { and, eq } from "drizzle-orm";
+ import { createAuth } from "./auth";
+ import { resolveContext } from "./resolve-context";
+ import { getPgDb } from "../db/pg/pool";
++import { isLocalDevEnvironment } from "./debug-action-gate";
+ import { member, session as sessionTable, user as userTable } from "../db/pg/auth-schema";
+ import { owner as ownerRole, admin as adminRole, member as memberRole } from "./permissions";
+ import type { Scopes, PrincipalKind } from "./require-scope";
+@@ -24,6 +25,9 @@ export type Bindings = {
+   ORG_EVENTS?: DurableObjectNamespace;
+   ENCRYPTION_KEY: string;
+   ALLOW_LOCAL_ORIGIN?: string;
++  /** DEV-ONLY (local). "1" + ALLOW_LOCAL_ORIGIN bypasses auth to a fixed dev
++   *  principal for end-to-end pipeline testing. Absent in prod wrangler.jsonc. */
++  DISABLE_AUTH?: string;
+   /** Comma-separated list of origins allowed by the browser-facing CORS layer. */
+   ALLOWED_ORIGINS?: string;
+   /** Cloudflare Hyperdrive -> Postgres (pg0 locally, Neon in prod). */
+@@ -78,7 +82,37 @@ export type Variables = {
+ 
+ export type RouteContext = Context<{ Bindings: Bindings; Variables: Variables }>;
+ 
++/**
++ * Fixed principal used by the DEV-ONLY auth bypass (DISABLE_AUTH=1). Stable
++ * across requests/restarts so DO routing (`${organizationId}:${sessionId}`)
++ * stays consistent between session-create and the WS upgrade.
++ */
++export const DEV_BYPASS_PRINCIPAL = {
++  userId: "00000000-0000-0000-0000-0000000de001",
++  organizationId: "00000000-0000-0000-0000-0000000de002",
++} as const;
++
++/**
++ * True only when BOTH local-dev is on AND the operator opted in with
++ * DISABLE_AUTH=1. Production omits ALLOW_LOCAL_ORIGIN, so this is always false
++ * there regardless of DISABLE_AUTH.
++ */
++export function isAuthDisabled(env: { ALLOW_LOCAL_ORIGIN?: string; DISABLE_AUTH?: string }): boolean {
++  return isLocalDevEnvironment(env) && env.DISABLE_AUTH === "1";
++}
++
+ export async function requireAuth(c: RouteContext): Promise<Response | undefined> {
++  // DEV-ONLY auth bypass for end-to-end pipeline testing. Gated to local dev
++  // AND explicit opt-in. Sets the same context vars the real paths set.
++  if (isAuthDisabled(c.env)) {
++    c.set("userId", DEV_BYPASS_PRINCIPAL.userId);
++    c.set("organizationId", DEV_BYPASS_PRINCIPAL.organizationId);
++    c.set("teamId", null);
++    c.set("principalKind", "user");
++    c.set("scopes", null);
++    c.set("apiKeyId", null);
++    return;
++  }
+   // One Better Auth instance per request — reused by the api-key, Bearer-revocation,
+   // and cookie/session paths below. Constructing it reinitializes the whole plugin
+   // set, so it must NOT be rebuilt per auth attempt (previously done twice).

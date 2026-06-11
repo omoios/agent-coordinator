@@ -7,6 +7,9 @@ import { member } from "../../src/db/pg/auth-schema";
 /**
  * RBAC / scope enforcement + remaining tripwires.
  *
+ * @rule R3, R8 — illegal states unrepresentable, unbounded input rejected
+ * Search: .opencode/rules/port-contracts.md
+ *
  * Two of the originally-suspected gaps are now CLOSED / were never gaps:
  *   GAP #7  key-mint-not-role-gated  — CLOSED. POST /api/me/api-key now runs
  *           requireCapability("key","create") after the keys:mint scope gate, so a

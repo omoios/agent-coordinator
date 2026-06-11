@@ -1,0 +1,151 @@
+name: Compliance
+
+on:
+  pull_request:
+
+concurrency:
+  group: compliance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── Tier 1: Gate (blocking — must pass to merge) ──
+
+  gate:
+    name: Gate (typecheck + architecture + tests)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agent_coordinator_test
+        ports:
+          - 5440:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      # Gates covered by this job: typecheck, conformance, disruption,
+      # scan-secrets, bijection, architecture-boundary.
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Scan secrets
+        run: |
+          npm test 2>&1 | tee /tmp/ts-test-output.txt
+          test_rc=${PIPESTATUS[0]}
+          if grep -q 'SHOULD_NOT_APPEAR_IN_LOGS' /tmp/ts-test-output.txt; then
+            echo "::error::Sentinel string SHOULD_NOT_APPEAR_IN_LOGS found in test output"
+            exit 1
+          fi
+          exit "$test_rc"
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
+
+      - name: Architecture boundary — composition root
+        run: npm run check:composition-root
+
+      - name: Architecture boundary — rules lint
+        run: npm run check:architectural-rules
+
+  # ── Tier 2: Meta-checks (blocking) ──
+
+  meta:
+    name: Meta (registry bijection + rule coverage + gate config)
+    runs-on: ubuntu-latest
+    needs: [gate]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agent_coordinator_test
+        ports:
+          - 5440:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Registry bijection
+        run: npx vitest run test/ports/conformance-registry.test.ts
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
+
+      - name: Rule coverage
+        run: npx vitest run test/governance/rule-coverage.test.ts
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
+
+      - name: Gate config
+        run: npx vitest run test/governance/gate-config.test.ts
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
+
+  # ── Tier 3: Mutation tripwires (blocking) ──
+
+  teeth:
+    name: Teeth (mutation tripwires)
+    runs-on: ubuntu-latest
+    needs: [gate]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agent_coordinator_test
+        ports:
+          - 5440:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Cross-tenant leak tripwire
+        run: npx vitest run test/governance/tripwires/cross-tenant-leak.test.ts
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
+
+      - name: Orphan-on-failure tripwire
+        run: npx vitest run test/governance/tripwires/orphan-on-failure.test.ts
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
+
+      - name: Non-idempotent retry tripwire
+        run: npx vitest run test/governance/tripwires/non-idempotent-retry.test.ts
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test

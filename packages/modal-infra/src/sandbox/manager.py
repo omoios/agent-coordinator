@@ -760,11 +760,27 @@ class SandboxManager:
         lookup_id = modal_object_id or sandbox_id
         try:
             modal_sandbox = modal.Sandbox.from_id(lookup_id)
+            # Report the REAL state, not a hardcoded READY. poll() returns None
+            # while the sandbox is running, or an exit code once it has terminated
+            # (e.g. after terminate()). A finished sandbox is "gone" — return None
+            # so the status path reports `destroyed` and a repeat stop is idempotent.
+            try:
+                returncode = modal_sandbox.poll()
+            except Exception:
+                returncode = None
+            if returncode is not None:
+                log.info(
+                    "sandbox.lookup_terminated",
+                    sandbox_id=sandbox_id,
+                    modal_object_id=modal_object_id,
+                    returncode=returncode,
+                )
+                return None
             return SandboxHandle(
                 sandbox_id=sandbox_id,
                 modal_sandbox=modal_sandbox,
                 modal_object_id=modal_object_id or lookup_id,
-                status=SandboxStatus.READY,  # Assume ready if we can retrieve it
+                status=SandboxStatus.READY,
                 created_at=time.time(),
             )
         except Exception as e:

@@ -7,6 +7,9 @@
  *
  * The per-port suites EXECUTE each contract + fault; this test guarantees none
  * is missing or orphaned.
+ *
+ * @rule R1, R2 — port invariant sheets + executable contracts
+ * Search: .opencode/rules/port-contracts.md
  */
 
 import { describe, it, expect } from "vitest";
@@ -22,6 +25,7 @@ import { MemoryEventSink } from "../../src/lib/controller/event-sink";
 import { InProcessChannel } from "../../src/lib/transport/in-process-channel";
 import { FakeProvider } from "../../src/lib/sandbox/fake-provider";
 import { FakeCodingAgent } from "../../src/lib/agent/fake-coding-agent";
+import { FakeBridge } from "../../src/lib/sandbox/local-bridge/fake-bridge";
 import { FakeToolPort } from "../../src/lib/tools/fake-tool-port";
 import { FakeGateway } from "../../src/lib/gateway/fake-gateway";
 import { FakeSecrets } from "../../src/lib/secrets/fake-secrets";
@@ -41,6 +45,7 @@ const FAKES: Readonly<Record<string, unknown>> = {
   InProcessChannel,
   FakeProvider,
   FakeCodingAgent,
+  FakeBridge,
   FakeToolPort,
   FakeGateway,
   FakeSecrets,
@@ -61,7 +66,7 @@ const PLANES: readonly Plane[] = [
 
 describe("conformance registry", () => {
   it("registers the full functional port set with unique names", () => {
-    expect(PORT_COUNT).toBe(15);
+    expect(PORT_COUNT).toBe(16);
     const names = PORT_REGISTRY.map((p) => p.port);
     expect(new Set(names).size).toBe(names.length);
   });
