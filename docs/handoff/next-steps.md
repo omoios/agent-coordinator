@@ -23,10 +23,16 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
    agent on an empty workspace; check repo access and the clone token" {fatal:true}` and **no** agent
    reply, instead of a fabricated answer. (Bare prompts unaffected; validation/build keep their own handling.)
 
-2. **[EASY] Private-repo clone** — install the **GitHub App (id 3939828)** on the `omoios` org with
-   access to `agent-coordinator` so the spawn mints a clone token (public repos clone unauthenticated; private need it).
-   Then prove the env on a private repo. NB: `omoios/agent-coordinator`'s OWN suite needs pg0+miniflare, so
-   use a lighter task or a self-contained repo for the test-suite proof.
+2. **[DONE 2026-06-11] Private-repo clone** — proven: cloned the PRIVATE `omoios/agent-coordinator`
+   and the agent read its real `package.json` name (`agent-coordinator`). The App `omoios-bg-plane`
+   (id 3939828) was already installed on `omoios/all` (live installation `137816898`); the gap was a
+   bug — Modal's `api_create_sandbox`/`api_restore_sandbox` discarded the control-plane-minted
+   `clone_token` and used its own (empty) resolution, so private repos cloned unauthenticated. Fixed
+   (commit on main `fe6dfcd`; Modal redeployed): Modal now prefers `request.clone_token`. Diagnostic
+   `scripts/gh-app-info.ts` lists installs + tests a repo's token. To add another org/repo: install
+   the App at `https://github.com/apps/omoios-bg-plane/installations/new` (linking via
+   `/api/github/setup` is only needed for entitlement enforcement; shadow mode + the repo-based token
+   lookup work without it).
 
 3. **[LOW-MED] Browser path** — drive Tier C from the actual SPA: build `packages/chat` with
    `VITE_BASE_URL=https://agent-coordinator.kevin-c73.workers.dev`, `VITE_API_KEY=<ac_…>`, `VITE_CHAT_MODE=real`;
