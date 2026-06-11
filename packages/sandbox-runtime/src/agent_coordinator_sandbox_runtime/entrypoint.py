@@ -1535,6 +1535,18 @@ class SandboxSupervisor:
                     self.log.info("git.sync_complete", head_sha=head_sha)
             self.git_sync_complete.set()
 
+            # Fail closed: a CONFIGURED repo that didn't clone/sync must NOT silently
+            # proceed. Starting OpenCode on an empty workspace makes the agent answer
+            # confidently from nothing (e.g. hallucinating an unrelated project). A bare
+            # prompt (no repo) returns True from perform_git_sync, so it is unaffected;
+            # validation/build boots have their own git-sync handling below/above.
+            if not git_sync_success and not validation_mode and not image_build_mode:
+                raise RuntimeError(
+                    f"git sync failed for {self.repo_owner}/{self.repo_name} "
+                    f"(branch {self.base_branch}) — refusing to start the agent on an "
+                    f"empty workspace; check repo access and the clone token"
+                )
+
             # Validation mode: run each declared command phase in order, surface
             # the report, then keep the sandbox alive until shutdown so the
             # validator worker can read the result. No repo hooks, OpenCode, or

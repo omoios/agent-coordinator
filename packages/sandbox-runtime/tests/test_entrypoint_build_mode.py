@@ -355,6 +355,30 @@ class TestNormalMode:
         clone_args = clone_calls[0]
         assert "100" in clone_args, f"Expected --depth 100 in clone args, got {clone_args}"
 
+    @pytest.mark.asyncio
+    async def test_clone_failure_is_fatal_does_not_start_agent(self, base_env):
+        """A configured repo that fails to clone must fail closed: report a fatal
+        error and NOT start OpenCode/bridge on an empty workspace (otherwise the
+        agent answers confidently from nothing)."""
+        supervisor = _make_supervisor(base_env)
+
+        supervisor.perform_git_sync = AsyncMock(return_value=False)  # clone/sync failed
+        supervisor._report_fatal_error = AsyncMock()
+        supervisor.run_setup_script = AsyncMock(return_value=True)
+        supervisor.run_start_script = AsyncMock(return_value=True)
+        supervisor.start_opencode = AsyncMock()
+        supervisor.start_bridge = AsyncMock()
+        supervisor.monitor_processes = AsyncMock()
+        supervisor.shutdown = AsyncMock()
+
+        with patch.dict(os.environ, base_env, clear=False):
+            await supervisor.run()
+
+        supervisor._report_fatal_error.assert_called_once()
+        assert "git sync failed" in supervisor._report_fatal_error.call_args.args[0]
+        supervisor.start_opencode.assert_not_called()
+        supervisor.start_bridge.assert_not_called()
+
 
 class TestSnapshotRestoreMode:
     """RESTORED_FROM_SNAPSHOT=true: update repo (best-effort) + start hook, skip setup."""
