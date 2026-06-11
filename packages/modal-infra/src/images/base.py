@@ -196,3 +196,53 @@ python_image = base_image.run_commands(
     # Pre-create virtual environment
     "uv venv /workspace/.venv",
 )
+
+
+def agent_runtime_layer(img: modal.Image) -> modal.Image:
+    """Layer the full agent runtime onto a CUSTOM base image (model-2 composite).
+
+    The default ``base_image`` bakes this toolchain from ``debian_slim``; a user's
+    custom ``base_image`` (a verified environment profile) starts bare, so the
+    composite build MUST install the same runtime — ``python`` (the entrypoint),
+    Node + OpenCode (the agent), and the bridge's Python deps — or a sandbox
+    spawned from the snapshot can't run (the failure we saw live:
+    ``validation.composite_build_incomplete`` + ``MODULE_NOT_FOUND`` on a bare
+    ``node:20-bookworm-slim``).
+
+    Assumes a Debian/Ubuntu (apt) base. A non-apt base will fail the composite
+    build, which surfaces as ``composite_build_incomplete`` and the spawn falls
+    back to the default base via the image-priority chain — it never corrupts the
+    prod ``base_image``. Steps are guarded (``command -v … ||``) so a base that
+    already ships Node/Python is not disturbed.
+    """
+    return (
+        img.apt_install(
+            "git",
+            "curl",
+            "ca-certificates",
+            "build-essential",
+            "python3",
+            "python3-pip",
+            "python3-venv",
+        )
+        .run_commands(
+            # The entrypoint is launched as `python`; ensure it resolves on a base
+            # that only ships `python3`.
+            'command -v python >/dev/null 2>&1 || ln -sf "$(command -v python3)" /usr/local/bin/python',
+            # Node 22 (for OpenCode) only when the base lacks Node.
+            "command -v node >/dev/null 2>&1 || "
+            "(curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs)",
+            # Bridge/entrypoint Python deps. --break-system-packages: this is a
+            # throwaway build image (PEP 668 externally-managed base).
+            "python3 -m pip install --break-system-packages httpx websockets 'pydantic>=2.0' uv",
+            # The agent itself (pinned, matching the default base).
+            f"npm install -g opencode-ai@{OPENCODE_VERSION}",
+        )
+        # The provider-agnostic bridge/entrypoint/tools code.
+        .add_local_dir(
+            str(SANDBOX_RUNTIME_DIR),
+            remote_path="/app/agent_coordinator_sandbox_runtime",
+            copy=True,
+        )
+        .run_commands("ln -sf /app/agent_coordinator_sandbox_runtime /app/sandbox_runtime")
+    )

@@ -26,7 +26,7 @@ from sandbox_runtime.log_config import get_logger
 from sandbox_runtime.types import SandboxStatus, SessionConfig
 
 from ..app import app
-from ..images.base import SANDBOX_RUNTIME_DIR, base_image
+from ..images.base import agent_runtime_layer, base_image
 from ..images.base import base_image as base_image_def
 
 log = get_logger("manager")
@@ -509,19 +509,12 @@ class SandboxManager:
 
         # Select image: composite (user base + sandbox_runtime layer) or default.
         if base_image and self._is_safe_registry_image(base_image):
-            # Composite: user registry image + agent runtime layer (sandbox_runtime only).
-            # Does NOT install OpenCode CLI, Node, Chrome — those are the user's responsibility.
-            selected_image = (
-                modal.Image.from_registry(base_image)
-                .add_local_dir(
-                    str(SANDBOX_RUNTIME_DIR),
-                    remote_path="/app/agent_coordinator_sandbox_runtime",
-                    copy=True,
-                )
-                .run_commands(
-                    "ln -sf /app/agent_coordinator_sandbox_runtime /app/sandbox_runtime",
-                )
-            )
+            # Composite: the user's base + the FULL agent runtime layer (python,
+            # Node, OpenCode, bridge deps). A bare custom base cannot run the
+            # python entrypoint or the agent, so the layer installs them — without
+            # it the build is incomplete and provider_image_id stays null (the live
+            # failure on node:20-bookworm-slim). See base.agent_runtime_layer.
+            selected_image = agent_runtime_layer(modal.Image.from_registry(base_image))
             log.info("build_sandbox.composite_image", base_image=base_image)
         else:
             selected_image = base_image_def
