@@ -107,7 +107,10 @@ async function main(): Promise<void> {
       const x = ev.content ?? ev.text;
       if (typeof x === "string") reply += x;
     }
-    if (t === "error" || t === "fatal_error") errored = JSON.stringify(ev).slice(0, 400);
+    if (t === "error" || t === "fatal_error" || t === "sandbox_error") {
+      errored = JSON.stringify(ev).slice(0, 500);
+      done.resolve();
+    }
     if (t === "execution_complete") done.resolve();
   });
   await new Promise<void>((res, rej) => {
