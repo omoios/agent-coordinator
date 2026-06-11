@@ -80,10 +80,25 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
      by the callback. Only the trivial sign-out box is untested. The `github-oauth-unverified` gap is
      CLOSED — see `docs/runbooks/github-oauth-verification.md`. (Local stack on `:8789`/`:5174`.)
 
-4. **[MED] Setup autodiscovery (environment-profiles)** — auto-detect a repo's install/setup/test commands
-   instead of agent-prompting them (design-pack §06: Detective/Builder/Verifier). Skill:
-   `.claude/skills/environment-profiles`. Routes + `api_validate_environment` already exist; the autodiscovery
-   flow is the unbuilt piece.
+4. **[MED, IN PROGRESS] Setup autodiscovery (environment-profiles)** — auto-detect a repo's
+   install/setup/test commands instead of agent-prompting them (design-pack §06: Detective/Builder/Verifier).
+   Skill: `.claude/skills/environment-profiles`.
+   - **The Environment Detective is BUILT 2026-06-11** — `src/lib/environment-detect.ts`:
+     pure, deterministic `detectEnvironment(files)` infers package manager + install/setup/test/lint/build/start
+     commands, compose services, `.env.example` required-secrets, and Dockerfile base image, with per-field
+     provenance + a confidence score. Covers npm/yarn/pnpm/bun (lockfile + corepack field + scripts),
+     Python (poetry/uv/pdm/pip via pyproject/requirements/setup.py; pytest/tox), Makefile targets, polyglot,
+     and empty repos. 24 unit tests (`test/environment-detect.test.ts`). Exposed at **`POST /api/environments/detect`**
+     (read-only **suggestion**, never auto-creates/validates/injects secrets — the human-approval gate);
+     5 integration tests (`test/environment-detect-route.test.ts`: anon 401, scope 403, happy-path detection,
+     bad-body 400). The Builder/Verifier (`api_validate_environment` + setup-runs + confidence scoring) and
+     profile storage already existed; the Detective was the unbuilt brain.
+   - **Remaining**: (a) a server-side file-fetch layer so the route accepts just `{repoOwner,repoName}` and
+     pulls `DETECTION_FILES` itself via the GitHub App/OAuth token (currently the caller supplies `files`;
+     reuse `github-app-client.ts`/`github-user.ts` — touches the human-only/App-token path, greenlight first);
+     (b) wire the SPA create-profile form to call `/detect` and pre-fill; (c) optional: add the route to
+     `test/fixtures/expected-surface.ts` for the central sweep (left out per the standing "don't edit the
+     fixture" rule — covered by its own test instead).
 
 5. **[MED] Pre-built repo images** — provision the `repo_images`/`session_snapshots` data layer (off
    `agent_runs`) and flip `REPO_IMAGE_CRON_ENABLED` so spawns restore from a warm image instead of a cold

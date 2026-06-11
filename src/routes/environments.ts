@@ -34,6 +34,7 @@ import { generateModalToken, verifyModalToken } from "../lib/modal-auth";
 import { modalEndpointUrl } from "../lib/modal";
 import { createSecretRepo, parseRepoSlug, parseExcludedRepos } from "../lib/secret-repo";
 import { createAuditLogger, AuditActions } from "../lib/audit";
+import { detectEnvironment, DETECTION_FILES } from "../lib/environment-detect";
 
 export function createEnvironmentsRouter(): Hono<{ Bindings: Bindings; Variables: Variables }> {
   const router = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -118,6 +119,75 @@ export function createEnvironmentsRouter(): Hono<{ Bindings: Bindings; Variables
       }
       return c.json({ error: e instanceof Error ? e.message : String(e) }, 500);
     }
+  });
+
+  // POST /api/environments/detect — autodiscovery (the Environment Detective,
+  // design pack §06). Pure suggestion: given a map of the repo's key files, infer
+  // the package manager + install/setup/test/lint/build/start commands, services,
+  // and required secrets. Read-only — never writes, validates, or injects secrets
+  // (the human-approval gate). The returned `suggestion` can be reviewed then
+  // spread into POST /api/environments. Callers supply `files` (a future increment
+  // can fetch them server-side via the GitHub App/OAuth token — see DETECTION_FILES).
+  router.post("/api/environments/detect", async (c) => {
+    const authError = await requireAuth(c);
+    if (authError) return authError;
+    const scopeError = requireScope("environments:read")(c);
+    if (scopeError) return scopeError;
+    const roleError = await requireCapability(c, "environment", "read");
+    if (roleError) return roleError;
+
+    let body: {
+      repoOwner?: string;
+      repoName?: string;
+      name?: string;
+      files?: Record<string, string>;
+      paths?: string[];
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON body" }, 400);
+    }
+    const files = body.files;
+    if (!files || typeof files !== "object" || Array.isArray(files)) {
+      return c.json(
+        {
+          error:
+            "Provide `files`: a map of repo path -> file content (package.json, lockfiles, pyproject.toml, Makefile, docker-compose.yml, .env.example, …).",
+          detectionFiles: DETECTION_FILES,
+        },
+        400,
+      );
+    }
+    for (const [k, v] of Object.entries(files)) {
+      if (typeof v !== "string") return c.json({ error: `files["${k}"] must be a string` }, 400);
+    }
+    const paths = Array.isArray(body.paths) ? body.paths.filter((p) => typeof p === "string") : undefined;
+
+    const d = detectEnvironment({ files, paths });
+    const suggestion = {
+      repoOwner: body.repoOwner ?? null,
+      repoName: body.repoName ?? null,
+      name: body.name ?? "default",
+      baseImage: d.baseImage,
+      packageManager: d.packageManager,
+      installCommands: d.installCommands,
+      setupCommands: d.setupCommands,
+      testCommands: d.testCommands,
+      lintCommands: d.lintCommands,
+      buildCommands: d.buildCommands,
+      startCommands: d.startCommands,
+      servicesJson: d.services.length > 0 ? JSON.stringify(d.services) : null,
+      requiredSecrets: d.requiredSecrets,
+    };
+    return c.json({
+      suggestion,
+      ecosystems: d.ecosystems,
+      services: d.services,
+      confidence: d.confidence,
+      sources: d.sources,
+      note: "Auto-detected suggestion — review, then POST /api/environments and validate. Detection never auto-creates or injects secrets.",
+    });
   });
 
   router.get("/api/environments/:id", async (c) => {
