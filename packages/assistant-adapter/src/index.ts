@@ -16,6 +16,8 @@ import type {
 } from "@assistant-ui/core";
 import type {
   AgentCoordinator,
+  CreateSessionInput,
+  RepoSpec,
   Session,
   StreamEvent,
 } from "@agent-coordinator/sdk";
@@ -54,6 +56,20 @@ export interface AdapterOptions {
   turnTimeoutMs?: number;
   /** Called once when the agent-coordinator session is created. */
   onSessionReady?: (sessionId: string) => void;
+}
+
+// Combine the adapter's separate `repo` ("owner/name") + `branch` into a single
+// RepoSpec the SDK honours. CreateSessionInput carries the branch ONLY inside
+// the repo object — a bare "owner/name" string defaults base_branch to "main",
+// which silently drops opts.branch and clones the wrong branch (e.g.
+// octocat/Hello-World is `master`, so a "main" clone fails fatally). A malformed
+// repo is returned as-is so the SDK surfaces one consistent parse error.
+function buildRepoArg(repo: string | undefined, branch: string | undefined): RepoSpec | undefined {
+  if (!repo) return undefined;
+  if (!branch) return repo;
+  const slash = repo.indexOf("/");
+  if (slash <= 0 || slash === repo.length - 1) return repo;
+  return { owner: repo.slice(0, slash), name: repo.slice(slash + 1), branch };
 }
 
 interface ToolCallState {
@@ -196,12 +212,13 @@ export function createAdapter(
   return {
     async *run({ messages, abortSignal }): AsyncGenerator<ChatModelRunResult, void> {
       if (!session) {
-        session = await client.sessions.create({
+        const input: CreateSessionInput = {
           title: opts.title ?? "agent-coordinator",
-          repo: opts.repo,
-          branch: opts.branch,
           model: opts.model,
-        } as Parameters<typeof client.sessions.create>[0]);
+        };
+        const repoArg = buildRepoArg(opts.repo, opts.branch);
+        if (repoArg !== undefined) input.repo = repoArg;
+        session = await client.sessions.create(input);
         opts.onSessionReady?.(session.id);
       }
       if (!sessionStarted) {
