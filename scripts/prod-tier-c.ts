@@ -9,7 +9,14 @@ import { WebSocket } from "ws";
 
 const BASE = process.env.CP_BASE ?? "https://agent-coordinator.kevin-c73.workers.dev";
 const WS_BASE = BASE.replace(/^http/, "ws");
-const KEY = process.env.OPENROUTER_API_KEY ?? "";
+// Strip surrounding matched quotes (a value sourced from a quoted `.dev.vars`
+// line via `cut -d= -f2-` keeps the quotes; OpenRouter then rejects the
+// `Bearer "sk-or-…"` token as "Missing Authentication header").
+const _rawKey = (process.env.OPENROUTER_API_KEY ?? "").trim();
+const KEY =
+  _rawKey.length >= 2 && ((_rawKey[0] === '"' && _rawKey.at(-1) === '"') || (_rawKey[0] === "'" && _rawKey.at(-1) === "'"))
+    ? _rawKey.slice(1, -1)
+    : _rawKey;
 const MODEL = process.env.TIERC_MODEL ?? "openrouter/openai/gpt-4o-mini";
 const REPO_OWNER = process.env.TIERC_OWNER ?? "autoworkz";
 const REPO_NAME = process.env.TIERC_REPO ?? "agent-coordinator";

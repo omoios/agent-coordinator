@@ -158,7 +158,10 @@ repo expressjs/express    → npm install (devDeps) + npm test → 1249 passing 
 ```
 Recipe (any public repo with a self-contained suite):
 ```bash
-KEY=$(grep -E '^OPENROUTER_API_KEY=' .dev.vars | head -1 | cut -d= -f2-)
+# NB: strip surrounding quotes — a quoted `.dev.vars` line (OPENROUTER_API_KEY="sk-or-…") via a bare
+# `cut -d= -f2-` keeps the quotes, and a `Bearer "sk-or-…"` token → OpenRouter 401 "Missing Authentication
+# header". (prod-tier-c.ts / prod-spa-provision.ts also strip defensively.)
+KEY=$(grep -E '^OPENROUTER_API_KEY=' .dev.vars | head -1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
 OPENROUTER_API_KEY="$KEY" TIERC_OWNER=<org> TIERC_REPO=<repo> TIERC_BRANCH=<default-branch> \
   TIERC_MODEL=openrouter/openai/gpt-4o \
   PROMPT="install dependencies and run the test suite; paste the raw output" \

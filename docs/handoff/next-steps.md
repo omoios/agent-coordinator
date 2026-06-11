@@ -53,10 +53,28 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
    `/api/github/setup` is only needed for entitlement enforcement; shadow mode + the repo-based token
    lookup work without it).
 
-3. **[LOW-MED] Browser path** — drive Tier C from the actual SPA: build `packages/chat` with
-   `VITE_BASE_URL=https://agent-coordinator.kevin-c73.workers.dev`, `VITE_API_KEY=<ac_…>`, `VITE_CHAT_MODE=real`;
-   mint a key (`POST /api/auth/api-key/create` or SPA settings); open it and run a session. Also verifies
-   GitHub OAuth sign-in (currently unverified end-to-end).
+3. **[DONE 2026-06-11] Browser path** — drove Tier C from the actual `packages/chat` SPA (real mode:
+   `VITE_CHAT_MODE=real`, `VITE_BASE_URL=<deployed prod>`, `VITE_API_KEY=<minted>`, `VITE_REPO`/`VITE_BRANCH`)
+   and got a real streamed model reply rendered in the Thread: prompt → `POST /api/sessions` (201) →
+   `/start` (200, Modal spawn) → clone `octocat/Hello-World@master` → opencode → OpenRouter
+   (`gpt-4o-mini`) → `execution_complete` (message `completed`), reply "I confirm I am running live in
+   the sandbox." Provision tool: `scripts/prod-spa-provision.ts` (throwaway account → store provider
+   key → self-mint a least-privilege `POST /api/me/api-key`; writes the key to `/tmp`, never the
+   transcript). **Two real bugs found + fixed en route:**
+   - **Quoted provider key** — `scripts/prod-tier-c.ts` (+ the runbook recipe) sourced
+     `OPENROUTER_API_KEY` from a quoted `.dev.vars` line via `cut -d= -f2-`, keeping the `"…"`; the
+     `Bearer "sk-or-…"` token made OpenRouter return `401 "Missing Authentication header"`. **This — not
+     a Modal/sandbox bug — is why Tier C looked "regressed".** Both scripts now strip surrounding quotes.
+   - **Adapter dropped the branch** — `@agent-coordinator/assistant-adapter` passed `repo` (string) +
+     `branch` to `sessions.create`, but `CreateSessionInput` carries the branch ONLY inside the repo
+     object, so `base_branch` silently defaulted to `main`; cloning `octocat/Hello-World@main` (only
+     `master` exists) → `sandbox.fatal_reported`, no reply. Fixed: the adapter folds `repo`+`branch` into
+     a `RepoSpec` (`buildRepoArg`) + uses the named `CreateSessionInput` type. 23/23 adapter tests green.
+   - **GitHub OAuth** wiring verified to the GitHub boundary (autonomous): `/signin` → "Continue with
+     GitHub" → a correct `github.com/login/oauth/authorize` URL (matching `client_id`,
+     `redirect_uri=…/api/auth/callback/github`, `scope=read:user user:email repo`, PKCE + `state`). The
+     live login + token-decrypt + `/repos` listing is the one human-in-the-loop step — follow
+     `docs/runbooks/github-oauth-verification.md` with a real GitHub account.
 
 4. **[MED] Setup autodiscovery (environment-profiles)** — auto-detect a repo's install/setup/test commands
    instead of agent-prompting them (design-pack §06: Detective/Builder/Verifier). Skill:
@@ -85,6 +103,7 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
 - S8 cutover flip (delete the inline Modal path; `SANDBOX_RUNTIME` flags gate the swap).
 
 ## Recommended order
-**#1 (clone-failure) and #2 (private clone) are DONE** — the agent is now honest on inaccessible repos
-AND clones your private code. Start at **#3** (browser) for the "see it yourself" moment; **#4/#5** are
-the productization that turns the proven engine into a smooth product.
+**#1 (clone-failure), #2 (private clone), and #3 (browser path) are DONE** — the SPA drives a real
+Tier C session end-to-end (real model reply rendered in the UI). The only remaining #3 sub-step is the
+live GitHub OAuth login (human creds; wiring already verified). Start at **#4/#5** — the productization
+that turns the proven engine into a smooth product.
