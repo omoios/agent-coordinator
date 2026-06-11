@@ -2375,6 +2375,19 @@ export class SessionDO implements DurableObject {
         repo_image_id: environmentFields.environment_repo_image_id ?? undefined,
       };
 
+      // Observability for the live Goal-State collector (G4-payload) and prod
+      // triage: record whether this spawn used a pre-built composite image, the
+      // environment base, or a cold base — plus the image id. Greppable via
+      // `npm run logs --search spawn.image_source`.
+      this.log.info("spawn.image_source", {
+        image_source: createConfig.repo_image_id
+          ? "repo_image"
+          : environmentFields.environment_base_image
+            ? "environment_base"
+            : "cold_base",
+        repo_image_id: createConfig.repo_image_id ?? null,
+      });
+
       const result = await this.callModalCreateSandbox(createConfig, env);
 
       if (result.providerObjectId) {
