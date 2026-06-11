@@ -1,5 +1,15 @@
 # Runbook — GitHub OAuth live-credential verification
 
+> **✅ VERIFIED 2026-06-11 — gap `github-oauth-unverified` CLOSED.** Live round-trip completed on the
+> local stack (`:8789`/`:5174`) with a real account (`kivo360@gmail.com`, GitHub id `2403240`):
+> `/signin` → "Continue with GitHub" (`scope=read:user user:email repo`, PKCE+state) → authorized →
+> `/account` **Linked** (`scopes: read:user,repo,user:email`), signed in after the cross-site redirect
+> (fresh 7-day session) → `/repos` listed real repos (`OmoiOS`, `decentralized-ai-wiki`) via
+> `api.github.com` with the decrypted token. pg0 confirms `account.access_token` is ciphertext
+> (160-char blob, NOT `gho_`; `encryptOAuthTokens` at rest) and was refreshed by the callback
+> (`updated_at` = sign-in instant). Only the trivial sign-out box (step 8) is untested. The procedure
+> below remains the repeatable recipe.
+
 > **Gap**: `github-oauth-unverified`. The GitHub OAuth sign-in + per-user account
 > linking is wired in code, and the post-callback **data flow** is covered by an
 > automated seeded integration test (`test/github-oauth-flow.test.ts`). The one

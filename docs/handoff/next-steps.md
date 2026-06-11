@@ -70,11 +70,15 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
      object, so `base_branch` silently defaulted to `main`; cloning `octocat/Hello-World@main` (only
      `master` exists) → `sandbox.fatal_reported`, no reply. Fixed: the adapter folds `repo`+`branch` into
      a `RepoSpec` (`buildRepoArg`) + uses the named `CreateSessionInput` type. 23/23 adapter tests green.
-   - **GitHub OAuth** wiring verified to the GitHub boundary (autonomous): `/signin` → "Continue with
-     GitHub" → a correct `github.com/login/oauth/authorize` URL (matching `client_id`,
-     `redirect_uri=…/api/auth/callback/github`, `scope=read:user user:email repo`, PKCE + `state`). The
-     live login + token-decrypt + `/repos` listing is the one human-in-the-loop step — follow
-     `docs/runbooks/github-oauth-verification.md` with a real GitHub account.
+   - **GitHub OAuth — VERIFIED END-TO-END 2026-06-11** (live round-trip, account `kivo360@gmail.com`,
+     GitHub id `2403240`): `/signin` → "Continue with GitHub" (authorize URL `client_id=Ov23liC3…`,
+     `redirect_uri=http://localhost:8789/api/auth/callback/github`, `scope=read:user user:email repo`,
+     PKCE+state) → authorized → landed on `/account` **Linked** (`scopes: read:user,repo,user:email`),
+     session survived the cross-site redirect (fresh 7-day session row) → `/repos` listed real repos
+     (`OmoiOS`, `decentralized-ai-wiki`) via `api.github.com` with the decrypted token. Server-side
+     confirmed in pg0: `account.access_token` is ciphertext (160-char blob, NOT `gho_`), token refreshed
+     by the callback. Only the trivial sign-out box is untested. The `github-oauth-unverified` gap is
+     CLOSED — see `docs/runbooks/github-oauth-verification.md`. (Local stack on `:8789`/`:5174`.)
 
 4. **[MED] Setup autodiscovery (environment-profiles)** — auto-detect a repo's install/setup/test commands
    instead of agent-prompting them (design-pack §06: Detective/Builder/Verifier). Skill:
@@ -103,7 +107,7 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
 - S8 cutover flip (delete the inline Modal path; `SANDBOX_RUNTIME` flags gate the swap).
 
 ## Recommended order
-**#1 (clone-failure), #2 (private clone), and #3 (browser path) are DONE** — the SPA drives a real
-Tier C session end-to-end (real model reply rendered in the UI). The only remaining #3 sub-step is the
-live GitHub OAuth login (human creds; wiring already verified). Start at **#4/#5** — the productization
-that turns the proven engine into a smooth product.
+**#1 (clone-failure), #2 (private clone), and #3 (browser path + GitHub OAuth) are all DONE** — the SPA
+drives a real Tier C session end-to-end (real model reply rendered) AND the GitHub OAuth sign-in →
+token-encrypt → live `/repos` chain is verified with a real account. Start at **#4/#5** — the
+productization that turns the proven engine into a smooth product.
