@@ -16,13 +16,12 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
 
 ## Next, ranked (difficulty in brackets)
 
-1. **[EASY] Clone-failure fix** — a *configured-repo* clone failure currently does NOT abort; the
-   sandbox silently runs the agent on an empty workspace → confident-wrong answers (the "Zod" hallucination).
-   Make it fatal + surfaced ("❌ repo clone failed — check access/token").
-   - File: `packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/entrypoint.py`
-     (`perform_git_sync` returns `False`; the normal-boot path ~line 1531 only raises in validation/build mode).
-   - Deploy: `modal deploy deploy.py` (data-plane; supervise — not cleanly git-rollback-able).
-   - Verify: re-run `prod-tier-c.ts` against a non-cloneable repo → expect a clear error, not a hallucination.
+1. **[DONE 2026-06-10] Clone-failure fix** — a configured-repo clone failure used to proceed silently
+   onto an empty workspace (the "Zod" hallucination). Now it fails closed: `entrypoint.py` raises and
+   `_report_fatal_error` surfaces it. Shipped (commit on main `1ed6acc`; Modal redeployed). PROVEN:
+   a run against a nonexistent repo returned `error: "git sync failed for … — refusing to start the
+   agent on an empty workspace; check repo access and the clone token" {fatal:true}` and **no** agent
+   reply, instead of a fabricated answer. (Bare prompts unaffected; validation/build keep their own handling.)
 
 2. **[EASY] Private-repo clone** — install the **GitHub App (id 3939828)** on the `omoios` org with
    access to `agent-coordinator` so the spawn mints a clone token (public repos clone unauthenticated; private need it).
