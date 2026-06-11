@@ -502,6 +502,11 @@ class SandboxManager:
                 "REPO_NAME": repo_name,
                 "IMAGE_BUILD_MODE": "true",
                 "SESSION_CONFIG": json.dumps({"branch": default_branch}),
+                # Explicit (the composite image also bakes these via
+                # agent_runtime_layer.env, but set here too so the build entrypoint
+                # can import sandbox_runtime regardless of env-inheritance).
+                "PYTHONPATH": "/app",
+                "NODE_PATH": "/usr/local/lib/node_modules:/usr/lib/node_modules",
             }
         )
 

@@ -234,9 +234,23 @@ def agent_runtime_layer(img: modal.Image) -> modal.Image:
             "(curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs)",
             # Bridge/entrypoint Python deps. --break-system-packages: this is a
             # throwaway build image (PEP 668 externally-managed base).
-            "python3 -m pip install --break-system-packages httpx websockets 'pydantic>=2.0' uv",
+            "python3 -m pip install --break-system-packages "
+            "httpx websockets 'pydantic>=2.0' 'PyJWT[crypto]>=2.9.0' uv",
             # The agent itself (pinned, matching the default base).
             f"npm install -g opencode-ai@{OPENCODE_VERSION}",
+        )
+        # Runtime env the entrypoint/agent need. PYTHONPATH=/app makes the
+        # `sandbox_runtime` symlink (below) importable — without it the entrypoint
+        # dies with ModuleNotFoundError. NODE_PATH covers both npm global roots
+        # (/usr/local for node official images, /usr/lib for debian nodesource) so
+        # opencode's plugin resolves regardless of the custom base's npm prefix.
+        .env(
+            {
+                "PYTHONPATH": "/app",
+                "HOME": "/root",
+                "NODE_ENV": "development",
+                "NODE_PATH": "/usr/local/lib/node_modules:/usr/lib/node_modules",
+            }
         )
         # The provider-agnostic bridge/entrypoint/tools code.
         .add_local_dir(

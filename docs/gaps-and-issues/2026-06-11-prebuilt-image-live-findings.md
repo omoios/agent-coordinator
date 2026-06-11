@@ -70,3 +70,46 @@ This is the point of model-2 (user base + agent-runtime layer): the composite =
    (Gap 3), so a verified profile yields a runnable pre-built image.
 3. Re-run `scripts/goal-state-live.ts` → expect `spawn.image_source=repo_image` with a
    real `im-…` id, and the run completing (closes live G3-payload/G4-payload/G5).
+
+## Attempted fix (2026-06-11, ~6 Modal deploy cycles) — partial, NOT working yet
+
+Implemented `agent_runtime_layer()` (`packages/modal-infra/src/images/base.py`) and wired
+it into `create_build_sandbox` (the composite now layers python3 + Node + the bridge's
+python deps + `PyJWT[crypto]` + opencode + `PYTHONPATH=/app` onto the custom base). Deployed
+to `open-inspect`. The prod default `base_image` was **not** touched.
+
+Progress confirmed via `modal app logs` + a build-time assertion, peeled in order:
+1. bare base had **no python** (`python -m` → node `MODULE_NOT_FOUND`) → fixed (apt `python3`
+   + `python`→`python3` symlink). Build now reaches the python entrypoint.
+2. the runtime **code is present** in the composite (`test -f /app/sandbox_runtime/entrypoint.py`
+   passes during the image build).
+3. **missing dep** `PyJWT[crypto]>=2.9.0` (package `requires-python>=3.12`, deps include it) → added.
+
+**Still blocked:** the build-time `PYTHONPATH=/app python -c 'import sandbox_runtime.entrypoint'`
+**fails** and the spawn logs `validation.composite_build_incomplete` + `No module named
+'sandbox_runtime'` — even though the file is present and `PYTHONPATH=/app` is set in the image
+`.env`, the build `env_vars`, AND inline. So `provider_image_id` stays null and the spawn still
+falls back to `environment_base`.
+
+**Leading hypothesis (unconfirmed):** the composite is built **lazily at runtime INSIDE the
+`validate_environment` Modal function**, not at deploy time. `add_local_dir(SANDBOX_RUNTIME_DIR)`
+at runtime may not copy the package the way it does at deploy time (the default `base_image`
+works because it's built at deploy time with the local mount). The package marker / path
+resolution differs. Confirming needs the **image-build logs** (`modal.enable_output()`); a
+standalone diag timed out compiling `cryptography` (PyJWT) on an uncached ephemeral build.
+Also still open: `requires-python>=3.12` vs the composite's apt python (**3.11** on bookworm).
+
+**Net:** Gap 1 stays fixed (prod column; env-profile writes work). The composite fix is the
+right direction and isolated, but the feature is **not** working end-to-end. Deployed Modal
+behavior is unchanged for users (composite was already null → still falls back to the base).
+
+**Recommended next (focused, not blind deploys):**
+- Reproduce the composite image build with `modal.enable_output()` (patient timeout; cryptography
+  compile is slow but one-time) to see the EXACT import error + `/app` layout.
+- Decide the model: either build the composite **at deploy time** (so `add_local_dir` uses the
+  local mount like `base_image`), or stop using runtime `add_local_dir` and instead `pip install`
+  the runtime package into the custom base.
+- Resolve the python-3.12 constraint: require 3.12-capable custom bases, or install 3.12 (uv)
+  into the composite and point `python` at it.
+
+Code committed (WIP, deployed but non-functional): see the `fix(modal)` commits on `main`.
