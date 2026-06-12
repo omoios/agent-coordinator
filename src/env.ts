@@ -39,6 +39,10 @@ export type Env = {
   // "enforce" → hard-deny on failed repo entitlement; anything else → shadow
   // (log-only). Read by both the Worker (session create) and the DO (spawn re-check).
   ENTITLEMENT_ENFORCE?: string;
+  // "enforce" → fail closed (503, /health exempt) when a required env var/secret
+  // is missing; anything else → shadow (log-only). Mirrors ENTITLEMENT_ENFORCE.
+  // Read by the boot middleware (src/lib/env-validator.ts).
+  ENV_VALIDATION_ENFORCE?: string;
   // Kill-switch for the durable run flush (T1). "1" → skip the Postgres write
   // (best-effort durability, never blocks the run). Unset in prod/dev so runs
   // flush; set in the vitest pool so the suite never opens real pg connections.

@@ -45,10 +45,17 @@
     }
   ],
   // Secrets are NOT declared here — they live in the encrypted store, set via
-  // `wrangler secret put <NAME>`. Required by this worker:
+  // `wrangler secret put <NAME>`. The deploy preflight (packages/deploy) checks
+  // these are present before deploy; the boot middleware (src/lib/env-validator.ts)
+  // re-checks at runtime. ALWAYS required:
   //   BETTER_AUTH_SECRET, ENCRYPTION_KEY, GITHUB_APP_PRIVATE_KEY,
   //   GITHUB_CLIENT_SECRET, GITHUB_WEBHOOK_SECRET, MODAL_API_SECRET, RESEND_API_KEY
-  //   (T5/LiteLLM will add LITELLM_MASTER_KEY). NEVER put any of these in `vars`.
+  // CONDITIONALLY required:
+  //   ENCRYPTION_KEY_PREVIOUS — key-rotation fallback; set while rotating ENCRYPTION_KEY
+  //   AUTUMN_SECRET_KEY       — when BILLING_ENABLED=1 (Autumn Stripe-proxy)
+  //   GITHUB_CLONE_TOKEN      — clone PAT; skip when using the GitHub App installation path
+  //   LITELLM_MASTER_KEY      — when MODEL_GATEWAY=litellm (the code default)
+  // NEVER put any of these in `vars`.
   // CORS: ALLOWED_ORIGINS below must list every deployed frontend origin. The
   //   list is comma-separated and CUMULATIVE — dev (localhost) AND prod origins
   //   both go here (this var serves all environments). Before a hosted demo,
@@ -66,6 +73,11 @@
     // Repo-entitlement gate: "shadow" = log/audit would-be denials but allow.
     // Flip to "enforce" only AFTER installations are linked via /api/github/setup.
     "ENTITLEMENT_ENFORCE": "shadow",
+    // Boot env validation (src/lib/env-validator.ts): "shadow" = log a missing
+    // required secret/var but keep serving; "enforce" = fail closed (503,
+    // /health exempt). Stay on shadow until `wrangler secret list` confirms the
+    // full set, then flip to enforce so a future missing secret is caught fast.
+    "ENV_VALIDATION_ENFORCE": "shadow",
     // Model-gateway adapter (src/lib/model-gateway). "direct" = BYOK-direct: no
     // managed gateway; the tenant's own provider key (e.g. OPENROUTER_API_KEY, a
     // tenant secret) is injected and used directly. "litellm"/"bifrost" are the
@@ -73,10 +85,14 @@
     // LiteLLM's Enterprise-gated key management. In direct mode LITELLM_BASE_URL
     // below is ignored.
     "MODEL_GATEWAY": "direct",
-    // LiteLLM gateway (Railway: litellm-gateway). Pairs with the LITELLM_MASTER_KEY
-    // secret; together they make isGatewayConfigured()=true so doSpawn mints a
-    // run-scoped virtual key + routes the sandbox's OPENAI_BASE_URL here. Raw BYOK
-    // is still injected unless LITELLM_STRIP_BYOK="1" (left unset = safe rollout).
+    // LiteLLM gateway (Railway: litellm-gateway). KEPT FOR A FUTURE GATEWAY
+    // SWITCH — under MODEL_GATEWAY=direct (current prod) this is ignored, harmless
+    // dead config. When MODEL_GATEWAY=litellm it pairs with the LITELLM_MASTER_KEY
+    // secret to make isGatewayConfigured()=true (doSpawn mints a run-scoped
+    // virtual key + routes the sandbox's OPENAI_BASE_URL here). Raw BYOK is still
+    // injected unless LITELLM_STRIP_BYOK="1" — and that strip only does anything in
+    // litellm/bifrost mode (in direct mode there is no gateway to supply a
+    // replacement key, so stripping would just break every run). Left unset = safe.
     "LITELLM_BASE_URL": "https://litellm.omoios.dev",
     // Billing kill-switch (Autumn). "0"/unset = OFF: the Autumn Better Auth
     // plugin is NOT registered, so no /api/auth billing endpoints exist even if

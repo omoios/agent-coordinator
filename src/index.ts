@@ -79,6 +79,7 @@ import {
 } from "./lib/api-key-restrictions";
 import { createApiKeyPolicyRepo } from "./lib/api-key-policy-repo";
 import { createLogger, type Logger } from "./lib/logger";
+import { envValidationMiddleware } from "./lib/env-validator";
 import {
   correlationFromHeaders,
   correlationHeaderRecord,
@@ -125,6 +126,11 @@ app.use("*", async (c, next) => {
     outcome: c.res.status < 400 ? "success" : "error",
   });
 });
+
+// Boot-time env validation — runs right after tracing (so a gap is logged with
+// structure) and before everything else. Default SHADOW (log-only); flip
+// ENV_VALIDATION_ENFORCE=enforce to fail closed (503) once secrets are confirmed.
+app.use("*", envValidationMiddleware);
 
 // Browser CORS — opt-in by listing origins in ALLOWED_ORIGINS (wrangler.jsonc
 // vars; comma-separated, cumulative across dev + prod). Server-to-server

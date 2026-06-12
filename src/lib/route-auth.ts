@@ -45,6 +45,9 @@ export type Bindings = {
   GITHUB_WEBHOOK_SECRET?: string;
   /** Shadow ("log-only") vs hard "enforce" for repo entitlement. Default shadow. */
   ENTITLEMENT_ENFORCE?: string;
+  /** "enforce" → boot middleware fails closed on missing required env; else
+   *  shadow (log-only). Mirrors ENTITLEMENT_ENFORCE. See src/lib/env-validator.ts. */
+  ENV_VALIDATION_ENFORCE?: string;
   /** Autumn (Stripe-proxy) billing secret. Optional — when unset the Autumn
    *  Better Auth plugin is not registered (billing endpoints off). */
   AUTUMN_SECRET_KEY?: string;

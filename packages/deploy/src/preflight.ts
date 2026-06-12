@@ -13,6 +13,45 @@ function commandSucceeds(command: string, args: readonly string[]): boolean {
 const wranglerBin = (repoRoot: string): string =>
   join(repoRoot, "node_modules", ".bin", "wrangler");
 
+// SECRET subset of the worker's required env (mirror of REQUIRED_KEYS in
+// src/lib/env-validator.ts and the wrangler.jsonc required-secrets comment).
+// These live in the encrypted store, never in `vars`, so a deploy must confirm
+// they exist or the worker boots misconfigured. Keep the three lists in sync.
+const REQUIRED_SECRETS = [
+  "BETTER_AUTH_SECRET",
+  "ENCRYPTION_KEY",
+  "GITHUB_APP_PRIVATE_KEY",
+  "GITHUB_CLIENT_SECRET",
+  "GITHUB_WEBHOOK_SECRET",
+  "MODAL_API_SECRET",
+  "RESEND_API_KEY",
+] as const;
+
+/**
+ * Names of REQUIRED_SECRETS absent from `wrangler secret list`. Returns [] when
+ * the list can't be read (not logged in, worker not yet created, malformed
+ * output) — login is already covered by the whoami check, and we don't block a
+ * deploy on a flaky/early secret-list call. Best-effort guard, not a hard gate.
+ */
+function missingControlPlaneSecrets(repoRoot: string): string[] {
+  const result = spawnSync(wranglerBin(repoRoot), ["secret", "list"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  if (result.error || result.status !== 0 || !result.stdout) return [];
+  let names: string[];
+  try {
+    const parsed = JSON.parse(result.stdout) as Array<{ name?: string }>;
+    names = parsed
+      .map((s) => s.name)
+      .filter((n): n is string => typeof n === "string");
+  } catch {
+    return [];
+  }
+  const present = new Set(names);
+  return REQUIRED_SECRETS.filter((s) => !present.has(s));
+}
+
 /**
  * Prerequisite checks for a single concrete unit. The checks are cheap and
  * fail with an actionable `fix` so the operator never discovers a missing
@@ -34,6 +73,14 @@ export function preflightFor(
           label: "Cloudflare login (wrangler whoami)",
           run: () => commandSucceeds(wranglerBin(repoRoot), ["whoami"]),
           fix: "Run `npx wrangler login`.",
+        },
+        {
+          label: "Required wrangler secrets present (boot-config)",
+          run: () => missingControlPlaneSecrets(repoRoot).length === 0,
+          fix:
+            "Set any missing secret with `npx wrangler secret put <NAME>`. Required: " +
+            REQUIRED_SECRETS.join(", ") +
+            ".",
         },
       ];
     case "modal":

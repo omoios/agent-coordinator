@@ -417,17 +417,29 @@ can't reach that branch in CI. **STILL PENDING (security design first):** `/open
 - Moving ALLOWED_ORIGINS from var to secret means dev environments may need their own `wrangler secret put ALLOWED_ORIGINS` or .dev.vars entry — document in local-setup guide.
 - The env-validator could become a maintenance burden if new secrets are added without updating the list. Mitigate with a compile-time assertion or a source-of-truth file.
 
+**WS4 PROGRESS (2026-06-12) — F2–F10 DONE; only F1 (CORS value) blocked on the chat hostname.**
+The high-value piece — a **boot-time env validator** (`src/lib/env-validator.ts`: pure
+`validateRequiredEnv()` + `envValidationMiddleware`) — is built and mounted in `src/index.ts`
+right after tracing. Enforcement uses a **shadow/enforce flag** (`ENV_VALIDATION_ENFORCE`,
+default `shadow`) mirroring `ENTITLEMENT_ENFORCE` — chosen over the plan's "60s grace period"
+(unimplementable statelessly in a Worker) and avoids rollback loops the same way. Deviations from
+the plan, deliberate: (a) **F1 kept ALLOWED_ORIGINS as a var** (not moved to a secret) — the code
+already honors a `wrangler secret put ALLOWED_ORIGINS` override (a secret shadows a same-named var),
+so no code change is needed; moving it now would break local dev and still needs the prod hostname.
+The comment documents the override. (b) **F10 asserts 503** (Service Unavailable — correct for a
+misconfigured worker), not 500. (c) **F3/F4 were already done** by an earlier doc pass.
+
 **Acceptance criteria:**
-- [ ] ALLOWED_ORIGINS is a wrangler secret, not a var, with per-env values
-- [ ] packages/chat deployed frontend can CORS to the control plane in production
-- [ ] wrangler.jsonc required-secrets comment lists ENCRYPTION_KEY_PREVIOUS, AUTUMN_SECRET_KEY, and GITHUB_CLONE_TOKEN
-- [ ] env.ts MODEL_GATEWAY docstring reads `"litellm" (default) | "bifrost" | "direct"`
-- [ ] model-gateway README has 'The three adapters' header and DirectProviderGateway row
-- [ ] `validateRequiredEnv()` function exists and is exercised at boot
-- [ ] `wrangler secret list` is checked by deploy preflight
-- [ ] LITELLM_BASE_URL/LITELLM_MASTER_KEY wrangler comments updated to clarify 'kept for future switch'
-- [ ] LITELLM_STRIP_BYOK wrangler comment clarifies it's gateway-mode-only
-- [ ] All 2 conformance + 4 failure tests exist and pass
+- [ ] ALLOWED_ORIGINS prod value includes the deployed chat origin — **BLOCKED: needs the packages/chat hostname** (override via `wrangler secret put ALLOWED_ORIGINS`; no code change)
+- [ ] packages/chat deployed frontend can CORS to the control plane in production — **BLOCKED on the same hostname**
+- [x] wrangler.jsonc required-secrets comment lists ENCRYPTION_KEY_PREVIOUS, AUTUMN_SECRET_KEY, GITHUB_CLONE_TOKEN (+ LITELLM_MASTER_KEY conditional)
+- [x] env.ts MODEL_GATEWAY docstring reads `"litellm" (default) | "bifrost" | "direct"` (already done)
+- [x] model-gateway README has 'The three adapters' header and DirectProviderGateway row (already done)
+- [x] `validateRequiredEnv()` exists and the middleware runs at boot (shadow default; `ENV_VALIDATION_ENFORCE=enforce` to fail closed)
+- [x] `wrangler secret list` is checked by deploy preflight (control-plane unit, best-effort)
+- [x] LITELLM_BASE_URL wrangler comment clarifies 'kept for future gateway switch'
+- [x] LITELLM_STRIP_BYOK wrangler comment clarifies it's gateway-mode-only
+- [x] All conformance + failure tests exist and pass (`test/deploy-config/{env-presence,boot-validation}.test.ts`, 27 tests)
 
 ---
 
