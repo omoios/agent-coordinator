@@ -60,7 +60,7 @@ protocol is **duplicated by contract** on both sides and must be kept in sync.
 - **D1** (ephemeral routing): backs `session_index` (DO routing) and legacy session metadata.
 - **DO SQLite** (per-session, hibernation-durable): the live message queue and event log.
 
-ADR `docs/adr/0001-run-store-and-data-boundary.md` records the decision that a run == a session
+ADR `docs/decisions/adr/0009-run-store-and-data-boundary.md` records the decision that a run == a session
 (1:1) for the control plane, with the DO flushing a durable `agent_runs` row on terminal transitions.
 
 ## Key Components

@@ -13,6 +13,8 @@
 | [0005](adr/0005-layered-memory-system.md) | Layered memory; repo docs are source of truth | Proposed | Kevin 2026-06-05 |
 | [0006](adr/0006-walking-skeleton-grow-outward.md) | Walking skeleton on disk, grown outward through the same contracts | Proposed | Kevin 2026-06-05 + pack `06` |
 | [0007](adr/0007-controller-flag-context.md) | `SANDBOX_RUNTIME=controller` — adopt the intent, hold the context | Accepted | S1 landed 2026-06-05 |
+| [0008](adr/0008-ci-gate-and-conformance-prevention.md) | CI gate parity + conformance-coverage prevention layer | Accepted | WS5 2026-06-12 (`cbec281`) |
+| [0009](adr/0009-run-store-and-data-boundary.md) | Run store + Postgres data boundary (run == session) | Accepted | as-built Slice 4; moved from `docs/adr/0001` 2026-06-12 |
 
   
 | Date | Event | Details |

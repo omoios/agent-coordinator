@@ -55,7 +55,8 @@ export type Env = {
   // strip is opt-in and flipped per-deployment once routing is in place.
   LITELLM_STRIP_BYOK?: string;
   // Model-gateway layer selector (swappable adapters in src/lib/model-gateway).
-  // "litellm" (default) | "bifrost". Bifrost's OSS core does BYOK (per-tenant
+  // "litellm" (default in code) | "bifrost" | "direct" (BYOK-direct; the current
+  // prod value). Bifrost's OSS core does BYOK (per-tenant
   // provider-key registration) that LiteLLM gates behind Enterprise — see
   // infra/bifrost/README.md.
   MODEL_GATEWAY?: string;

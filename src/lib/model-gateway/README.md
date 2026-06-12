@@ -2,14 +2,15 @@
 
 The control plane talks to **one neutral interface**, `ModelGateway` (`types.ts`),
 never to LiteLLM or Bifrost directly. That is the whole point: the gateway is a
-replaceable layer. Two adapters implement it; `selectModelGateway(env)` picks one.
+replaceable layer. Three adapters implement it; `selectModelGateway(env)` picks one.
 
-## The two adapters
+## The three adapters
 
 | Adapter | `name` | BYOK | Backs onto |
 |---|---|---|---|
 | `LiteLLMGateway` (`litellm-gateway.ts`) | `litellm` | ❌ `byok:false` | `src/lib/litellm.ts` (proxy on `:4000`, prod `litellm.omoios.dev`) |
 | `BifrostGateway` (`bifrost-gateway.ts`) | `bifrost` | ✅ `byok:true` | Bifrost governance API (`/api/governance/*`, `/api/providers/*`) |
+| `DirectProviderGateway` (`direct-provider-gateway.ts`) | `direct` | ✅ BYOK-direct | no managed gateway — the tenant's own provider key (a tenant secret) is used directly against the provider |
 
 **BYOK** = registering a *tenant's own provider key* as a routable model at
 runtime. LiteLLM OSS can't (`/model/new` is Enterprise-gated), so
@@ -19,9 +20,11 @@ Bifrost OSS can, so it's a first-class adapter. Branch on
 
 ## Selection — `selectModelGateway(env)` (`index.ts`)
 
-`MODEL_GATEWAY` env var picks the implementation; **defaults to `litellm`** (the
-current deployment), `"bifrost"` selects the BYOK-capable adapter, anything else
-throws. The spawn path (`src/do/session-do.ts`) calls `selectModelGateway(env)`
+`MODEL_GATEWAY` env var picks the implementation; **defaults to `litellm`** in code,
+but the **current prod deployment sets `direct`** (`DirectProviderGateway` — no managed
+gateway; the tenant's own provider key is used directly). `"bifrost"` selects the
+BYOK-capable self-hosted adapter; an unknown value throws (`index.ts:32`). The spawn path
+(`src/do/session-do.ts`) calls `selectModelGateway(env)`
 and depends only on the returned `ModelGateway` — never on a concrete class.
 
 Required env per adapter (`src/env.ts`): LiteLLM → `LITELLM_BASE_URL` +

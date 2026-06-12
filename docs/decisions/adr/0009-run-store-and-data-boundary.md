@@ -1,4 +1,11 @@
-# ADR 0001: Run Store and the Postgres ↔ D1 Data Boundary
+# ADR-0009 — Run Store and the Postgres data boundary
+
+> Moved 2026-06-12 from `docs/adr/0001-run-store-and-data-boundary.md` into the single
+> decision registry (it collided on number 0001 with the hexagonal ADR and was wrongly
+> labelled "superseded" — it is orthogonal). **Update 2026-06-12:** D1 was subsequently
+> removed entirely (WS3+WS1) — the boundary is now **Postgres-via-Hyperdrive for all
+> external state, SQLite only inside Durable Objects**; the original "D1 = chat-only"
+> framing below is historical context for the run==session decision, which still stands.
 
 ## Status
 

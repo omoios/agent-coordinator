@@ -625,6 +625,8 @@
 - [ ] sandbox_runtime/ directory deleted; gaps-and-issues.md entry marked resolved
 - [ ] entrypoint.py .openinspect/ → .hooks/ and OPENINSPECT_BOOT_MODE → BOOT_MODE
 
+**Execution note (2026-06-12, commit pending).** Done: gateway docs (three adapters + `direct`), AGENTS.md accuracy (already fixed earlier), ADR move `docs/adr/0001` → `docs/decisions/adr/0009` + decision-log rows 0008/0009 + redirect README + CODEBASE_MAP/REPOSITORY_SUMMARY/`agent-runs-schema.ts`/design-pack-slices repoints, and a `test/node/doc-claims.test.ts` guard (ADR-number uniqueness + gateway/env claims). The bare "ADR-0001" refs needed **no** edits — the move leaves a single 0001 (hexagonal), so they're unambiguous. **DROPPED step 10 (rm `sandbox_runtime/`):** that dir is NOT dead — it is an **untracked, load-bearing local import shim**; `modal-infra/src/{app,images/base,log_config}.py` do `import sandbox_runtime` and the image resolves it via a deliberate symlink (`base.py:184`). Deleting it breaks local `modal deploy`. Completing the rename (modal-infra → `import agent_coordinator_sandbox_runtime`, drop the symlink) is a Modal-side refactor → fold into WS8. **DEFERRED step 11 (branding rename):** `.openinspect/`→`.hooks/` + `OPENINSPECT_BOOT_MODE`→`BOOT_MODE` touch the sandbox runtime baked into Modal images; renaming now diverges the repo from the un-redeployed live runtime — do it with the coordinated Modal redeploy (WS8 + the deferred `modal deploy`).
+
 ---
 
 ## WS8 — Modal data-plane hygiene — dead code removal, PYTHONPATH reconciliation, endpoint-drift conformance test

@@ -32,7 +32,7 @@ Each section below is the *implementation plan* for wiring the skill into the bu
 
 ### Step 1: Resolve ADR 0001
 
-**Copy to**: `docs/adr/0001-run-store-and-data-boundary.md`
+**Copy to**: `docs/decisions/adr/0009-run-store-and-data-boundary.md` (moved 2026-06-12 from `docs/adr/0001`)
 
 The stub at `.claude/skills/tenant-data-boundary/adr-0001-run-store-and-data-boundary.md` must be filled in. Make a concrete choice and justify it.
 
@@ -762,7 +762,7 @@ Phase E — Environment Profiles (Weeks 5–6)
 
 | Path | From skill | Purpose |
 |------|-----------|---------|
-| `docs/adr/0001-run-store-and-data-boundary.md` | tenant-data-boundary | Resolved ADR |
+| `docs/decisions/adr/0009-run-store-and-data-boundary.md` | tenant-data-boundary | Resolved ADR (was `docs/adr/0001`) |
 | `src/db/agent-runs-schema.ts` | tenant-data-boundary | Durable run record + event log schema |
 | `src/lib/agent-run-repo.ts` | tenant-data-boundary | DB queries for agent_runs |
 | `src/lib/agent-run-contract.ts` | agent-run-contract | Copied Zod schema + parseRunContract() |

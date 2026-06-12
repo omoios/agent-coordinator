@@ -9,7 +9,7 @@
  *   import { agentRuns, agentRunEvents } from "../db/agent-runs-schema"
  * resolves without a second, drifting table definition.
  *
- * ADR: docs/adr/0001-run-store-and-data-boundary.md (Accepted — Postgres via Hyperdrive).
+ * ADR: docs/decisions/adr/0009-run-store-and-data-boundary.md (Accepted — Postgres via Hyperdrive).
  * Spec: docs/design/background-agent-platform/12-data-models/conceptual-schema.md.
  *
  * Invariants (.opencode/rules/): `tenant_id` (= organization_id) on every row;

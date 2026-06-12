@@ -72,7 +72,7 @@ and orchestrates sandbox lifecycle.
 | `docs/runbooks/` | **Operations.** Scanning errors, GitHub OAuth verification |
 | `docs/handoff/` | **Session handoff notes.** Point-in-time snapshots, task records |
 | `docs/gaps-and-issues/` | **Living gap catalog.** What's built vs planned, known issues |
-| `docs/adr/` | **Legacy ADRs.** Superseded by `docs/decisions/adr/` |
+| `docs/adr/` | **Redirect only.** Its one ADR moved to `docs/decisions/adr/0009` (run store) — NOT superseded; orthogonal topic. One ADR registry now: `docs/decisions/adr/` |
 | `docs/cutover-guide/` | **Interactive dashboard.** Sprint status, architecture map, data flow |
 
 ### Reading order for new agents
