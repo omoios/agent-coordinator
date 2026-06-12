@@ -96,7 +96,7 @@ Postgres-backed tests run against an **isolated `agent_coordinator_test` db**. *
 ## Packages monorepo (`packages/`)
 
 Two **vendored Python packages** (own `uv` locks; each has a `DEVIATIONS.md` for the namespace rename from upstream `background-agents-reference`):
-- `modal-infra/` — Modal app: `api_create_sandbox`/`api_warm_sandbox`/`api_snapshot_sandbox`/`api_restore_sandbox`/`api_health`, HMAC auth, GitHub-App token issuance, image defs. Deploy with `modal deploy deploy.py` (**never `modal deploy src/app.py`** — only `deploy.py`/`-m src` registers all modules).
+- `modal-infra/` — Modal app: 6 web endpoints `api_create_sandbox`/`api_sandbox_lifecycle`/`api_snapshot_sandbox`/`api_restore_sandbox`/`api_validate_environment`/`api_health`, HMAC auth, GitHub-App token issuance, image defs. Deploy with `modal deploy deploy.py` (**never `modal deploy src/app.py`** — only `deploy.py`/`-m src` registers all modules). (`api_warm_sandbox`/`api_build_repo_image`/`api_delete_provider_image` were removed — consolidated into `api_sandbox_lifecycle` / repo-image kill.)
 - `sandbox-runtime/` — runs **inside** the sandbox: supervisor entrypoint, bridge, OpenCode integration. Module `agent_coordinator_sandbox_runtime` (renamed from upstream `sandbox_runtime`).
 
 Bridge-protocol changes must land in **both** `packages/sandbox-runtime/` and `src/do/session-do.ts:processSandboxEvent` (see `cross-file-sync.md`).

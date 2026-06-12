@@ -77,7 +77,7 @@ beyond identifiers (verified by rename-normalized diff, 2026-05-31):
 
 | File | What it is |
 |------|------------|
-| `src/gen_token.py` | New `@app.function` `get_token()` printing an HMAC bearer token via the existing `auth` module. Registered on the main app; not referenced by `deploy.py`. |
+| `src/gen_token.py` | New `@app.function` `get_token()` printing an HMAC bearer token via the existing `auth` module. Registered on the main app **via `src/__init__.py`** (which `deploy.py` imports) — so it IS deployed; `deploy.py` just doesn't name it directly. |
 | `gen_token.py` (top-level) | A **separate, standalone** Modal app (`modal.App("gen-token")`) that inlines HMAC signing and exposes a `local_entrypoint` — independent code, not a copy of `src/gen_token.py`. |
 | `tests/test_sandbox_http_and_errors.py` | ~625-line error-path suite for `SandboxManager` (Modal SDK errors, retries, tunnel/DNS failures). Reason `pytest-httpx` was added. |
 

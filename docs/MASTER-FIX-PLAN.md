@@ -697,6 +697,8 @@
 - [ ] AGENTS.md and REPOSITORY_SUMMARY.md: api_warm_sandbox removed from listings
 - [ ] test/modal-endpoint-drift.test.ts passes on CI
 
+**Execution note (2026-06-12, commit pending).** Done: deleted dead `warm_sandbox()` (zero callers); endpoint-drift guard landed as **`test/node/modal-endpoint-drift.test.ts`** (node lane, not the Workers-pool path the plan named) — it pins the registered 6, asserts every CP caller references a registered endpoint, and that removed names don't resurface in `src/`/`test/`; clarified DEVIATIONS `gen_token` registration; removed `api_warm_sandbox` from AGENTS.md + REPOSITORY_SUMMARY endpoint lists. Already done by WS3: the `test_web_api.py` `warm_sandbox` tests were replaced and the `api_delete_image` caller (`repo-image-build.ts`) was deleted; the `manager.py` PYTHONPATH override comment already exists. **DEFERRED (couples with the un-done Modal redeploy):** completing the `sandbox_runtime` → `agent_coordinator_sandbox_runtime` namespace rename (drop the image symlink + local shim) and the `.openinspect/`→`.hooks/` / `OPENINSPECT_BOOT_MODE` branding rename — both change the sandbox-runtime layout baked into Modal images, so they land together with `modal deploy`, not before. Gates green: modal pytest 172, ruff, node lane 114, typecheck.
+
 ---
 
 

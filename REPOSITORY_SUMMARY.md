@@ -49,7 +49,7 @@ is the only dispatcher. **Critical events** (`execution_complete`, `error`, `sna
 
 ### The data plane: Modal
 `packages/modal-infra/` is a vendored Python Modal app exposing `api_create_sandbox`,
-`api_warm_sandbox`, `api_snapshot_sandbox`, `api_restore_sandbox`, and `api_health`, all behind
+`api_sandbox_lifecycle`, `api_snapshot_sandbox`, `api_restore_sandbox`, `api_validate_environment`, and `api_health`, all behind
 HMAC auth. `packages/sandbox-runtime/` runs **inside** the sandbox: a supervisor entrypoint, the
 bridge that talks the WebSocket protocol back to the DO, and OpenCode integration. The bridge
 protocol is **duplicated by contract** on both sides and must be kept in sync.

@@ -667,35 +667,6 @@ class SandboxManager:
             modal_object_id=modal_object_id,
         )
 
-    async def warm_sandbox(
-        self,
-        repo_owner: str,
-        repo_name: str,
-        control_plane_url: str = "",
-    ) -> SandboxHandle:
-        """
-        Pre-warm a sandbox for a repository.
-
-        Called when user starts typing to reduce latency. The sandbox
-        begins syncing with the latest code immediately.
-
-        Args:
-            repo_owner: GitHub repository owner
-            repo_name: GitHub repository name
-            control_plane_url: URL for the control plane WebSocket
-
-        Returns:
-            SandboxHandle for the warming sandbox
-        """
-        # Create a new warming sandbox
-        config = SandboxConfig(
-            repo_owner=repo_owner,
-            repo_name=repo_name,
-            control_plane_url=control_plane_url,
-        )
-
-        return await self.create_sandbox(config)
-
     def take_snapshot(
         self,
         handle: SandboxHandle,
