@@ -1,57 +1,102 @@
 /**
- * Gate-config tripwire — asserts that .github/workflows/compliance.yml
- * exists and defines every required CI job.
+ * Gate-config tripwire — enforces that the two CI workflows actually RUN the
+ * canonical gate set, at the STEP level.
  *
- * Fails NOW with a clear message (compliance.yml doesn't exist yet;
- * this is expected until Increment 7).  The moment someone drops
- * compliance.yml into the workflow directory, this test begins
- * enforcing that all REQUIRED_JOBS are present.
+ * History: this test used to substring-match the whole compliance.yml, which a
+ * COMMENT could satisfy (compliance.yml listed the gate words in a comment block
+ * while not running the steps). WS5 fixes that: we strip full-line comments
+ * first, then assert each required gate appears as a real `run:` command — in
+ * BOTH .github/workflows/ci.yml (typescript-tests) and compliance.yml (gate), so
+ * the two can't silently drift apart.
  *
- * Uses import.meta.glob (not node:fs) because vitest runs inside a
- * Workers isolate where node:fs is unavailable.
+ * Uses import.meta.glob (?raw) — vitest runs in a Workers isolate where node:fs
+ * is unavailable.
  */
 
 import { describe, it, expect } from "vitest";
 
-const REQUIRED_JOBS = [
-  "typecheck",
-  "conformance",
-  "disruption",
-  "scan-secrets",
-  "bijection",
-  "architecture-boundary",
+function load(glob: Record<string, string>): string | null {
+  const keys = Object.keys(glob);
+  return keys.length > 0 ? glob[keys[0]] : null;
+}
+
+/** Drop full-line YAML comments so a comment can never satisfy a gate check. */
+function stripComments(yaml: string): string {
+  return yaml
+    .split("\n")
+    .filter((line) => !/^\s*#/.test(line))
+    .join("\n");
+}
+
+const CI_RAW = import.meta.glob("../../.github/workflows/ci.yml", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+const COMPLIANCE_RAW = import.meta.glob("../../.github/workflows/compliance.yml", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
+// The canonical hard gates that MUST run as real steps in BOTH workflows.
+const REQUIRED_GATE_COMMANDS = [
+  "npm run build --prefix packages/acp-client",
+  "npm run typecheck",
+  "npm run check:composition-root",
+  "npm run test:node",
+  "npm run check:adapter-coverage",
+  "npm test",
 ] as const;
 
-// Vite glob — keyed by relative path, value is raw file content.
-// Path resolves from this file's directory (test/governance/); compliance.yml is
-// at .github/workflows/compliance.yml which is ../../.github/workflows/compliance.yml.
-const WORKFLOW_FILES: Record<string, string> = import.meta.glob(
-  "../../.github/workflows/compliance.yml",
-  { query: "?raw", import: "default", eager: true },
-);
+// Meta / mutation gates that must run in compliance.yml.
+const REQUIRED_COMPLIANCE_CHECKS = [
+  "test/ports/conformance-registry.test.ts",
+  "test/ports/conformance-suite-tripwire.test.ts",
+  "test/governance/rule-coverage.test.ts",
+  "test/governance/gate-config.test.ts",
+  "test/governance/tripwires/cross-tenant-leak.test.ts",
+  "test/governance/tripwires/orphan-on-failure.test.ts",
+  "test/governance/tripwires/non-idempotent-retry.test.ts",
+] as const;
 
-describe("CI gate config — compliance.yml declares every required job", () => {
-  const keys = Object.keys(WORKFLOW_FILES);
+// Declared in package.json; CI must actually execute it (was dead until WS5).
+const CI_ONLY_COMMANDS = ["npm run check:single-transport"] as const;
 
-  it("compliance.yml exists", () => {
-    expect(
-      keys.length,
-      "compliance.yml not found — expected at .github/workflows/compliance.yml. This is expected until Increment 7.",
-    ).toBeGreaterThan(0);
+describe("CI gate config — workflows run the canonical gate set (step-level)", () => {
+  const ci = load(CI_RAW);
+  const compliance = load(COMPLIANCE_RAW);
+
+  it("both workflow files exist", () => {
+    expect(ci, "ci.yml not found at .github/workflows/ci.yml").not.toBeNull();
+    expect(compliance, "compliance.yml not found at .github/workflows/compliance.yml").not.toBeNull();
   });
 
-  it("every REQUIRED_JOB appears in compliance.yml", () => {
-    if (keys.length === 0) return; // skip — existence check already failed
+  it("ci.yml runs every canonical hard gate (not in a comment)", () => {
+    if (!ci) return;
+    const body = stripComments(ci);
+    const missing = REQUIRED_GATE_COMMANDS.filter((cmd) => !body.includes(cmd));
+    expect(missing, `ci.yml missing gate command(s): ${missing.join(", ")}`).toEqual([]);
+  });
 
-    const yaml = WORKFLOW_FILES[keys[0]];
+  it("compliance.yml runs every canonical hard gate (parity with ci.yml, not in a comment)", () => {
+    if (!compliance) return;
+    const body = stripComments(compliance);
+    const missing = REQUIRED_GATE_COMMANDS.filter((cmd) => !body.includes(cmd));
+    expect(missing, `compliance.yml missing gate command(s) ci.yml has: ${missing.join(", ")}`).toEqual([]);
+  });
 
-    const missing = REQUIRED_JOBS.filter(
-      (job) => !yaml.includes(job),
-    );
+  it("compliance.yml runs every meta + mutation gate", () => {
+    if (!compliance) return;
+    const body = stripComments(compliance);
+    const missing = REQUIRED_COMPLIANCE_CHECKS.filter((c) => !body.includes(c));
+    expect(missing, `compliance.yml missing meta/mutation gate(s): ${missing.join(", ")}`).toEqual([]);
+  });
 
-    expect(
-      missing,
-      `Required job(s) missing from compliance.yml: ${missing.join(", ")}`,
-    ).toEqual([]);
+  it("ci.yml runs the CI-only gates", () => {
+    if (!ci) return;
+    const body = stripComments(ci);
+    const missing = CI_ONLY_COMMANDS.filter((cmd) => !body.includes(cmd));
+    expect(missing, `ci.yml missing CI-only gate(s): ${missing.join(", ")}`).toEqual([]);
   });
 });

@@ -64,6 +64,12 @@ jobs:
         # red build the instant a composition root constructs them uncovered.
         run: npm run check:adapter-coverage
 
+      - name: Architectural gate — single ACP transport (hard)
+        # Declared in package.json but never run in CI until now: no naive
+        # raw-WebSocket ACP transport may be imported under src/ (forces the
+        # durable-frame transport seam).
+        run: npm run check:single-transport
+
       - name: Architectural rules report (R2/R32/R33 — non-blocking)
         continue-on-error: true
         run: npm run check:architectural-rules

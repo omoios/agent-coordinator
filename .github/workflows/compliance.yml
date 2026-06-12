@@ -29,8 +29,6 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
-      # Gates covered by this job: typecheck, conformance, disruption,
-      # scan-secrets, bijection, architecture-boundary.
 
       - uses: actions/setup-node@v4
         with:
@@ -39,10 +37,29 @@ jobs:
 
       - run: npm ci
 
+      # Parity with ci.yml typescript-tests (the canonical gate set). Keep these
+      # two job step lists in lockstep — test/governance/gate-config.test.ts
+      # enforces it at the STEP level (a required `run:` missing = red build).
+      - name: Build acp-client (file: dep — dist is gitignored)
+        run: npm run build --prefix packages/acp-client
+
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Scan secrets
+      - name: Architecture boundary — composition root (hard)
+        run: npm run check:composition-root
+
+      - name: Node lane — bridge transport over real WebSocket (hard)
+        run: npm run test:node
+
+      - name: Architectural gate — adapter coverage (hard)
+        run: npm run check:adapter-coverage
+
+      - name: Architectural rules report (non-blocking, matches ci.yml)
+        continue-on-error: true
+        run: npm run check:architectural-rules
+
+      - name: Scan secrets (vitest + redaction)
         run: |
           npm test 2>&1 | tee /tmp/ts-test-output.txt
           test_rc=${PIPESTATUS[0]}
@@ -53,12 +70,6 @@ jobs:
           exit "$test_rc"
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
-
-      - name: Architecture boundary — composition root
-        run: npm run check:composition-root
-
-      - name: Architecture boundary — rules lint
-        run: npm run check:architectural-rules
 
   # ── Tier 2: Meta-checks (blocking) ──
 
@@ -92,6 +103,14 @@ jobs:
 
       - name: Registry bijection
         run: npx vitest run test/ports/conformance-registry.test.ts
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
+
+      - name: Conformance-suite coverage tripwire
+        # Every port has a conformance suite + every fault is covered or waived
+        # (docs/gaps-and-issues/fault-coverage-gaps.md). New/renamed/unwaived
+        # fault = red build.
+        run: npx vitest run test/ports/conformance-suite-tripwire.test.ts
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5440/agent_coordinator_test
 
