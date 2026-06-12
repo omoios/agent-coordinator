@@ -502,10 +502,12 @@ class SandboxManager:
                 "REPO_NAME": repo_name,
                 "IMAGE_BUILD_MODE": "true",
                 "SESSION_CONFIG": json.dumps({"branch": default_branch}),
-                # Explicit (the composite image also bakes these via
-                # agent_runtime_layer.env, but set here too so the build entrypoint
-                # can import sandbox_runtime regardless of env-inheritance).
-                "PYTHONPATH": "/app",
+                # Match agent_runtime_layer.env: /app (bridge code) + the uv-venv
+                # site-packages (bridge deps). Explicit here because env_vars
+                # overrides the image .env, and a bare "/app" would drop the venv
+                # site-packages -> ModuleNotFoundError: pydantic. The venv path is
+                # absent on the default base (harmless — python skips missing paths).
+                "PYTHONPATH": "/app:/opt/agent-venv/lib/python3.12/site-packages",
                 "NODE_PATH": "/usr/local/lib/node_modules:/usr/lib/node_modules",
             }
         )

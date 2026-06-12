@@ -201,58 +201,44 @@ python_image = base_image.run_commands(
 def agent_runtime_layer(img: modal.Image) -> modal.Image:
     """Layer the full agent runtime onto a CUSTOM base image (model-2 composite).
 
-    The default ``base_image`` bakes this toolchain from ``debian_slim``; a user's
-    custom ``base_image`` (a verified environment profile) starts bare, so the
-    composite build MUST install the same runtime — ``python`` (the entrypoint),
-    Node + OpenCode (the agent), and the bridge's Python deps — or a sandbox
-    spawned from the snapshot can't run (the failure we saw live:
-    ``validation.composite_build_incomplete`` + ``MODULE_NOT_FOUND`` on a bare
-    ``node:20-bookworm-slim``).
+    The default ``base_image`` bakes this toolchain from ``debian_slim``; a custom
+    ``base_image`` (a verified environment profile) starts bare, so the composite
+    build MUST install it or a sandbox spawned from the snapshot can't run.
 
-    Assumes a Debian/Ubuntu (apt) base. A non-apt base will fail the composite
-    build, which surfaces as ``composite_build_incomplete`` and the spawn falls
-    back to the default base via the image-priority chain — it never corrupts the
-    prod ``base_image``. Steps are guarded (``command -v … ||``) so a base that
-    already ships Node/Python is not disturbed.
+    Proven recipe (via a Sandbox.create probe on node:20-bookworm-slim):
+    - The runtime package requires python >=3.12, but a debian base ships 3.11
+      (pydantic 2.x then errors on typing.TypedDict). ``uv`` installs a real CPython
+      3.12; the bridge deps live in its venv; ``python`` -> that venv.
+    - The venv ``site-packages`` MUST be on ``PYTHONPATH`` explicitly: invoking the
+      venv python via the ``/usr/local/bin/python`` symlink defeats venv
+      auto-detection, so its site-packages isn't loaded otherwise.
+    - OpenCode (the agent) + Node round it out.
+
+    Assumes a Debian/Ubuntu (apt) base. A non-apt base fails the composite build,
+    which surfaces as ``composite_build_incomplete`` and the spawn falls back to the
+    default base via the image-priority chain — it never corrupts the prod base.
     """
     return (
-        img.apt_install(
-            "git",
-            "curl",
-            "ca-certificates",
-            "build-essential",
-            "python3",
-            "python3-pip",
-            "python3-venv",
-        )
+        img.apt_install("curl", "ca-certificates", "git", "build-essential")
         .run_commands(
-            # The entrypoint is launched as `python`; ensure it resolves on a base
-            # that only ships `python3`.
-            'command -v python >/dev/null 2>&1 || ln -sf "$(command -v python3)" /usr/local/bin/python',
-            # Node 22 (for OpenCode) only when the base lacks Node.
+            "curl -LsSf https://astral.sh/uv/install.sh | sh",
+            "ln -sf /root/.local/bin/uv /usr/local/bin/uv",
+            "uv venv --python 3.12 /opt/agent-venv",
+            "uv pip install --python /opt/agent-venv/bin/python "
+            "httpx websockets 'pydantic>=2.0' 'PyJWT[crypto]>=2.9.0'",
+            "ln -sf /opt/agent-venv/bin/python /usr/local/bin/python",
             "command -v node >/dev/null 2>&1 || "
             "(curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs)",
-            # Bridge/entrypoint Python deps. --break-system-packages: this is a
-            # throwaway build image (PEP 668 externally-managed base).
-            "python3 -m pip install --break-system-packages "
-            "httpx websockets 'pydantic>=2.0' 'PyJWT[crypto]>=2.9.0' uv",
-            # The agent itself (pinned, matching the default base).
             f"npm install -g opencode-ai@{OPENCODE_VERSION}",
         )
-        # Runtime env the entrypoint/agent need. PYTHONPATH=/app makes the
-        # `sandbox_runtime` symlink (below) importable — without it the entrypoint
-        # dies with ModuleNotFoundError. NODE_PATH covers both npm global roots
-        # (/usr/local for node official images, /usr/lib for debian nodesource) so
-        # opencode's plugin resolves regardless of the custom base's npm prefix.
         .env(
             {
-                "PYTHONPATH": "/app",
+                "PYTHONPATH": "/app:/opt/agent-venv/lib/python3.12/site-packages",
                 "HOME": "/root",
                 "NODE_ENV": "development",
                 "NODE_PATH": "/usr/local/lib/node_modules:/usr/lib/node_modules",
             }
         )
-        # The provider-agnostic bridge/entrypoint/tools code.
         .add_local_dir(
             str(SANDBOX_RUNTIME_DIR),
             remote_path="/app/agent_coordinator_sandbox_runtime",

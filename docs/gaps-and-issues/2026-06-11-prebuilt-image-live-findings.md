@@ -112,4 +112,29 @@ behavior is unchanged for users (composite was already null → still falls back
 - Resolve the python-3.12 constraint: require 3.12-capable custom bases, or install 3.12 (uv)
   into the composite and point `python` at it.
 
-Code committed (WIP, deployed but non-functional): see the `fix(modal)` commits on `main`.
+Code committed (WIP): see the `fix(modal)` commits on `main`.
+
+## RESOLVED 2026-06-11 — composite works end-to-end, live
+
+Cracked it with a **`Sandbox.create` probe** (build the composite + run the import in a
+sandbox = mirrors `create_build_sandbox`, no Function/`modal`-in-image artifact). The
+working recipe for `agent_runtime_layer`:
+- `uv` installs a real **CPython 3.12** (`uv venv --python 3.12 /opt/agent-venv`); the
+  bridge deps (`httpx websockets pydantic 'PyJWT[crypto]'`) install into that venv;
+  `/usr/local/bin/python` → the venv python.
+- The venv **site-packages is put on `PYTHONPATH` explicitly** (`/app:/opt/agent-venv/lib/python3.12/site-packages`):
+  invoking the venv python via the symlink defeats venv auto-detection, so its
+  site-packages isn't loaded otherwise (the long-running `No module named pydantic`).
+- **Critical second spot:** `create_build_sandbox`'s explicit `env_vars["PYTHONPATH"]`
+  OVERRIDES the image `.env`, so it must carry the venv path too (a bare `/app` there
+  silently dropped the deps even though the image was correct).
+- OpenCode (`npm i -g`) + Node round out the agent runtime.
+
+**Proven live** (`scripts/goal-state-live.ts`, deployed `open-inspect`):
+`validation.composite_built` → `provider_image_id=im-usDgVjM8TYPy7Y3Q16FAEf` → a session
+bound to the profile spawned **`from_repo_image`** (that id) → frames `… ready → token →
+execution_complete` → reply `"GOALSTATE LIVE OK"`. G3-live / G4-payload / G5 all PASS.
+
+Constraint (documented): custom bases must be **Debian/Ubuntu (apt)**; the layer installs
+its own python 3.12 so the base's python version doesn't matter. G6 (warm-vs-cold timing)
+not yet measured (driver's readyMs capture missed it; cosmetic).
