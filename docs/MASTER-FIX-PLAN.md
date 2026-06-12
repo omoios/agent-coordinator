@@ -428,7 +428,7 @@ docstrings — `scheduler/{callback,environment_validator}.py` — cosmetic, no 
 - Moving ALLOWED_ORIGINS from var to secret means dev environments may need their own `wrangler secret put ALLOWED_ORIGINS` or .dev.vars entry — document in local-setup guide.
 - The env-validator could become a maintenance burden if new secrets are added without updating the list. Mitigate with a compile-time assertion or a source-of-truth file.
 
-**WS4 PROGRESS (2026-06-12) — F2–F10 DONE; only F1 (CORS value) blocked on the chat hostname.**
+**WS4 PROGRESS (2026-06-12) — F2–F10 DONE; F1 (CORS) RESOLVED — not a live bug (chat not deployed).**
 The high-value piece — a **boot-time env validator** (`src/lib/env-validator.ts`: pure
 `validateRequiredEnv()` + `envValidationMiddleware`) — is built and mounted in `src/index.ts`
 right after tracing. Enforcement uses a **shadow/enforce flag** (`ENV_VALIDATION_ENFORCE`,
@@ -441,8 +441,8 @@ The comment documents the override. (b) **F10 asserts 503** (Service Unavailable
 misconfigured worker), not 500. (c) **F3/F4 were already done** by an earlier doc pass.
 
 **Acceptance criteria:**
-- [ ] ALLOWED_ORIGINS prod value includes the deployed chat origin — **BLOCKED: needs the packages/chat hostname** (override via `wrangler secret put ALLOWED_ORIGINS`; no code change)
-- [ ] packages/chat deployed frontend can CORS to the control plane in production — **BLOCKED on the same hostname**
+- [x] CORS posture is correct for the current state — **RESOLVED, not blocked (2026-06-12).** Investigated: the chat frontend is NOT publicly deployed (`agent-coordinator.void.app` + `chat.void.app` both 404; `packages/chat/.void/project.json` absent → not linked; `void auth whoami` → not logged in; the only `void.app` reference is the *abandoned* CP-on-Void migration hypothetical). The active flow is local chat (`localhost:5174`, `dev:real`) → prod CP, which the current `ALLOWED_ORIGINS` (`localhost:5173,5174`) already permits, and the allowlist is tested (`route.test.ts:1855-1912`: allowed-origin echo, evil-origin rejection, server-to-server, credentials). So WS4-F1's premise ("blocks every deployed frontend") is moot until a frontend is deployed.
+- [ ] When the chat IS deployed: add its origin via `wrangler secret put ALLOWED_ORIGINS "http://localhost:5173,http://localhost:5174,https://<deployed-chat-origin>"` — a secret shadows the same-named var, so **no code change and no CP code redeploy** needed. (The origin is produced by `void deploy` from `packages/chat`; requires Void login.)
 - [x] wrangler.jsonc required-secrets comment lists ENCRYPTION_KEY_PREVIOUS, AUTUMN_SECRET_KEY, GITHUB_CLONE_TOKEN (+ LITELLM_MASTER_KEY conditional)
 - [x] env.ts MODEL_GATEWAY docstring reads `"litellm" (default) | "bifrost" | "direct"` (already done)
 - [x] model-gateway README has 'The three adapters' header and DirectProviderGateway row (already done)
