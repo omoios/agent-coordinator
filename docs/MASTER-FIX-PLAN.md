@@ -241,6 +241,26 @@ PR-creation branch (needs valid App creds or a GitHub stub) — the handler is c
 can't reach that branch in CI. **STILL PENDING (security design first):** `/openai-token-refresh`
 (decrypted OAuth token) + `/children` (child-spawn subsystem).
 
+**WS2b FINAL (2026-06-12) — 3 of 4 routes resolved; `/children` is a scoped feature, not plumbing.**
+- ✅ `/media`, `/pr` — built (commit `c882c7f`).
+- ✅ `/openai-token-refresh` — built as an **honest 501 capability boundary** (commit `98aadab`).
+  VERIFIED unbackable: there is **no server-side OpenAI/ChatGPT OAuth storage** anywhere (participants
+  hold only `scm_*` GitHub tokens; model creds are gateway-minted `OPENAI_API_KEY`/`OPENAI_BASE_URL`
+  injected at spawn, session-do.ts:2427). The endpoint authenticates the sandbox and returns 501 with
+  the real reason — it never fabricates a token. Recommendation: also drop the `codex-auth` plugin from
+  the sandbox image (it's an unsupported auth model), or keep the 501 as the documented boundary.
+- ⏸ `/children` — **NOT built (needs a product decision + its own focused effort).** VERIFIED: a "child"
+  is a *full child coding session in its own Modal sandbox* (`spawn-task.js`: "runs in its own sandbox",
+  returns a `sessionId`), recursive. Real build cost: extend `handleInit`+`getSession` for parent context
+  (`parent_session_id`/`spawn_depth` columns exist, no logic); a parent-side child-tracking table (or a PG
+  `session_index.parent_session_id` migration for cross-DO listing); a cross-store PG insert + **cross-DO
+  orchestration** (parent DO creates/`__init`s/`/start`s child DOs); 4 handlers/routes; **real recursive
+  Modal-sandbox provisioning** (cost + abuse surface, and hard to test in the Workers pool since spawn hits
+  Modal). **Decision needed before building:** max spawn depth (recommend 1 — no grandchildren), per-parent
+  child cap / rate-limit, entitlement re-check on child spawn, and whether recursive agent spawning is
+  enabled in prod at all. Safe defaults: depth-cap 1, org-scoped, fresh per-child sandbox token, behind the
+  existing entitlement gate. Not shipped rushed — a half-gated recursive spawner is a cost/abuse hole.
+
 ---
 
 ## WS3 — Repo-image stack — full kill
