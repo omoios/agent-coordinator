@@ -48,12 +48,14 @@
   // `wrangler secret put <NAME>`. The deploy preflight (packages/deploy) checks
   // these are present before deploy; the boot middleware (src/lib/env-validator.ts)
   // re-checks at runtime. ALWAYS required:
-  //   BETTER_AUTH_SECRET, ENCRYPTION_KEY, GITHUB_APP_PRIVATE_KEY,
-  //   GITHUB_CLIENT_SECRET, GITHUB_WEBHOOK_SECRET, MODAL_API_SECRET, RESEND_API_KEY
+  //   BETTER_AUTH_SECRET, ENCRYPTION_KEY, GITHUB_CLIENT_SECRET, MODAL_API_SECRET,
+  //   RESEND_API_KEY
   // CONDITIONALLY required:
   //   ENCRYPTION_KEY_PREVIOUS — key-rotation fallback; set while rotating ENCRYPTION_KEY
   //   AUTUMN_SECRET_KEY       — when BILLING_ENABLED=1 (Autumn Stripe-proxy)
-  //   GITHUB_CLONE_TOKEN      — clone PAT; skip when using the GitHub App installation path
+  //   GITHUB_CLONE_TOKEN      — clone PAT; OR set the GitHub App pair below instead
+  //   GITHUB_APP_PRIVATE_KEY  — clone via the GitHub App; skip when GITHUB_CLONE_TOKEN is set
+  //   GITHUB_WEBHOOK_SECRET   — only to verify inbound GitHub webhooks (degrades gracefully)
   //   LITELLM_MASTER_KEY      — when MODEL_GATEWAY=litellm (the code default)
   // NEVER put any of these in `vars`.
   // CORS: ALLOWED_ORIGINS below must list every deployed frontend origin. The

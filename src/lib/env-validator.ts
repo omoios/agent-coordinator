@@ -21,11 +21,8 @@ const REQUIRED_KEYS = [
   "BETTER_AUTH_SECRET",
   "BETTER_AUTH_URL",
   "ENCRYPTION_KEY",
-  "GITHUB_APP_ID",
-  "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_CLIENT_ID",
   "GITHUB_CLIENT_SECRET",
-  "GITHUB_WEBHOOK_SECRET",
   "MODAL_API_SECRET",
   "MODAL_API_URL",
   "CONTROL_PLANE_URL",
@@ -56,6 +53,19 @@ export function validateRequiredEnv(env: EnvLike): string[] {
     if (env[binding] == null) missing.push(binding);
   }
 
+  // Clone credential: doSpawn needs EITHER a clone PAT (GITHUB_CLONE_TOKEN, which
+  // bypasses the App resolver, session-do.ts) OR the GitHub App pair. So the App
+  // pair is required only when no clone token is set. A deploy with neither path
+  // can't clone repos.
+  if (!isPresentString(env.GITHUB_CLONE_TOKEN)) {
+    if (!isPresentString(env.GITHUB_APP_ID)) missing.push("GITHUB_APP_ID");
+    if (!isPresentString(env.GITHUB_APP_PRIVATE_KEY)) {
+      missing.push("GITHUB_APP_PRIVATE_KEY");
+    }
+  }
+  // NOTE: GITHUB_WEBHOOK_SECRET is intentionally NOT required — inbound webhooks
+  // degrade gracefully (POST /api/webhooks/github returns 503 "not configured").
+
   // Billing on → the Autumn (Stripe-proxy) secret is required.
   if (env.BILLING_ENABLED === "1" && !isPresentString(env.AUTUMN_SECRET_KEY)) {
     missing.push("AUTUMN_SECRET_KEY");
@@ -63,9 +73,9 @@ export function validateRequiredEnv(env: EnvLike): string[] {
 
   // Model gateway: "litellm" is the code default, so an unset value means litellm
   // and needs the master key; "bifrost" needs its base URL; "direct" needs none.
-  const gateway = isPresentString(env.MODEL_GATEWAY)
-    ? (env.MODEL_GATEWAY as string)
-    : "litellm";
+  const gateway = (
+    isPresentString(env.MODEL_GATEWAY) ? (env.MODEL_GATEWAY as string) : "litellm"
+  ).toLowerCase();
   if (gateway === "litellm" && !isPresentString(env.LITELLM_MASTER_KEY)) {
     missing.push("LITELLM_MASTER_KEY");
   }
@@ -98,7 +108,9 @@ export const envValidationMiddleware: MiddlewareHandler = async (c, next) => {
       structuredLog("error", "env.misconfigured", { missing, enforce });
     }
     if (enforce && new URL(c.req.url).pathname !== "/health") {
-      return c.json({ error: "env_misconfigured", missing }, 503);
+      // Names of missing vars go to the log (operator-only), NOT the response —
+      // the 503 is pre-auth, so don't disclose which subsystem is unconfigured.
+      return c.json({ error: "env_misconfigured" }, 503);
     }
   }
 

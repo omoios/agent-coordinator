@@ -13,16 +13,16 @@ function appUnderTest() {
   return app;
 }
 
+// Fully-configured (App-pair clone path, direct gateway, billing off, no webhook).
 function fullEnv(): Record<string, unknown> {
   return {
     BETTER_AUTH_SECRET: "s",
     BETTER_AUTH_URL: "https://cp.example",
     ENCRYPTION_KEY: "k",
-    GITHUB_APP_ID: "123",
-    GITHUB_APP_PRIVATE_KEY: "pem",
     GITHUB_CLIENT_ID: "cid",
     GITHUB_CLIENT_SECRET: "csec",
-    GITHUB_WEBHOOK_SECRET: "wh",
+    GITHUB_APP_ID: "123",
+    GITHUB_APP_PRIVATE_KEY: "pem",
     MODAL_API_SECRET: "msec",
     MODAL_API_URL: "https://modal.example",
     CONTROL_PLANE_URL: "https://cp.example",
@@ -35,16 +35,17 @@ function fullEnv(): Record<string, unknown> {
 }
 
 describe("envValidationMiddleware", () => {
-  it("enforce mode + missing secret → 503 listing the missing key", async () => {
+  it("enforce mode + missing secret → 503 env_misconfigured (no var names leaked)", async () => {
     const app = appUnderTest();
     const env = { ...fullEnv(), ENV_VALIDATION_ENFORCE: "enforce" };
     delete env.MODAL_API_SECRET;
 
     const res = await app.fetch(new Request("http://x/api/sessions"), env);
     expect(res.status).toBe(503);
-    const body = (await res.json()) as { error: string; missing: string[] };
+    const body = (await res.json()) as Record<string, unknown>;
     expect(body.error).toBe("env_misconfigured");
-    expect(body.missing).toContain("MODAL_API_SECRET");
+    // the pre-auth response must NOT disclose which vars are missing
+    expect(body.missing).toBeUndefined();
   });
 
   it("enforce mode + fully configured → request passes through (200)", async () => {

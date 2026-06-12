@@ -2,18 +2,19 @@ import { describe, it, expect } from "vitest";
 import { validateRequiredEnv } from "../../src/lib/env-validator";
 
 // A fully-configured env: every always-required string present, both bindings
-// present, MODEL_GATEWAY=direct (so no gateway secret is required) and billing
-// off (so AUTUMN_SECRET_KEY is not required).
+// present, the GitHub App pair present (so the clone-credential conditional is
+// satisfied without a clone token), MODEL_GATEWAY=direct (no gateway secret
+// required), billing off (no AUTUMN_SECRET_KEY), and deliberately NO
+// GITHUB_WEBHOOK_SECRET — it is optional and must not be flagged.
 function fullEnv(): Record<string, unknown> {
   return {
     BETTER_AUTH_SECRET: "s",
     BETTER_AUTH_URL: "https://cp.example",
     ENCRYPTION_KEY: "k",
-    GITHUB_APP_ID: "123",
-    GITHUB_APP_PRIVATE_KEY: "pem",
     GITHUB_CLIENT_ID: "cid",
     GITHUB_CLIENT_SECRET: "csec",
-    GITHUB_WEBHOOK_SECRET: "wh",
+    GITHUB_APP_ID: "123",
+    GITHUB_APP_PRIVATE_KEY: "pem",
     MODAL_API_SECRET: "msec",
     MODAL_API_URL: "https://modal.example",
     CONTROL_PLANE_URL: "https://cp.example",
@@ -25,15 +26,13 @@ function fullEnv(): Record<string, unknown> {
   };
 }
 
+// Unconditionally required, regardless of clone path / gateway / billing.
 const ALWAYS_REQUIRED = [
   "BETTER_AUTH_SECRET",
   "BETTER_AUTH_URL",
   "ENCRYPTION_KEY",
-  "GITHUB_APP_ID",
-  "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_CLIENT_ID",
   "GITHUB_CLIENT_SECRET",
-  "GITHUB_WEBHOOK_SECRET",
   "MODAL_API_SECRET",
   "MODAL_API_URL",
   "CONTROL_PLANE_URL",
@@ -47,21 +46,29 @@ describe("validateRequiredEnv", () => {
     expect(validateRequiredEnv(fullEnv())).toEqual([]);
   });
 
-  it("reports every required key when the env is empty", () => {
+  it("GITHUB_WEBHOOK_SECRET is optional — a valid env omits it", () => {
+    const env = fullEnv();
+    expect(env.GITHUB_WEBHOOK_SECRET).toBeUndefined();
+    expect(validateRequiredEnv(env)).toEqual([]);
+  });
+
+  it("reports the core required keys when the env is empty", () => {
     const missing = validateRequiredEnv({});
     for (const key of ALWAYS_REQUIRED) {
       expect(missing).toContain(key);
     }
-    // empty env defaults MODEL_GATEWAY→litellm, so the master key is also reported
+    // empty env: no clone token → App pair required; gateway defaults to litellm
+    expect(missing).toContain("GITHUB_APP_ID");
+    expect(missing).toContain("GITHUB_APP_PRIVATE_KEY");
     expect(missing).toContain("LITELLM_MASTER_KEY");
+    // ...but the optional webhook secret is never reported
+    expect(missing).not.toContain("GITHUB_WEBHOOK_SECRET");
   });
 
   it.each(ALWAYS_REQUIRED)("reports %s when it alone is missing", (key) => {
     const env = fullEnv();
     delete env[key];
     const missing = validateRequiredEnv(env);
-    expect(missing).toContain(key);
-    // nothing else spuriously flagged
     expect(missing).toEqual([key]);
   });
 
@@ -69,6 +76,25 @@ describe("validateRequiredEnv", () => {
     const env = fullEnv();
     env.ENCRYPTION_KEY = "   ";
     expect(validateRequiredEnv(env)).toEqual(["ENCRYPTION_KEY"]);
+  });
+
+  describe("conditional: clone credential", () => {
+    it("requires the GitHub App pair when neither a clone token nor App keys are set", () => {
+      const env = fullEnv();
+      delete env.GITHUB_APP_ID;
+      delete env.GITHUB_APP_PRIVATE_KEY;
+      const missing = validateRequiredEnv(env);
+      expect(missing).toContain("GITHUB_APP_ID");
+      expect(missing).toContain("GITHUB_APP_PRIVATE_KEY");
+    });
+
+    it("does NOT require the App pair when GITHUB_CLONE_TOKEN is set (PAT clone path)", () => {
+      const env = fullEnv();
+      delete env.GITHUB_APP_ID;
+      delete env.GITHUB_APP_PRIVATE_KEY;
+      env.GITHUB_CLONE_TOKEN = "ghp_xxx";
+      expect(validateRequiredEnv(env)).toEqual([]);
+    });
   });
 
   describe("conditional: model gateway", () => {
@@ -85,8 +111,13 @@ describe("validateRequiredEnv", () => {
     });
 
     it("does NOT require LITELLM_MASTER_KEY when MODEL_GATEWAY=direct", () => {
-      const env = fullEnv(); // already direct
-      expect(validateRequiredEnv(env)).not.toContain("LITELLM_MASTER_KEY");
+      expect(validateRequiredEnv(fullEnv())).not.toContain("LITELLM_MASTER_KEY");
+    });
+
+    it("matches the gateway value case-insensitively (Direct === direct)", () => {
+      const env = fullEnv();
+      env.MODEL_GATEWAY = "Direct";
+      expect(validateRequiredEnv(env)).toEqual([]);
     });
 
     it("requires BIFROST_BASE_URL when MODEL_GATEWAY=bifrost", () => {
@@ -104,8 +135,7 @@ describe("validateRequiredEnv", () => {
     });
 
     it("does NOT require AUTUMN_SECRET_KEY when billing is off", () => {
-      const env = fullEnv(); // BILLING_ENABLED=0
-      expect(validateRequiredEnv(env)).not.toContain("AUTUMN_SECRET_KEY");
+      expect(validateRequiredEnv(fullEnv())).not.toContain("AUTUMN_SECRET_KEY");
     });
   });
 });

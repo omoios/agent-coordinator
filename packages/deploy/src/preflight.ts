@@ -13,16 +13,17 @@ function commandSucceeds(command: string, args: readonly string[]): boolean {
 const wranglerBin = (repoRoot: string): string =>
   join(repoRoot, "node_modules", ".bin", "wrangler");
 
-// SECRET subset of the worker's required env (mirror of REQUIRED_KEYS in
-// src/lib/env-validator.ts and the wrangler.jsonc required-secrets comment).
-// These live in the encrypted store, never in `vars`, so a deploy must confirm
-// they exist or the worker boots misconfigured. Keep the three lists in sync.
+// SECRET subset of the worker's UNCONDITIONALLY-required env (mirror of the
+// always-required REQUIRED_KEYS in src/lib/env-validator.ts and the wrangler.jsonc
+// required-secrets comment). These live in the encrypted store, never in `vars`,
+// so a deploy must confirm they exist or the worker boots misconfigured. The
+// path-conditional secrets (GITHUB_APP_PRIVATE_KEY — only without GITHUB_CLONE_TOKEN;
+// GITHUB_WEBHOOK_SECRET — optional; AUTUMN_SECRET_KEY — billing; LITELLM_MASTER_KEY
+// — gateway) are intentionally NOT preflight-checked here. Keep in sync.
 const REQUIRED_SECRETS = [
   "BETTER_AUTH_SECRET",
   "ENCRYPTION_KEY",
-  "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_CLIENT_SECRET",
-  "GITHUB_WEBHOOK_SECRET",
   "MODAL_API_SECRET",
   "RESEND_API_KEY",
 ] as const;
@@ -34,7 +35,9 @@ const REQUIRED_SECRETS = [
  * deploy on a flaky/early secret-list call. Best-effort guard, not a hard gate.
  */
 function missingControlPlaneSecrets(repoRoot: string): string[] {
-  const result = spawnSync(wranglerBin(repoRoot), ["secret", "list"], {
+  // --format json explicitly (wrangler v4 defaults to it, but pin it so a future
+  // default flip can't make this guard silently parse-fail → [] → pass).
+  const result = spawnSync(wranglerBin(repoRoot), ["secret", "list", "--format", "json"], {
     cwd: repoRoot,
     encoding: "utf8",
   });
