@@ -124,3 +124,24 @@ describe("POST /pr — create pull request", () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe("POST /openai-token-refresh — honest capability boundary", () => {
+  it("returns 501 (unsupported) for a valid sandbox token — never fabricates a token", async () => {
+    const res = await stub().fetch("http://localhost/openai-token-refresh", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    expect(res.status).toBe(501);
+    const out = (await res.json()) as { error: string; access_token?: string };
+    expect(out.error).toBe("openai_oauth_unsupported");
+    expect(out.access_token).toBeUndefined();
+  });
+
+  it("rejects an invalid bridge token (401) before disclosing anything", async () => {
+    const res = await stub().fetch("http://localhost/openai-token-refresh", {
+      method: "POST",
+      headers: { Authorization: "Bearer wrong" },
+    });
+    expect(res.status).toBe(401);
+  });
+});

@@ -386,6 +386,21 @@ export function createSessionsRouter(): Hono<{ Bindings: Bindings; Variables: Va
     return doStub.fetch(new Request("http://do/pr", c.req.raw));
   });
 
+  // OpenAI/ChatGPT OAuth token refresh (the `codex-auth` plugin). Sandbox-
+  // authenticated; the DO returns an honest capability boundary (501) — this
+  // platform uses gateway-minted model keys, not refreshable user OAuth.
+  router.post("/api/sessions/:id/openai-token-refresh", async (c) => {
+    const sessionId = c.req.param("id");
+    const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+    const repo = createSessionRepo(db);
+    const sessionRow = await repo.getOrgBySessionId(sessionId);
+    const doId = sessionRow
+      ? `${sessionRow.organizationId}:${sessionId}`
+      : `sandbox:${sessionId}`;
+    const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+    return doStub.fetch(new Request("http://do/openai-token-refresh", c.req.raw));
+  });
+
   router.get("/api/sessions", async (c) => {
     const authError = await requireAuth(c);
     if (authError) return authError;

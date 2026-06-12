@@ -895,6 +895,34 @@ export class SessionDO implements DurableObject {
     return Response.json({ error: `GitHub PR creation failed (${ghResp.status})`, detail: errText }, { status: 502 });
   }
 
+  /**
+   * OpenAI/ChatGPT OAuth token refresh (POST /api/sessions/:id/openai-token-refresh).
+   *
+   * The `codex-auth` sandbox plugin asks the control plane to refresh a user's
+   * ChatGPT-subscription OAuth token. This platform does NOT use that auth model:
+   * model credentials are **gateway-minted keys** injected at spawn (`OPENAI_API_KEY`
+   * + `OPENAI_BASE_URL`, see doSpawn) — there is no stored user OpenAI OAuth token to
+   * refresh. So this is an honest, authenticated capability boundary (501), not a
+   * stub: it never fabricates a token, and it names the real reason so the tool
+   * surfaces it instead of a silent 404. (If ChatGPT-OAuth is ever supported, this
+   * is where the per-participant decrypt + provider refresh would live.)
+   */
+  private async handleOpenAiTokenRefresh(request: Request): Promise<Response> {
+    if (!(await this.verifySandboxAuth(request))) {
+      return Response.json({ error: "Invalid token" }, { status: 401 });
+    }
+    return Response.json(
+      {
+        error: "openai_oauth_unsupported",
+        message:
+          "ChatGPT/OpenAI OAuth token refresh is not supported: this platform injects " +
+          "gateway-minted model credentials (OPENAI_API_KEY/OPENAI_BASE_URL) at spawn and " +
+          "stores no refreshable user OAuth token.",
+      },
+      { status: 501 },
+    );
+  }
+
   private handleAck(event: Record<string, unknown>): void {
     const ackId = event.ackId as string | undefined;
     if (ackId) {
@@ -1412,6 +1440,9 @@ export class SessionDO implements DurableObject {
           }
           if (segments.length === 1 && segments[0] === "pr") {
             return this.handlePr(request);
+          }
+          if (segments.length === 1 && segments[0] === "openai-token-refresh") {
+            return this.handleOpenAiTokenRefresh(request);
           }
           if (segments.length === 1 && segments[0] === "smoke-test") {
             return this.handleSmokeTest(request);
