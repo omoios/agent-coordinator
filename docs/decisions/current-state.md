@@ -5,6 +5,8 @@
 >
 > 🛠️ **The active fix backlog is [`docs/MASTER-FIX-PLAN.md`](../MASTER-FIX-PLAN.md)** (8 grounded workstreams from the 2026-06-12 doc-rot + infra-reality audits). Read it before infra/cleanup work.
 >
+> **Executed 2026-06-12 (post-audit cuts on `main`):** killed the dead repo-image stack + **removed D1 entirely** (Postgres-via-Hyperdrive only; SQLite stays inside DOs) — WS3+WS1 (`3a4a692`); CI gate parity + the conformance/fault-coverage tripwire — WS5 (`cbec281`); **Void abandoned for the control plane** (chat-only; entry stays `src/index.ts`) — WS6.
+>
 > **Since the 2026-06-07 snapshot below, these landed on `main`** (verified by
 > `npm run verify:claims`, report `docs/handoff/claim-evidence-2026-06-12.md`): S6 ACP
 > agent path (real OpenCode via ACP), the god-object decomposition (SessionDO → `src/do/session/*`,

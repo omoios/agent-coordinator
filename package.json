@@ -25,7 +25,6 @@
     "env:verify": "bash dev.sh verify",
     "auth:generate": "npx @better-auth/cli generate --output src/db/auth-schema.ts",
     "void:prepare": "void prepare",
-    "void:build": "void build",
     "typecheck": "void prepare && tsc --noEmit",
     "check:composition-root": "node scripts/check-composition-root.ts",
     "check:architectural-rules": "node scripts/check-architectural-rules.ts",

@@ -1,6 +1,6 @@
 # Void Route Inventory — the real HTTP surface of `src/index.ts`
 
-**Status:** reference / correction. **Date:** 2026-06-04.
+**Status:** reference / correction. **Date:** 2026-06-04. **⛔ Void CP migration ABANDONED 2026-06-12 (WS6)** — this inventory of `src/index.ts`'s HTTP surface stays a useful reference, but the routes will NOT be moved to Void file-routing (entry stays `src/index.ts`; `routes/*` use additive-mount). See `docs/MASTER-FIX-PLAN.md` WS6.
 
 ## Why this exists
 

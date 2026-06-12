@@ -1,5 +1,7 @@
 # Void Migration Plan — Incremental Framework Transition (FADES)
 
+> **⛔ ARCHIVED 2026-06-12 — Void migration for the control plane was ABANDONED (WS6).** Void's generated entry cannot re-export the custom Durable Object classes (`SessionDO`, `OrgEventsDO`) that `wrangler main` requires, so the entry stays `src/index.ts` and `routes/*` use the additive-mount pattern (`void/handler`). Kept here for history only; do not execute. Chat (`packages/chat`) remains on Void. See `docs/MASTER-FIX-PLAN.md` WS6 + `AGENTS.md` § Void framework.
+
 **FADES**: This plan follows the **F**ramework **A**doption **D**ecomposition **E**xecution **S**equence — a structured approach to migrating an existing codebase to a new framework without disrupting ongoing work. Each phase is an isolated step with its own worktree, verification criteria, and rollback path.
 
 ## TL;DR

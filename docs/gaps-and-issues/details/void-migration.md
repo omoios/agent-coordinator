@@ -1,5 +1,7 @@
 # Void Migration Status — Phases 2–7 with Route Priorities
 
+> **⛔ ARCHIVED 2026-06-12 — Void CP migration abandoned (WS6).** The control-plane entry-switch is blocked by Void's custom-DO re-export limitation; `src/index.ts` stays the entry and `routes/*` use additive-mount. The route inventory below remains a useful reference for `src/index.ts` route composition, but the migration itself will not proceed. See `docs/MASTER-FIX-PLAN.md` WS6.
+
 **Parent**: [2026 void-migration (barely started)](../gaps-and-issues.md#2026-void-migration)
 
 **Last updated**: 2026-06-04

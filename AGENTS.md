@@ -136,29 +136,17 @@ Canonical target look = **`.sisyphus/design-reference/`** (port verbatim): `Thre
 
 ## Void framework
 
-This project is migrating from raw Hono-on-Workers to **[Void](https://void.cloud)** (a fullstack Vite plugin + CF deploy platform). Plan + phases: `.sisyphus/plans/void-migration-plan.md`. **Current phase: 0 — Workflow Integration** (config only). Phases: 0 workflow → 1 package migrations (chat already on Void) → 2 routes (`src/index.ts` → `routes/`) → 3 D1 (`c.env.DB` → `void/db`) → 4 SessionDO HTTP surface → 5 env/types → 6–7 deploy decision.
+Void is used by **`packages/chat` only** (SSR SPA, no custom Durable Objects — deploys via `npx void deploy`). For the **control plane the Void entry-switch was ABANDONED 2026-06-12** (WS6): Void's generated entry can't re-export the custom DO classes (`SessionDO`, `OrgEventsDO`) that `wrangler main` requires, so the entry stays `src/index.ts`. Instead `routes/*` use the **additive-mount pattern** — `defineHandler` files from the lightweight `void/handler` subpath, imported into the Hono app and mounted via `app.get(...)` (`src/index.ts:29-39` mounts `routes/api/runs/*`, `routes/{index,health,docs,openapi.json}`, `routes/api/config`). `void/handler` bundles cleanly in Workers; the full `void` entry (pulls vite/node) does NOT.
 
-**Principles**: new CF packages use Void from day one; existing code migrates one architectural layer at a time in an isolated git worktree, verified before merge; prefer `void/db|kv|queues|ai` over raw `c.env.*`. **Key fact: `defineHandler(c)` receives a standard Hono `Context`** — all `hono/*` and `@hono/*` packages, auth resolvers, streaming, and response helpers transfer unchanged; only the export pattern differs (`export const GET = defineHandler(...)` vs `app.get(...)`).
+**Key fact: `defineHandler(c)` receives a standard Hono `Context`** — `hono/*`/`@hono/*` packages, auth resolvers, streaming, and response helpers transfer unchanged; only the export differs (`export const GET = defineHandler(...)` vs `app.get(...)`).
 
 ```ts
-import { defineHandler } from 'void';
-import { db } from 'void/db';
-export const GET  = defineHandler(async (c) => ({ data: 'automatic JSON' }));
-export const POST = defineHandler.withValidator({ body: schema })(async (c, { body }) => {
-  await db.insert(table).values(body); return { ok: true };
-});
+import { defineHandler } from "void/handler";
+export const GET  = defineHandler(async (c) => ({ data: "automatic JSON" }));
+export const POST = defineHandler.withValidator({ body: schema })(async (c, { body }) => ({ ok: true }));
 ```
 
-| File-routing | Purpose | | Binding import | Auto-provisions |
-|---|---|---|---|---|
-| `routes/api/…`, `[param].ts`, `[...catch].ts` | API + dynamic/catch-all | | `void/db` | D1 (typed Drizzle) |
-| `pages/` (`.tsx` + `.server.ts`) | SSR pages + loader/action | | `void/kv` | KV (typed JSON) |
-| `middleware/` | `defineMiddleware` | | `void/storage` | R2 (`put/get/delete`) |
-| `crons/` | `export const cron='0 * * * *'` + `defineScheduled` | | `void/ai` | Workers AI + BYOK |
-| `queues/` | `defineQueue<{…}>` | | `void/queues` | Queue producer |
-| `routes/*.ws.ts` | `defineRoom`/`defineWebSocket` (DOs) | | `void/env` | schema-validated env |
-
-CLI: `void init | deploy | db generate|push|migrate | secret put | mcp`. Env: declare every key in root `env.ts` via `defineEnv({...})` from `void/env`; read via `import { env } from "void/env"`; `VITE_*` prefix exposes to client. `void prepare` regenerates `.void/*.d.ts` (run in CI before typecheck). Rewrites/redirects: `void.json` `routing.*` or `public/_redirects`; dynamic via `c.rewrite()` in middleware. Logs: route app errors through `import { logger } from "void/log"` (`.error/.warn/.info`) or `console.*` so Cloudflare Tail / `void project logs` see them. **Full API**: `node_modules/void/docs/`, the `void` skill, or the Void MCP (`list_pages`, `get_page`, `search_docs`). When adding CF services, prefer Void code-as-infrastructure over manual wrangler config.
+`npm run void:prepare` (`void prepare`) regenerates `.void/*.d.ts` and is required before `tsc` (the `typecheck` script runs it first); keep the generated `.void/` dir. There is **no `void:build`** for the CP (removed — the entry is `src/index.ts`, deployed via wrangler). The guard `test/node/void-cp-abandoned.test.ts` keeps the dead `routes/middleware/` scaffold from returning and locks the DO re-export. Rationale: `docs/MASTER-FIX-PLAN.md` WS6 + the archived `.sisyphus/plans/void-migration-plan.md`.
 
 ## Known gaps / remaining work
 
@@ -169,7 +157,7 @@ Grounded in the code, prioritized. (See `.sisyphus/plans/server-modernization-pl
 - **Repo-image cron + D1 removed (2026-06-12)** — the dead repo-image stack and the vestigial D1 binding/migrations were deleted (merged WS3+WS1 cut); a `test/node/no-d1.test.ts` tripwire fails the build on any D1 reintroduction.
 - **`/api/usage` EXISTS** (previously listed missing) — `agent_runs` roll-up served from `src/index.ts`; `settings/usage` + `settings/models` show real data with an API key.
 - **OpenAPI/SDK not schema-first** — routes are hand-written Hono; `src/openapi.ts` (699 lines) is dead/unserved; no Zod→OpenAPI generation (Modernization Phases 1–2).
-- **Void migration barely started** — only `routes/{index,health,api/config,health/db}.ts`; the 2700-line `src/index.ts` Hono app is still the entry (`wrangler main`). Phases 2–7 of the Void plan unstarted.
+- **Void abandoned for the control plane (2026-06-12)** — entry stays `src/index.ts` (~720 lines); `routes/*` use additive-mount via `void/handler`. Void's inability to re-export custom DOs blocks the entry-switch (WS6); a `test/node/void-cp-abandoned.test.ts` guard prevents regression. Chat stays on Void.
 - **GitHub OAuth real-data flow** — unblocked by the pg pool fix but unverified; needs a real sign-in at `http://localhost:5174`. Until then `/account` + `/repos` have no live data locally.
 - **Design-pack slices** (`.claude/skills/`: governing-agent-runs, agent-run-contract, provider-adapter-contract, tenant-data-boundary, environment-profiles) are checklists + starter artifacts, **not wired into the build**.
 - **E2E / browser-test harness is in place.** `packages/chat` has Playwright E2E (`packages/chat/e2e/`, mock mode, `npm run test:e2e`), Vitest-4 browser mode + visual regression (`npm run test:browser`), and a generated-spec tool at `tools/test-gen/` (`npm run test-gen -- smoke|capture|gen ...`; `npm run test-gen:setup` to install). **GOTCHA:** the app is Void-SSR'd, so a Playwright test must wait for hydration before interacting (`packages/chat/e2e/hydration.ts`) — a click/type before hydration is a silent no-op (NOT a trusted-event incompatibility).
@@ -205,6 +193,6 @@ Source decisions are recovered in `docs/design/architecture-retrospective/` (the
 - `docs/design/sandboxes-and-snapshots/` — the design behind the hexagonal cutover (`decoupled-architecture.md` = keystone; `testability.md` = contract test blueprint; `port-catalog.md` = 15-port inventory with conformance registry).
 - `docs/design/coding-agent-seam/current-reality-and-flake-catalog.md` — **load-bearing for S6**: 10 silent-degradation flakes in the OpenCode SSE bridge, each with validated fix direction.
 - `docs/cutover-guide/` — interactive web dashboard showing sprint status, architecture map, data flow, code map, and failure modes. `cd docs/cutover-guide && npm run dev`.
-- `.sisyphus/plans/void-migration-plan.md` — full Void migration plan.
+- `.sisyphus/plans/void-migration-plan.md` — ARCHIVED Void migration plan (control plane abandoned; chat-only).
 - `packages/*/README.md` + `packages/*/DEVIATIONS.md` — Modal/sandbox specifics + the upstream rename.
 - `node_modules/void/docs/` — full Void API.
