@@ -30,6 +30,7 @@ self-testing fakes (BlobStore is the only port at 100%).
 | **IngressTrigger** | jsonpath-gate-miss | low — only applies to GitHubWebhookIngress (unbuilt) |
 | **TransportChannel** | fatal-handshake | low — covered for SandboxBridge, not the channel itself |
 | **SandboxBridge** | buffer-overflow | low |
+| **SecretsManager** | secret-expired | low — secret-missing/revoked-but-cached/cross-tenant-read are covered |
 | **BlobStore** | — | ✅ fully covered |
 
 ## How to close a gap

@@ -14,11 +14,11 @@ describe("modalEndpointUrl", () => {
     expect(modalEndpointUrl(base, "api_sandbox_lifecycle")).toBe(
       "https://kivo360--open-inspect-api-sandbox-lifecycle.modal.run",
     );
-    expect(modalEndpointUrl(base, "api_build_repo_image")).toBe(
-      "https://kivo360--open-inspect-api-build-repo-image.modal.run",
+    expect(modalEndpointUrl(base, "api_validate_environment")).toBe(
+      "https://kivo360--open-inspect-api-validate-environment.modal.run",
     );
-    expect(modalEndpointUrl(base, "api_delete_image")).toBe(
-      "https://kivo360--open-inspect-api-delete-image.modal.run",
+    expect(modalEndpointUrl(base, "api_snapshot_sandbox")).toBe(
+      "https://kivo360--open-inspect-api-snapshot-sandbox.modal.run",
     );
     expect(modalEndpointUrl(base, "api_health")).toBe(
       "https://kivo360--open-inspect-api-health.modal.run",

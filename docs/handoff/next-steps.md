@@ -117,7 +117,7 @@ The full hosted-coding-agent pipeline works **end-to-end in production**:
   confirmed-correct key regardless).
 
 ## Deferred (low priority)
-- Void migration phases 2–7 (routes already modular; payoff blocked until the Void entry-switch is unblocked).
+- ~~Void migration phases 2–7~~ — **ABANDONED for the control plane 2026-06-12 (WS6)**: Void can't re-export custom DOs; the entry-switch is permanently blocked, not merely deferred. Void kept for `packages/chat`.
 - Schema-first OpenAPI/SDK.
 - S8 cutover flip (delete the inline Modal path; `SANDBOX_RUNTIME` flags gate the swap).
 

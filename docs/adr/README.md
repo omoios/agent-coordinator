@@ -11,5 +11,5 @@ orthogonal, still-accepted decision).
   [`docs/decisions/adr/0009-run-store-and-data-boundary.md`](../decisions/adr/0009-run-store-and-data-boundary.md)**.
 
 New ADRs go in `docs/decisions/adr/` and get a row in
-[`docs/decisions/decision-log.md`](../decisions/decision-log.md). `scripts/verify-doc-claims.ts`
+[`docs/decisions/decision-log.md`](../decisions/decision-log.md). `test/node/doc-claims.test.ts`
 fails the build if an ADR number is ever reused across registries.

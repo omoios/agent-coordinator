@@ -383,9 +383,9 @@ unique constraint idempotently, or formalize "clone, don't replay" for provision
 
 ---
 
-### 2026 void-migration — Void migration barely started
+### 2026 void-migration — ABANDONED for the control plane (2026-06-12, WS6)
 
-**🟡 PARTIAL** — Group-A routes (`/openapi.json`, `/docs`) + CORS/correlation/auth middleware done; residual = phases 2–7 (~41 routes) + the `src/index.ts`→`routes/` entry switch. Multi-week roadmap (`.sisyphus/plans/void-migration-plan.md`; handoff §3).
+**⛔ ABANDONED (CP); Void kept for `packages/chat`.** Void's generated entry can't re-export the custom DOs (`SessionDO`, `OrgEventsDO`) that `wrangler main` needs, so the entry stays `src/index.ts` and `routes/*` use the additive-mount pattern (`void/handler`). The ported `routes/middleware/*` (CORS/correlation/auth) were **deleted** as dead/drifted (commit `5293e23`); the live middleware is the `app.use("*")` blocks in `src/index.ts`. See `docs/MASTER-FIX-PLAN.md` WS6 + `AGENTS.md` § Void framework.
 
 **Files**: `routes/` — 7 routes migrated (index, health, health/db, api/config,
 api/runs index, api/runs/[id], api/runs/[id]/approval)
