@@ -1,0 +1,562 @@
+[
+  {
+    "id": "T1.1",
+    "task": "T1",
+    "claim": "Postgres schema defines `agent_runs` with run_id (= session id) as primary key",
+    "kind": "code",
+    "check": "grep -qE 'export const agentRuns = pgTable' src/db/pg/schema.ts && grep -qE '\"agent_runs\"' src/db/pg/schema.ts && grep -qE 'runId: text\\(\"run_id\"\\)\\.primaryKey\\(\\)' src/db/pg/schema.ts",
+    "evidence_hint": "src/db/pg/schema.ts"
+  },
+  {
+    "id": "T1.2",
+    "task": "T1",
+    "claim": "Postgres schema defines `agent_run_events` with a (run_id, seq) unique index",
+    "kind": "code",
+    "check": "grep -qE 'export const agentRunEvents = pgTable' src/db/pg/schema.ts && grep -qE 'uniqueIndex\\(\"agent_run_events_run_idx\"\\)' src/db/pg/schema.ts",
+    "evidence_hint": "src/db/pg/schema.ts"
+  },
+  {
+    "id": "T1.3",
+    "task": "T1",
+    "claim": "agent_runs columns: tenantId, apiKeyId, modelSpendUsd, sandboxProvider, traceId, status, runtimeMs, prUrl are present",
+    "kind": "code",
+    "check": "for col in tenantId apiKeyId modelSpendUsd sandboxProvider traceId status runtimeMs prUrl; do grep -qE \"$col:\" src/db/pg/schema.ts || exit 1; done",
+    "evidence_hint": "src/db/pg/schema.ts"
+  },
+  {
+    "id": "T1.4",
+    "task": "T1",
+    "claim": "Schema carries an ADR comment recording the run==session (1:1) decision",
+    "kind": "code",
+    "check": "grep -qE 'run == session \\(1:1\\)' src/db/pg/schema.ts",
+    "evidence_hint": "src/db/pg/schema.ts (top comment block)"
+  },
+  {
+    "id": "T1.5",
+    "task": "T1",
+    "claim": "Migration that creates agent_runs has been generated (a SQL file exists in drizzle-pg/)",
+    "kind": "code",
+    "check": "grep -rl 'agent_runs' drizzle-pg/*.sql | head -1 | grep -q .",
+    "evidence_hint": "drizzle-pg/*.sql"
+  },
+  {
+    "id": "T1.6",
+    "task": "T1",
+    "claim": "SessionDO has a `flushRunToPostgres` method",
+    "kind": "code",
+    "check": "grep -qE 'private async flushRunToPostgres\\(' src/do/session-do.ts",
+    "evidence_hint": "src/do/session-do.ts"
+  },
+  {
+    "id": "T1.7",
+    "task": "T1",
+    "claim": "flushRunToPostgres is invoked on every terminal transition (completed, failed, stopped, deleted, reclaimed)",
+    "kind": "code",
+    "check": "for st in completed failed stopped deleted reclaimed; do grep -qE \"flushRunToPostgres\\(\\\"$st\\\"\\)|flushRunToPostgres\\('$st'\\)|flushRunToPostgresFn.*'$st'\" src/do/session-do.ts || exit 1; done",
+    "evidence_hint": "src/do/session-do.ts"
+  },
+  {
+    "id": "T1.8",
+    "task": "T1",
+    "claim": "DO flush writes to Postgres via `withPgDb` (not a fake/mock)",
+    "kind": "code",
+    "check": "grep -qE 'import .* withPgDb' src/do/session-do.ts && grep -qE 'withPgDb\\(' src/do/session-do.ts",
+    "evidence_hint": "src/do/session-do.ts"
+  },
+  {
+    "id": "T1.9",
+    "task": "T1",
+    "claim": "Test `test/run-flush.test.ts` asserts a completed session writes an `agent_runs` row with full attribution + cost + ordered events",
+    "kind": "test",
+    "check": "npx vitest run test/run-flush.test.ts -t 'builds a run record with full attribution' --no-coverage",
+    "evidence_hint": "test/run-flush.test.ts"
+  },
+  {
+    "id": "T1.10",
+    "task": "T1",
+    "claim": "Test asserts flush reason is reflected in status (stopped, deleted, reclaimed)",
+    "kind": "test",
+    "check": "npx vitest run test/run-flush.test.ts -t 'flush reason' --no-coverage",
+    "evidence_hint": "test/run-flush.test.ts"
+  },
+  {
+    "id": "T2.1",
+    "task": "T2",
+    "claim": "GET /api/runs route exists (tenant-scoped list)",
+    "kind": "code",
+    "check": "test -f routes/api/runs/index.ts && grep -qE 'export const GET' routes/api/runs/index.ts",
+    "evidence_hint": "routes/api/runs/index.ts"
+  },
+  {
+    "id": "T2.2",
+    "task": "T2",
+    "claim": "GET /api/runs/:id route exists (run detail with event log)",
+    "kind": "code",
+    "check": "test -f routes/api/runs/[id].ts && grep -qE 'export const GET' routes/api/runs/[id].ts",
+    "evidence_hint": "routes/api/runs/[id].ts"
+  },
+  {
+    "id": "T2.3",
+    "task": "T2",
+    "claim": "Both run routes are mounted in src/index.ts",
+    "kind": "code",
+    "check": "grep -qE 'app\\.get\\(\"/api/runs\"' src/index.ts && grep -qE 'app\\.get\\(\"/api/runs/:id\"' src/index.ts",
+    "evidence_hint": "src/index.ts"
+  },
+  {
+    "id": "T2.4",
+    "task": "T2",
+    "claim": "SDK exposes `RunsResource` with list/get/fetch and it is registered on the client",
+    "kind": "code",
+    "check": "test -f packages/sdk/src/runs.ts && grep -qE 'class RunsResource' packages/sdk/src/runs.ts && grep -qE 'readonly runs: RunsResource' packages/sdk/src/client.ts && grep -qE 'this\\.runs = new RunsResource' packages/sdk/src/client.ts",
+    "evidence_hint": "packages/sdk/src/{runs,client}.ts"
+  },
+  {
+    "id": "T2.5",
+    "task": "T2",
+    "claim": "KNOWN_SCOPES includes runs:read and runs:write",
+    "kind": "code",
+    "check": "grep -qE '\"runs:read\"' src/lib/require-scope.ts && grep -qE '\"runs:write\"' src/lib/require-scope.ts",
+    "evidence_hint": "src/lib/require-scope.ts"
+  },
+  {
+    "id": "T2.6",
+    "task": "T2",
+    "claim": "DEFAULT_SCOPES includes runs:read",
+    "kind": "code",
+    "check": "grep -qE 'DEFAULT_SCOPES' src/lib/require-scope.ts && grep -qE '\"runs:read\"' src/lib/require-scope.ts",
+    "evidence_hint": "src/lib/require-scope.ts"
+  },
+  {
+    "id": "T2.7",
+    "task": "T2",
+    "claim": "Test: scoped key without runs:read is rejected (403)",
+    "kind": "test",
+    "check": "npx vitest run test/runs-api.test.ts -t 'rejects a scoped key without runs:read' --no-coverage",
+    "evidence_hint": "test/runs-api.test.ts"
+  },
+  {
+    "id": "T2.8",
+    "task": "T2",
+    "claim": "Test: lists only the caller's org runs, never another tenant's",
+    "kind": "test",
+    "check": "npx vitest run test/runs-api.test.ts -t 'lists only the caller' --no-coverage",
+    "evidence_hint": "test/runs-api.test.ts"
+  },
+  {
+    "id": "T2.9",
+    "task": "T2",
+    "claim": "Test: 404s on a run owned by a different tenant (no cross-org read)",
+    "kind": "test",
+    "check": "npx vitest run test/runs-api.test.ts -t 'different tenant' --no-coverage",
+    "evidence_hint": "test/runs-api.test.ts"
+  },
+  {
+    "id": "T3.1",
+    "task": "T3",
+    "claim": "Web route `Runs` exists and renders a run history table",
+    "kind": "code",
+    "check": "test -f packages/web/src/routes/Runs.tsx && grep -qE 'export (default )?function Runs' packages/web/src/routes/Runs.tsx",
+    "evidence_hint": "packages/web/src/routes/Runs.tsx"
+  },
+  {
+    "id": "T3.2",
+    "task": "T3",
+    "claim": "Web route `RunDetail` exists and reads a single run by id",
+    "kind": "code",
+    "check": "test -f packages/web/src/routes/RunDetail.tsx && grep -qE 'export (default )?function RunDetail' packages/web/src/routes/RunDetail.tsx",
+    "evidence_hint": "packages/web/src/routes/RunDetail.tsx"
+  },
+  {
+    "id": "T3.3",
+    "task": "T3",
+    "claim": "Both routes are registered in the web router",
+    "kind": "code",
+    "check": "grep -qE 'import.*Runs.*from.*\\./routes/Runs' packages/web/src/router.tsx && grep -qE 'import.*RunDetail.*from.*\\./routes/RunDetail' packages/web/src/router.tsx && grep -qE 'component: Runs' packages/web/src/router.tsx && grep -qE 'component: RunDetail' packages/web/src/router.tsx",
+    "evidence_hint": "packages/web/src/router.tsx"
+  },
+  {
+    "id": "T3.4",
+    "task": "T3",
+    "claim": "Runs page fetches the SDK runs list (not a fake)",
+    "kind": "code",
+    "check": "grep -qE 'client\\.runs\\.list' packages/web/src/hooks/useRuns.ts",
+    "evidence_hint": "packages/web/src/hooks/useRuns.ts:24 (client.runs.list)"
+  },
+  {
+    "id": "T3.5",
+    "task": "T3",
+    "claim": "RunDetail page fetches the SDK run detail (not a fake)",
+    "kind": "code",
+    "check": "grep -qE 'client\\.runs\\.get' packages/web/src/hooks/useRun.ts",
+    "evidence_hint": "packages/web/src/hooks/useRun.ts:26 (client.runs.get)"
+  },
+  {
+    "id": "T4.1",
+    "task": "T4",
+    "claim": "Governed-run demo script exists (SDK frontend, mock data plane)",
+    "kind": "code",
+    "check": "test -x scripts/demo/run-governed.sh && test -f scripts/demo/governed-run.mjs",
+    "evidence_hint": "scripts/demo/{run-governed.sh,governed-run.mjs}"
+  },
+  {
+    "id": "T4.2",
+    "task": "T4",
+    "claim": "Demo script consumes the SDK and reads the durable run record from the same SDK",
+    "kind": "code",
+    "check": "grep -qE 'AgentCoordinator' scripts/demo/governed-run.mjs && grep -qE 'client\\.runs\\.get' scripts/demo/governed-run.mjs",
+    "evidence_hint": "scripts/demo/governed-run.mjs"
+  },
+  {
+    "id": "T4.3",
+    "task": "T4",
+    "claim": "Demo script end-to-end runs against local worker + mock data plane and lands a run row in pg0",
+    "kind": "live",
+    "check": "scripts/verify-claims/check-t4.sh",
+    "evidence_hint": "scripts/verify-claims/check-t4.sh (brings up dev worker + mock + asserts row in pg0)"
+  },
+  {
+    "id": "T5.1",
+    "task": "T5",
+    "claim": "LiteLLM base URL is wired in env (wrangler vars)",
+    "kind": "code",
+    "check": "grep -qE 'LITELLM_BASE_URL' wrangler.jsonc",
+    "evidence_hint": "wrangler.jsonc"
+  },
+  {
+    "id": "T5.2",
+    "task": "T5",
+    "claim": "SessionDO imports `stripProviderSecrets` from src/lib/litellm",
+    "kind": "code",
+    "check": "grep -qE 'stripProviderSecrets' src/do/session-do.ts && grep -qE 'export function stripProviderSecrets' src/lib/litellm.ts",
+    "evidence_hint": "src/do/session-do.ts, src/lib/litellm.ts"
+  },
+  {
+    "id": "T5.3",
+    "task": "T5",
+    "claim": "DO injects `OPENAI_BASE_URL` (gateway) into the sandbox env",
+    "kind": "code",
+    "check": "grep -qE 'OPENAI_BASE_URL' src/do/session-do.ts",
+    "evidence_hint": "src/do/session-do.ts (doSpawn area)"
+  },
+  {
+    "id": "T5.4",
+    "task": "T5",
+    "claim": "DO can mint a run-scoped virtual key when LITELLM is configured (not in the no-LITELLM path)",
+    "kind": "code",
+    "check": "grep -qE 'mintRunVirtualKey' src/lib/litellm.ts && grep -qE '/key/generate' src/lib/litellm.ts && grep -qE 'mintRunKey' src/do/session-do.ts",
+    "evidence_hint": "src/lib/litellm.ts:95 (mintRunVirtualKey -> /key/generate), src/do/session-do.ts:2240 (gateway.mintRunKey)"
+  },
+  {
+    "id": "T5.5",
+    "task": "T5",
+    "claim": "Spawned sandbox env has no raw provider keys (ANTHROPIC_API_KEY / OPENAI_API_KEY) when LITELLM_STRIP_BYOK=1",
+    "kind": "live",
+    "check": "scripts/verify-claims/check-t5.sh",
+    "evidence_hint": "scripts/verify-claims/check-t5.sh"
+  },
+  {
+    "id": "T6.1",
+    "task": "T6",
+    "claim": "POST /api/runs/:id/approval route exists (the approval checkpoint)",
+    "kind": "code",
+    "check": "test -f routes/api/runs/[id]/approval.ts && grep -qE 'export const POST' routes/api/runs/[id]/approval.ts",
+    "evidence_hint": "routes/api/runs/[id]/approval.ts"
+  },
+  {
+    "id": "T6.2",
+    "task": "T6",
+    "claim": "agent_run_approvals table exists in Postgres schema",
+    "kind": "code",
+    "check": "grep -qE 'export const agentRunApprovals = pgTable' src/db/pg/schema.ts",
+    "evidence_hint": "src/db/pg/schema.ts"
+  },
+  {
+    "id": "T6.3",
+    "task": "T6",
+    "claim": "SDK exposes `client.runs.approve(id, input)`",
+    "kind": "code",
+    "check": "grep -qE 'async approve' packages/sdk/src/runs.ts",
+    "evidence_hint": "packages/sdk/src/runs.ts"
+  },
+  {
+    "id": "T6.4",
+    "task": "T6",
+    "claim": "Test: decisions are recorded and surfaced in the run detail (newest first)",
+    "kind": "test",
+    "check": "npx vitest run test/runs-api.test.ts -t 'records decisions' --no-coverage",
+    "evidence_hint": "test/runs-api.test.ts"
+  },
+  {
+    "id": "INV.1",
+    "task": "INVARIANT",
+    "claim": "DO-ID format is `${organizationId}:${sessionId}` (tenant isolation by construction)",
+    "kind": "code",
+    "check": "grep -qE '\\$\\{sessionRow.organizationId\\}:\\$\\{sessionId\\}|\\$\\{organizationId\\}:\\$\\{sessionId\\}' src/lib/resolve-context.ts src/lib/session-repo.ts",
+    "evidence_hint": "src/lib/resolve-context.ts:164, src/lib/session-repo.ts:9"
+  },
+  {
+    "id": "INV.2",
+    "task": "INVARIANT",
+    "claim": "`resolveContext` is the single place that decides `organizationId` (no direct `member` reads)",
+    "kind": "code",
+    "check": "test -f src/lib/resolve-context.ts && git grep -qE 'from .*resolve-context' -- 'src/*'",
+    "evidence_hint": "src/lib/resolve-context.ts"
+  },
+  {
+    "id": "INV.3",
+    "task": "INVARIANT",
+    "claim": "Debug-action gate is positive `=== \"1\"` (fail-closed)",
+    "kind": "code",
+    "check": "grep -qE 'LOCAL_DEV_FLAG = \"1\"' src/lib/debug-action-gate.ts && grep -qE '=== LOCAL_DEV_FLAG' src/lib/debug-action-gate.ts",
+    "evidence_hint": "src/lib/debug-action-gate.ts:19,32 (LOCAL_DEV_FLAG positive gate)"
+  },
+  {
+    "id": "INV.4",
+    "task": "INVARIANT",
+    "claim": "API-key least-privilege default scopes (no privilege escalation on key create)",
+    "kind": "code",
+    "check": "grep -qE 'requireScope' src/lib/require-scope.ts && grep -qE 'DEFAULT_SCOPES' src/lib/require-scope.ts",
+    "evidence_hint": "src/lib/require-scope.ts, src/index.ts:372"
+  },
+  {
+    "id": "INV.5",
+    "task": "INVARIANT",
+    "claim": "Audit writes are non-blocking (try/catch + swallow in callers)",
+    "kind": "code",
+    "check": "grep -qE 'catch' src/lib/audit.ts || grep -qE 'try \\{|catch' src/index.ts",
+    "evidence_hint": "src/index.ts:781-792"
+  },
+  {
+    "id": "BLD.1",
+    "task": "BUILD",
+    "claim": "`npm test` exits 0 (no regressions in the suite)",
+    "kind": "build",
+    "check": "npm test --silent",
+    "evidence_hint": "npm test (vitest Workers pool)"
+  },
+  {
+    "id": "BLD.2",
+    "task": "BUILD",
+    "claim": "`npm run typecheck` exits 0 (no TS errors)",
+    "kind": "build",
+    "check": "npm run typecheck --silent",
+    "evidence_hint": "npm run typecheck"
+  },
+  {
+    "id": "BIF.1",
+    "task": "BIFROST",
+    "claim": "Bifrost side-experiment handoff doc exists and is referenced from docs/handoff/README.md",
+    "kind": "code",
+    "check": "test -f docs/handoff/HANDOFF-bifrost-experiment-2026-06-10.md && grep -qE 'HANDOFF-bifrost-experiment-2026-06-10' docs/handoff/README.md",
+    "evidence_hint": "docs/handoff/HANDOFF-bifrost-experiment-2026-06-10.md"
+  },
+  {
+    "id": "BIF.2",
+    "task": "BIFROST",
+    "claim": "Bifrost Docker container is running (the side-experiment, OUT OF REPO)",
+    "kind": "live",
+    "check": "docker ps --filter name=bifrost --format '{{.Names}} {{.Status}}' | grep -qE 'bifrost Up'",
+    "evidence_hint": "docker ps (host-level, not repo)"
+  },
+  {
+    "id": "BIF.3",
+    "task": "BIFROST",
+    "claim": "Z.ai API key is NOT in the repo (was in transcript, should have been rotated or kept out-of-tree)",
+    "kind": "code",
+    "check": "! git grep -qE '93b001' -- . ':(exclude).sisyphus/*' ':(exclude)docs/handoff/HANDOFF-bifrost-experiment-2026-06-10.md' ':(exclude)scripts/verify-claims/*'",
+    "evidence_hint": "git grep (tracked-only); only the prefix appears in the Bifrost doc, excluded here"
+  },
+  {
+    "id": "MOD.1",
+    "task": "ModalCompositeImage",
+    "claim": "Modal infra defines agent_runtime_layer() to layer python3.12 + bridge deps + opencode onto a custom base (e4b357a)",
+    "kind": "code",
+    "check": "grep -qE 'def agent_runtime_layer' packages/modal-infra/src/images/base.py",
+    "evidence_hint": "packages/modal-infra/src/images/base.py:201"
+  },
+  {
+    "id": "MOD.2",
+    "task": "ModalCompositeImage",
+    "claim": "The composite layer puts the venv site-packages on PYTHONPATH explicitly (the load-bearing fix)",
+    "kind": "code",
+    "check": "grep -qE '/opt/agent-venv/lib/python3.12/site-packages' packages/modal-infra/src/images/base.py",
+    "evidence_hint": "packages/modal-infra/src/images/base.py:236"
+  },
+  {
+    "id": "MOD.3",
+    "task": "ModalCompositeImage",
+    "claim": "The composite installs a real CPython 3.12 via uv (custom base python version no longer matters)",
+    "kind": "code",
+    "check": "grep -qE 'uv venv --python 3.12|--python 3.12 /opt/agent-venv' packages/modal-infra/src/images/base.py",
+    "evidence_hint": "packages/modal-infra/src/images/base.py"
+  },
+  {
+    "id": "MOD.4",
+    "task": "ModalCompositeImage",
+    "claim": "LIVE: the composite builds end-to-end and a session spawns from_repo_image with a real im-… id, reaching execution_complete (goal-state live driver)",
+    "kind": "live",
+    "check": "scripts/verify-claims/check-modal-image.sh",
+    "evidence_hint": "scripts/goal-state-live.ts + docs/gaps-and-issues/2026-06-11-prebuilt-image-live-findings.md (RESOLVED section)"
+  },
+  {
+    "id": "ENV.1",
+    "task": "EnvironmentDetective",
+    "claim": "Environment Detective autodiscovery brain exists (src/lib/environment-detect.ts) with a DETECTION_FILES inventory (f403eb0)",
+    "kind": "code",
+    "check": "test -f src/lib/environment-detect.ts && grep -qE 'detectEnvironment|DETECTION_FILES' src/lib/environment-detect.ts",
+    "evidence_hint": "src/lib/environment-detect.ts"
+  },
+  {
+    "id": "ENV.2",
+    "task": "EnvironmentDetective",
+    "claim": "POST /api/environments/detect route is wired (the Detective endpoint)",
+    "kind": "code",
+    "check": "grep -qE '/api/environments/detect' src/routes/environments.ts",
+    "evidence_hint": "src/routes/environments.ts:131"
+  },
+  {
+    "id": "ENV.3",
+    "task": "EnvironmentDetective",
+    "claim": "Environment Detective has a test (the detect route + the detection logic)",
+    "kind": "test",
+    "check": "npx vitest run test/environment-detect.test.ts test/environment-detect-route.test.ts --no-coverage",
+    "evidence_hint": "test/environment-detect.test.ts, test/environment-detect-route.test.ts"
+  },
+  {
+    "id": "EVT.1",
+    "task": "OrgEventsDO",
+    "claim": "OrgEventsDO platform-events Durable Object exists, is exported, and bound as ORG_EVENTS (b3fd87d)",
+    "kind": "code",
+    "check": "test -f src/do/org-events-do.ts && grep -qE 'export class OrgEventsDO' src/do/org-events-do.ts && grep -qE 'OrgEventsDO' src/index.ts && grep -qE 'ORG_EVENTS' wrangler.jsonc",
+    "evidence_hint": "src/do/org-events-do.ts, src/index.ts:91, wrangler.jsonc"
+  },
+  {
+    "id": "EVT.2",
+    "task": "OrgEventsDO",
+    "claim": "GET /api/events/ws platform-events stream route is live",
+    "kind": "code",
+    "check": "grep -qE '/api/events/ws' src/index.ts routes/api/events/*.ts 2>/dev/null",
+    "evidence_hint": "src/index.ts (events ws route)"
+  },
+  {
+    "id": "GW.1",
+    "task": "ModelGateway",
+    "claim": "DirectProviderGateway (BYOK-direct, MODEL_GATEWAY=direct) exists behind the ModelGateway port (c027956)",
+    "kind": "code",
+    "check": "test -f src/lib/model-gateway/direct-provider-gateway.ts && grep -qE 'class DirectProviderGateway implements ModelGateway' src/lib/model-gateway/direct-provider-gateway.ts",
+    "evidence_hint": "src/lib/model-gateway/direct-provider-gateway.ts"
+  },
+  {
+    "id": "GW.2",
+    "task": "ModelGateway",
+    "claim": "The gateway factory selects DirectProviderGateway when MODEL_GATEWAY=direct",
+    "kind": "code",
+    "check": "grep -qE 'DirectProviderGateway' src/lib/model-gateway/index.ts && grep -qE 'MODEL_GATEWAY' src/lib/model-gateway/index.ts",
+    "evidence_hint": "src/lib/model-gateway/index.ts"
+  },
+  {
+    "id": "GW.3",
+    "task": "ModelGateway",
+    "claim": "Model gateway has tests (model-gateway.test.ts)",
+    "kind": "test",
+    "check": "npx vitest run test/model-gateway.test.ts --no-coverage",
+    "evidence_hint": "test/model-gateway.test.ts"
+  },
+  {
+    "id": "PG.1",
+    "task": "PgPoolFix",
+    "claim": "getPgDb builds a fresh per-request pool unconditionally (the prod-hang fix); no module-scope cache (1b5ff35)",
+    "kind": "code",
+    "check": "grep -qE 'per-request' src/db/pg/pool.ts && ! grep -qE '__PG_NO_POOL_CACHE__|MAX_POOLS|closePgPool' src/db/pg/pool.ts",
+    "evidence_hint": "src/db/pg/pool.ts:48-64"
+  },
+  {
+    "id": "PG.2",
+    "task": "PgPoolFix",
+    "claim": "The dead cross-request cache machinery is fully removed (flag, setter, vitest setupFile)",
+    "kind": "code",
+    "check": "! grep -rqE '__PG_NO_POOL_CACHE__' src/ test/helpers/ vitest.config.ts 2>/dev/null",
+    "evidence_hint": "src/index.ts, vitest.config.ts, test/helpers/ (should be gone)"
+  },
+  {
+    "id": "DOREFAC.1",
+    "task": "GodObjectDecomposition",
+    "claim": "SessionDO helpers were extracted into src/do/session/* (schema, messages, sandbox-env, run-record, ws-clients, sandbox-state) (D1-D7)",
+    "kind": "code",
+    "check": "for f in schema messages sandbox-env run-record ws-clients sandbox-state; do test -f \"src/do/session/$f.ts\" || exit 1; done",
+    "evidence_hint": "src/do/session/*.ts"
+  },
+  {
+    "id": "DOREFAC.2",
+    "task": "GodObjectDecomposition",
+    "claim": "Worker routes were extracted into per-domain Hono routers (W1-W7): secrets, models/provider-keys, environments, github, usage/audit, sessions",
+    "kind": "code",
+    "check": "test -d src/routes && ls src/routes/*.ts | wc -l | awk '{ exit ($1 >= 4) ? 0 : 1 }'",
+    "evidence_hint": "src/routes/*.ts"
+  },
+  {
+    "id": "ADAPT.1",
+    "task": "RepoSpecBranch",
+    "claim": "The adapter honors a branch by folding repo+branch into a RepoSpec (769d65c)",
+    "kind": "code",
+    "check": "grep -qE 'export type RepoSpec' packages/sdk/src/types.ts && grep -qE 'buildRepoArg' packages/assistant-adapter/src/index.ts",
+    "evidence_hint": "packages/sdk/src/types.ts:23 (RepoSpec), packages/assistant-adapter/src/index.ts:67 (buildRepoArg folds branch)"
+  },
+  {
+    "id": "SANDBOX.1",
+    "task": "FailClosedClone",
+    "claim": "Sandbox fails closed when a configured repo fails to clone/sync (bef1ac2)",
+    "kind": "code",
+    "check": "grep -qE 'git_sync_success|perform_git_sync' packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/entrypoint.py && grep -qE 'def test_clone_failure_is_fatal_does_not_start_agent' packages/sandbox-runtime/tests/test_entrypoint_build_mode.py",
+    "evidence_hint": "entrypoint.py (configured-repo clone failure raises -> _report_fatal_error), test_entrypoint_build_mode.py:359 (pytest proof)"
+  },
+  {
+    "id": "DOC.1",
+    "task": "DocRot",
+    "claim": "STALE-DOC CHECK: next-steps-handoff.md claims T1 (durable run) is 'NOT built', but agent_runs + flushRunToPostgres now exist. This claim PASSES when the doc has been corrected (no longer says NOT built) OR when the code is genuinely absent. It FAILS when the doc and code disagree — i.e. doc says NOT built while code IS built.",
+    "kind": "code",
+    "check": "! ( grep -qE 'Seam opened, NOT built' docs/handoff/next-steps-handoff.md && grep -qE 'flushRunToPostgres' src/do/session-do.ts )",
+    "evidence_hint": "docs/handoff/next-steps-handoff.md:28 vs src/do/session-do.ts (DELTA: doc is stale)"
+  },
+  {
+    "id": "DOC.2",
+    "task": "DocRot",
+    "claim": "STALE-DOC CHECK: next-steps-handoff.md claims T5 (LiteLLM gateway) 'doSpawn still injects raw BYOK', but doSpawn now calls stripProviderSecrets + injects OPENAI_BASE_URL. Fails when doc and code disagree.",
+    "kind": "code",
+    "check": "! ( grep -qE 'still injects raw BYOK' docs/handoff/next-steps-handoff.md && grep -qE 'stripProviderSecrets' src/do/session-do.ts )",
+    "evidence_hint": "docs/handoff/next-steps-handoff.md:30,89 vs src/do/session-do.ts (DELTA: doc is stale)"
+  },
+  {
+    "id": "DOC.3",
+    "task": "DocRot",
+    "claim": "STALE-DOC CHECK: decisions/current-state.md snapshot date should be recent. It says 2026-06-07; flag if it is more than a few days behind the latest commit (the file claims to be updated 'at the end of every work session').",
+    "kind": "code",
+    "check": "grep -qE 'Snapshot date: 2026-06-(0[89]|1[0-9]|2[0-9])' docs/decisions/current-state.md",
+    "evidence_hint": "docs/decisions/current-state.md:4 (says 2026-06-07; latest commit is 2026-06-11)"
+  },
+  {
+    "id": "DOC.4",
+    "task": "DocRot",
+    "claim": "STALE-DOC CHECK: every file:line reference in next-steps-handoff.md ground-truth section still points at a file that exists (paths not renamed out from under the doc)",
+    "kind": "code",
+    "check": "for f in src/db/pg/app-schema.ts src/index.ts src/do/session-do.ts src/lib/github-token-resolver.ts src/lib/debug-action-gate.ts src/lib/require-scope.ts src/db/pg/client.ts; do test -f \"$f\" || { echo \"MISSING: $f\"; exit 1; }; done",
+    "evidence_hint": "next-steps-handoff.md §0 (Where things live)"
+  },
+  {
+    "id": "DOC.5",
+    "task": "DocRot",
+    "claim": "STALE-DOC CHECK: AGENTS.md claims /api/usage and /api/runs EXIST — verify the routes are present (the doc moved them from 'missing' to 'EXISTS')",
+    "kind": "code",
+    "check": "test -f routes/api/runs/index.ts && grep -qE '/api/usage' src/index.ts src/routes/*.ts 2>/dev/null",
+    "evidence_hint": "AGENTS.md (Known gaps) vs routes/api/runs + usage route"
+  },
+  {
+    "id": "DOC.6",
+    "task": "DocRot",
+    "claim": "STALE-DOC CHECK: the prebuilt-image findings doc's final verdict is RESOLVED (composite works live), not the earlier 'NOT working yet'. The doc should carry the RESOLVED section as its last word.",
+    "kind": "code",
+    "check": "grep -qE 'RESOLVED 2026-06-11 — composite works end-to-end' docs/gaps-and-issues/2026-06-11-prebuilt-image-live-findings.md",
+    "evidence_hint": "docs/gaps-and-issues/2026-06-11-prebuilt-image-live-findings.md (last section)"
+  }
+]

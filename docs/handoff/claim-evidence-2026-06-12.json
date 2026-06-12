@@ -1,0 +1,577 @@
+{
+  "generated": "2026-06-12T14:51:17Z",
+  "branch": "main",
+  "commit": "e4b357a",
+  "tiers": {
+    "live": false,
+    "build": true
+  },
+  "counts": {
+    "pass": 66,
+    "fail": 0,
+    "skip": 4,
+    "total": 70
+  },
+  "results": [
+    {
+      "id": "T1.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Postgres schema defines `agent_runs` with run_id (= session id) as primary key",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T1.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Postgres schema defines `agent_run_events` with a (run_id, seq) unique index",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T1.3",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "agent_runs columns: tenantId, apiKeyId, modelSpendUsd, sandboxProvider, traceId, status, runtimeMs, prUrl are present",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T1.4",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Schema carries an ADR comment recording the run==session (1:1) decision",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T1.5",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Migration that creates agent_runs has been generated (a SQL file exists in drizzle-pg/)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T1.6",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "SessionDO has a `flushRunToPostgres` method",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T1.7",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "flushRunToPostgres is invoked on every terminal transition (completed, failed, stopped, deleted, reclaimed)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T1.8",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "DO flush writes to Postgres via `withPgDb` (not a fake/mock)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T1.9",
+      "status": "PASS",
+      "kind": "test",
+      "claim": "Test `test/run-flush.test.ts` asserts a completed session writes an `agent_runs` row with full attribution + cost + ordered events",
+      "evidence": "   Duration  3.02s (transform 289ms, setup 0ms, collect 2.01s, tests 213ms, environment 0ms, prepare 90ms)\n\n[vpw:debug] Shutting down runtimes...",
+      "note": ""
+    },
+    {
+      "id": "T1.10",
+      "status": "PASS",
+      "kind": "test",
+      "claim": "Test asserts flush reason is reflected in status (stopped, deleted, reclaimed)",
+      "evidence": "   Duration  2.62s (transform 377ms, setup 0ms, collect 1.85s, tests 11ms, environment 0ms, prepare 84ms)\n\n[vpw:debug] Shutting down runtimes...",
+      "note": ""
+    },
+    {
+      "id": "T2.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "GET /api/runs route exists (tenant-scoped list)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T2.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "GET /api/runs/:id route exists (run detail with event log)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T2.3",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Both run routes are mounted in src/index.ts",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T2.4",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "SDK exposes `RunsResource` with list/get/fetch and it is registered on the client",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T2.5",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "KNOWN_SCOPES includes runs:read and runs:write",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T2.6",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "DEFAULT_SCOPES includes runs:read",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T2.7",
+      "status": "PASS",
+      "kind": "test",
+      "claim": "Test: scoped key without runs:read is rejected (403)",
+      "evidence": "   Duration  3.17s (transform 340ms, setup 0ms, collect 2.08s, tests 345ms, environment 0ms, prepare 103ms)\n\n[vpw:debug] Shutting down runtimes...",
+      "note": ""
+    },
+    {
+      "id": "T2.8",
+      "status": "PASS",
+      "kind": "test",
+      "claim": "Test: lists only the caller's org runs, never another tenant's",
+      "evidence": "   Duration  2.82s (transform 329ms, setup 0ms, collect 1.79s, tests 263ms, environment 0ms, prepare 100ms)\n\n[vpw:debug] Shutting down runtimes...",
+      "note": ""
+    },
+    {
+      "id": "T2.9",
+      "status": "PASS",
+      "kind": "test",
+      "claim": "Test: 404s on a run owned by a different tenant (no cross-org read)",
+      "evidence": "   Duration  2.87s (transform 323ms, setup 0ms, collect 1.86s, tests 254ms, environment 0ms, prepare 94ms)\n\n[vpw:debug] Shutting down runtimes...",
+      "note": ""
+    },
+    {
+      "id": "T3.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Web route `Runs` exists and renders a run history table",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T3.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Web route `RunDetail` exists and reads a single run by id",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T3.3",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Both routes are registered in the web router",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T3.4",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Runs page fetches the SDK runs list (not a fake)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T3.5",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "RunDetail page fetches the SDK run detail (not a fake)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T4.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Governed-run demo script exists (SDK frontend, mock data plane)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T4.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Demo script consumes the SDK and reads the durable run record from the same SDK",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T4.3",
+      "status": "SKIP",
+      "kind": "live",
+      "claim": "Demo script end-to-end runs against local worker + mock data plane and lands a run row in pg0",
+      "evidence": "",
+      "note": "live tier not enabled (re-run with --live)"
+    },
+    {
+      "id": "T5.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "LiteLLM base URL is wired in env (wrangler vars)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T5.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "SessionDO imports `stripProviderSecrets` from src/lib/litellm",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T5.3",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "DO injects `OPENAI_BASE_URL` (gateway) into the sandbox env",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T5.4",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "DO can mint a run-scoped virtual key when LITELLM is configured (not in the no-LITELLM path)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T5.5",
+      "status": "SKIP",
+      "kind": "live",
+      "claim": "Spawned sandbox env has no raw provider keys (ANTHROPIC_API_KEY / OPENAI_API_KEY) when LITELLM_STRIP_BYOK=1",
+      "evidence": "",
+      "note": "live tier not enabled (re-run with --live)"
+    },
+    {
+      "id": "T6.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "POST /api/runs/:id/approval route exists (the approval checkpoint)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T6.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "agent_run_approvals table exists in Postgres schema",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T6.3",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "SDK exposes `client.runs.approve(id, input)`",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "T6.4",
+      "status": "PASS",
+      "kind": "test",
+      "claim": "Test: decisions are recorded and surfaced in the run detail (newest first)",
+      "evidence": "   Duration  2.91s (transform 371ms, setup 0ms, collect 1.93s, tests 272ms, environment 0ms, prepare 80ms)\n\n[vpw:debug] Shutting down runtimes...",
+      "note": ""
+    },
+    {
+      "id": "INV.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "DO-ID format is `${organizationId}:${sessionId}` (tenant isolation by construction)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "INV.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "`resolveContext` is the single place that decides `organizationId` (no direct `member` reads)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "INV.3",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Debug-action gate is positive `=== \"1\"` (fail-closed)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "INV.4",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "API-key least-privilege default scopes (no privilege escalation on key create)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "INV.5",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Audit writes are non-blocking (try/catch + swallow in callers)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "BLD.1",
+      "status": "PASS",
+      "kind": "build",
+      "claim": "`npm test` exits 0 (no regressions in the suite)",
+      "evidence": "   Duration  143.82s (transform 1.10s, setup 0ms, collect 17.35s, tests 124.92s, environment 0ms, prepare 94ms)\n\n[vpw:debug] Shutting down runtimes...",
+      "note": ""
+    },
+    {
+      "id": "BLD.2",
+      "status": "PASS",
+      "kind": "build",
+      "claim": "`npm run typecheck` exits 0 (no TS errors)",
+      "evidence": "├───────────────────────╯\n│\n└  Project codegen is ready.",
+      "note": ""
+    },
+    {
+      "id": "BIF.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Bifrost side-experiment handoff doc exists and is referenced from docs/handoff/README.md",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "BIF.2",
+      "status": "SKIP",
+      "kind": "live",
+      "claim": "Bifrost Docker container is running (the side-experiment, OUT OF REPO)",
+      "evidence": "",
+      "note": "live tier not enabled (re-run with --live)"
+    },
+    {
+      "id": "BIF.3",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Z.ai API key is NOT in the repo (was in transcript, should have been rotated or kept out-of-tree)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "MOD.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Modal infra defines agent_runtime_layer() to layer python3.12 + bridge deps + opencode onto a custom base (e4b357a)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "MOD.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "The composite layer puts the venv site-packages on PYTHONPATH explicitly (the load-bearing fix)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "MOD.3",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "The composite installs a real CPython 3.12 via uv (custom base python version no longer matters)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "MOD.4",
+      "status": "SKIP",
+      "kind": "live",
+      "claim": "LIVE: the composite builds end-to-end and a session spawns from_repo_image with a real im-… id, reaching execution_complete (goal-state live driver)",
+      "evidence": "",
+      "note": "live tier not enabled (re-run with --live)"
+    },
+    {
+      "id": "ENV.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Environment Detective autodiscovery brain exists (src/lib/environment-detect.ts) with a DETECTION_FILES inventory (f403eb0)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "ENV.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "POST /api/environments/detect route is wired (the Detective endpoint)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "ENV.3",
+      "status": "PASS",
+      "kind": "test",
+      "claim": "Environment Detective has a test (the detect route + the detection logic)",
+      "evidence": "   Duration  3.35s (transform 288ms, setup 0ms, collect 2.01s, tests 555ms, environment 0ms, prepare 94ms)\n\n[vpw:debug] Shutting down runtimes...",
+      "note": ""
+    },
+    {
+      "id": "EVT.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "OrgEventsDO platform-events Durable Object exists, is exported, and bound as ORG_EVENTS (b3fd87d)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "EVT.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "GET /api/events/ws platform-events stream route is live",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "GW.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "DirectProviderGateway (BYOK-direct, MODEL_GATEWAY=direct) exists behind the ModelGateway port (c027956)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "GW.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "The gateway factory selects DirectProviderGateway when MODEL_GATEWAY=direct",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "GW.3",
+      "status": "PASS",
+      "kind": "test",
+      "claim": "Model gateway has tests (model-gateway.test.ts)",
+      "evidence": "   Duration  751ms (transform 44ms, setup 0ms, collect 49ms, tests 5ms, environment 0ms, prepare 83ms)\n\n[vpw:debug] Shutting down runtimes...",
+      "note": ""
+    },
+    {
+      "id": "PG.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "getPgDb builds a fresh per-request pool unconditionally (the prod-hang fix); no module-scope cache (1b5ff35)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "PG.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "The dead cross-request cache machinery is fully removed (flag, setter, vitest setupFile)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "DOREFAC.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "SessionDO helpers were extracted into src/do/session/* (schema, messages, sandbox-env, run-record, ws-clients, sandbox-state) (D1-D7)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "DOREFAC.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Worker routes were extracted into per-domain Hono routers (W1-W7): secrets, models/provider-keys, environments, github, usage/audit, sessions",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "ADAPT.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "The adapter honors a branch by folding repo+branch into a RepoSpec (769d65c)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "SANDBOX.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "Sandbox fails closed when a configured repo fails to clone/sync (bef1ac2)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "DOC.1",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "STALE-DOC CHECK: next-steps-handoff.md claims T1 (durable run) is 'NOT built', but agent_runs + flushRunToPostgres now exist. This claim PASSES when the doc has been corrected (no longer says NOT built) OR when the code is genuinely absent. It FAILS when the doc and code disagree — i.e. doc says NOT built while code IS built.",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "DOC.2",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "STALE-DOC CHECK: next-steps-handoff.md claims T5 (LiteLLM gateway) 'doSpawn still injects raw BYOK', but doSpawn now calls stripProviderSecrets + injects OPENAI_BASE_URL. Fails when doc and code disagree.",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "DOC.3",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "STALE-DOC CHECK: decisions/current-state.md snapshot date should be recent. It says 2026-06-07; flag if it is more than a few days behind the latest commit (the file claims to be updated 'at the end of every work session').",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "DOC.4",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "STALE-DOC CHECK: every file:line reference in next-steps-handoff.md ground-truth section still points at a file that exists (paths not renamed out from under the doc)",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "DOC.5",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "STALE-DOC CHECK: AGENTS.md claims /api/usage and /api/runs EXIST — verify the routes are present (the doc moved them from 'missing' to 'EXISTS')",
+      "evidence": "",
+      "note": ""
+    },
+    {
+      "id": "DOC.6",
+      "status": "PASS",
+      "kind": "code",
+      "claim": "STALE-DOC CHECK: the prebuilt-image findings doc's final verdict is RESOLVED (composite works live), not the earlier 'NOT working yet'. The doc should carry the RESOLVED section as its last word.",
+      "evidence": "",
+      "note": ""
+    }
+  ]
+}

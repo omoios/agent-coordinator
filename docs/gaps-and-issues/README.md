@@ -5,6 +5,8 @@
 > subsystem and marked with the year they were first recorded. Resolved entries move
 > to the resolved section with a date.
 
+> 🛠️ **The 2026-06-12 audits + the consolidated fix backlog live in [`../MASTER-FIX-PLAN.md`](../MASTER-FIX-PLAN.md)** (8 grounded workstreams) and `2026-06-12-{doc-rot,infra-reality}-audit.md` in this directory.
+
 ## How to use
 
 Each entry starts with the year and a short problem label. When a gap is resolved,

@@ -5,6 +5,12 @@ task spine** (T1→T6) — using subagent fan-out *within* tasks and for researc
 the Execution playbook below). Each task below is self-contained, leaves the app working
 and demoable, and ends at a clean stopping point so you can pause between tasks.
 
+> **SUPERSEDED 2026-06-12.** This is a point-in-time plan written 2026-06-02. T1–T5 have
+> since landed on `main` (durable runs, Run History API+SDK+page, the governed-run demo, and
+> the LiteLLM/BYOK-strip gateway path). For current truth see `docs/decisions/current-state.md`
+> and the evidence report `docs/handoff/claim-evidence-2026-06-12.md` (`npm run verify:claims`).
+> The status cells below are annotated **(landed since)** where reality has moved past them.
+
 Goal driving the order: **make the governance layer visible** so the platform can be
 demoed to contracting prospects. The live coding agent already works (Tiers 1–2, and
 Tier 3 spawn/stream/trace); the differentiator the design pack is organized around —
@@ -25,9 +31,9 @@ recommended slices:
 | 1 | GitHub org→repo entitlement | missing (cross-tenant write-token path) | **Done** (shadow/enforce); `isRepoEntitled`, `github_installation`/`installation_repository`, Setup+webhook, cache keyed by `installationId` | — |
 | 2 | Prod debug gate + secret audit | fragile gate; unaudited | **Done**; `=== "1"` gate, `SECRET_*`/`INSTALLATION_*`/`ENTITLEMENT_DENIED` audited, `?action=state` redacts token hash | — |
 | 3 | API-key scopes + rate limit | none; rate-limit off; never-expire | **Mostly done**; taxonomy + AND-subset guard, least-priv defaults, no escalation, rate-limit on, 90-day expiry | open: per-key `allowed_repos`/budget/concurrency |
-| 4 | Durable run record (Postgres) | no Postgres | **Seam opened, NOT built** (Neon+Hyperdrive proven but only a `setup_check` table; runs still live/die in DO SQLite) | **T1** |
-| 5 | Run History page | absent | **Not started** (SDK still sessions+secrets+auth) | **T2 + T3** |
-| 6 | LiteLLM gateway + virtual keys | raw BYOK injected | **Seam opened, NOT wired** (env + dev stack + mint in verify path only; `doSpawn` still injects raw BYOK) | **T5** |
+| 4 | Durable run record (Postgres) | no Postgres | **Done (landed since)** — `agent_runs`+`agent_run_events` in `src/db/pg/schema.ts`; `flushRunToPostgres` flushes on every terminal transition | ~~T1~~ |
+| 5 | Run History page | absent | **Done (landed since)** — `GET /api/runs(/:id)`, SDK `client.runs`, web `Runs`/`RunDetail` pages | ~~T2 + T3~~ |
+| 6 | LiteLLM gateway + virtual keys | raw BYOK injected | **Wired (landed since)** — `doSpawn` mints a run-scoped key + injects `OPENAI_BASE_URL`; `stripProviderSecrets` removes raw BYOK when `LITELLM_STRIP_BYOK=1` | ~~T5~~ |
 | 7 | SandboxProvider adapter | missing | **Not started** (Modal hardwired) | later |
 
 New since the review: `packages/devtools` (local pg+LiteLLM), `packages/deploy`
@@ -66,7 +72,7 @@ Since the architecture review (`docs/design/agent-architecture-review/`, written
 this work) the **security/governance core landed**. Do **not** re-do these:
 
 - **GitHub org→repo entitlement** — done (shadow/enforce). `isRepoEntitled`, tables
-  `github_installation` + `installation_repository` (`src/db/app-schema.ts:122,157`),
+  `github_installation` + `installation_repository` (`src/db/pg/app-schema.ts`),
   Setup-URL binding + webhook (`src/index.ts:1354,1488`), checked at create *and* spawn
   (`src/do/session-do.ts:1484`), token cache now keyed by `installationId`
   (`src/lib/github-token-resolver.ts:150`). Toggle: `ENTITLEMENT_ENFORCE` (default shadow).
@@ -80,21 +86,21 @@ this work) the **security/governance core landed**. Do **not** re-do these:
 
 Seams opened but **NOT yet load-bearing** (this is where the remaining gap is):
 
-- **Postgres** — decided (Neon + Hyperdrive). Pipeline proven end-to-end but **empty**:
-  `src/db/pg/client.ts`, `drizzle-pg/` holds only a `setup_check` seed table, `/health/db`
-  probe, local stack via `npm run acdev` (`packages/devtools`). **No `agent_runs` tables;
-  runs still live and die in per-DO SQLite.**
-- **LiteLLM gateway** — env wired (`LITELLM_BASE_URL`/`LITELLM_MASTER_KEY`,
-  `src/index.ts:53`) + local stack + virtual-key mint in the *verify* path only.
-  **`doSpawn` still injects raw BYOK provider keys** into the sandbox
-  (`src/do/session-do.ts:1494-1534`). No per-run virtual key, no signed run contract.
+- **Postgres** — decided (Neon + Hyperdrive). **(landed since)** `agent_runs`/`agent_run_events`/
+  `agent_run_approvals` now exist (`src/db/pg/schema.ts`); `flushRunToPostgres`
+  (`src/do/session/run-record.ts`) flushes the run on every terminal transition. Runs no
+  longer die with the DO.
+- **LiteLLM gateway** — env wired (`LITELLM_BASE_URL`/`LITELLM_MASTER_KEY`).
+  **(landed since)** `doSpawn` mints a run-scoped virtual key via `gateway.mintRunKey()`
+  (`src/lib/litellm.ts:mintRunVirtualKey` → `/key/generate`) and injects `OPENAI_BASE_URL`;
+  `stripProviderSecrets` removes raw provider keys when `LITELLM_STRIP_BYOK=1`.
 
-Still absent: durable run record, Run History / Diff-PR / Agent-Rules / Init pages,
-SandboxProvider adapter, evals/approvals.
+Still open (per the live evidence report): per-key `allowed_repos`/budget/concurrency,
+Diff-PR/Agent-Rules/Init pages, the Modal→SandboxProvider cloud swap, evals.
 
 ### Where things live
 - Control plane Worker: `src/index.ts` (routes), `src/do/session-do.ts` (per-session DO).
-- D1 (app metadata): `src/db/app-schema.ts` → `session_index`, `audit_log`,
+- D1 (app metadata): `src/db/pg/app-schema.ts` → `session_index`, `audit_log`,
   `tenant_secret`, `provider_usage`, `github_installation`, `installation_repository`.
 - Postgres (authoritative metadata, the new home for runs): `src/db/pg/{client,schema}.ts`,
   migrations in `drizzle-pg/`.

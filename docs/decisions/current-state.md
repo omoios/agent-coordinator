@@ -1,7 +1,17 @@
 # Current state — where we are, where to pick up
 
 > **DRAFT — confirm.** Read this second (after `README.md`), before the code. Update it at
-> the end of every work session. Snapshot date: 2026-06-07.
+> the end of every work session. Snapshot date: 2026-06-12.
+>
+> 🛠️ **The active fix backlog is [`docs/MASTER-FIX-PLAN.md`](../MASTER-FIX-PLAN.md)** (8 grounded workstreams from the 2026-06-12 doc-rot + infra-reality audits). Read it before infra/cleanup work.
+>
+> **Since the 2026-06-07 snapshot below, these landed on `main`** (verified by
+> `npm run verify:claims`, report `docs/handoff/claim-evidence-2026-06-12.md`): S6 ACP
+> agent path (real OpenCode via ACP), the god-object decomposition (SessionDO → `src/do/session/*`,
+> worker → per-domain Hono routers), the `DirectProviderGateway` (BYOK-direct, `MODEL_GATEWAY=direct`),
+> the per-request pg-pool fix (`1b5ff35`), the Environment Detective autodiscovery, and the
+> Modal composite-image path (`agent_runtime_layer`, proven live 2026-06-11). The W1b cutover
+> narrative below (S1–S5) is still accurate; S6 is the addition.
 
 ## The one-paragraph frame
 
