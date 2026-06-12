@@ -357,6 +357,35 @@ export function createSessionsRouter(): Hono<{ Bindings: Bindings; Variables: Va
     });
   });
 
+  // Sandbox media upload (the `upload-media` tool). Sandbox-authenticated: the DO
+  // verifies the bridge token hash. Forwards the raw multipart body to the DO,
+  // which stores it as a session artifact. Routed like /sandbox-error.
+  router.post("/api/sessions/:id/media", async (c) => {
+    const sessionId = c.req.param("id");
+    const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+    const repo = createSessionRepo(db);
+    const sessionRow = await repo.getOrgBySessionId(sessionId);
+    const doId = sessionRow
+      ? `${sessionRow.organizationId}:${sessionId}`
+      : `sandbox:${sessionId}`;
+    const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+    return doStub.fetch(new Request("http://do/media", c.req.raw));
+  });
+
+  // Create a GitHub PR (the `create-pull-request` tool). Sandbox-authenticated;
+  // the DO opens the PR via the session's GitHub App installation token.
+  router.post("/api/sessions/:id/pr", async (c) => {
+    const sessionId = c.req.param("id");
+    const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+    const repo = createSessionRepo(db);
+    const sessionRow = await repo.getOrgBySessionId(sessionId);
+    const doId = sessionRow
+      ? `${sessionRow.organizationId}:${sessionId}`
+      : `sandbox:${sessionId}`;
+    const doStub = c.env.SESSION_DO.get(c.env.SESSION_DO.idFromName(doId));
+    return doStub.fetch(new Request("http://do/pr", c.req.raw));
+  });
+
   router.get("/api/sessions", async (c) => {
     const authError = await requireAuth(c);
     if (authError) return authError;

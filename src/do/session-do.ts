@@ -731,6 +731,170 @@ export class SessionDO implements DurableObject {
     });
   }
 
+  /**
+   * Verify a sandbox-authenticated request: the bearer token must hash to the
+   * stored bridge handshake credential (`sandbox_state.auth_token_hash`). Shared
+   * by the sandbox-facing HTTP tools (sandbox-error, media, pr).
+   */
+  private async verifySandboxAuth(request: Request): Promise<boolean> {
+    const token = (request.headers.get("Authorization") ?? "").replace("Bearer ", "");
+    if (!token) return false;
+    const sandbox = this.getSandboxState();
+    return (await this.sha256(token)) === sandbox.auth_token_hash;
+  }
+
+  /** Chunked Uint8Array → base64 (btoa can't take a spread of a large array). */
+  private bytesToBase64(bytes: Uint8Array): string {
+    let binary = "";
+    const CHUNK = 0x8000;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+    }
+    return btoa(binary);
+  }
+
+  /**
+   * Sandbox media upload (POST /api/sessions/:id/media). The `upload-media`
+   * sandbox tool posts a small image as multipart/form-data; we persist it as a
+   * queryable session artifact (a `data:` URL — there is no R2/BlobStore binding
+   * yet, so bytes live inline and are capped at the DO SQLite row limit). The
+   * frontend renders the artifact directly. Larger media is a follow-up once a
+   * BlobStore backend (R2) is wired.
+   */
+  private async handleMediaUpload(request: Request): Promise<Response> {
+    if (!(await this.verifySandboxAuth(request))) {
+      return Response.json({ error: "Invalid token" }, { status: 401 });
+    }
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return Response.json({ error: "invalid multipart body" }, { status: 400 });
+    }
+    // FormData typing here is `string | null`; a file part is a Blob at runtime.
+    const entry = form.get("file") as unknown;
+    const file = entry as Blob & { name?: string };
+    if (!entry || typeof entry === "string" || typeof file.arrayBuffer !== "function") {
+      return Response.json({ error: "missing 'file' field" }, { status: 400 });
+    }
+    // 1 MB raw → ~1.33 MB base64, safely under the 2 MB DO SQLite row cap.
+    const MAX_BYTES = 1_000_000;
+    if (file.size > MAX_BYTES) {
+      return Response.json(
+        { error: `media too large (${file.size} bytes; max ${MAX_BYTES}). A BlobStore (R2) backend for large media is not yet wired.` },
+        { status: 413 },
+      );
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const mime = file.type || "application/octet-stream";
+    const dataUrl = `data:${mime};base64,${this.bytesToBase64(bytes)}`;
+    const artifactType = String(form.get("artifactType") || "media");
+    const metadata = {
+      filename: file.name ?? null,
+      size: file.size,
+      mime,
+      caption: form.get("caption") ?? undefined,
+      sourceUrl: form.get("sourceUrl") ?? undefined,
+      viewport: form.get("viewport") ?? undefined,
+    };
+    const artifactId = crypto.randomUUID();
+    this.sql.exec(
+      "INSERT INTO artifacts (id, type, url, metadata) VALUES (?, ?, ?, ?)",
+      artifactId,
+      artifactType,
+      dataUrl,
+      JSON.stringify(metadata),
+    );
+    this.log.info("sandbox.media_uploaded", { artifact_id: artifactId, type: artifactType, size: file.size });
+    return Response.json({ artifactId, type: artifactType, size: file.size });
+  }
+
+  /**
+   * Create a GitHub pull request (POST /api/sessions/:id/pr). The
+   * `create-pull-request` sandbox tool posts `{title, body, baseBranch?,
+   * headBranch}`; we open the PR via the session's GitHub App installation token
+   * (never the user's OAuth) and record it as a `pull_request` artifact. If no
+   * App token can be minted, we fall back to a manual compare URL (the tool
+   * renders `{status:"manual", createPrUrl}` for the user to finish in GitHub).
+   */
+  private async handlePr(request: Request): Promise<Response> {
+    if (!(await this.verifySandboxAuth(request))) {
+      return Response.json({ error: "Invalid token" }, { status: 401 });
+    }
+    const body = await request
+      .json<{ title?: string; body?: string; baseBranch?: string; headBranch?: string }>()
+      .catch(() => ({}) as { title?: string; body?: string; baseBranch?: string; headBranch?: string });
+    const session = this.getSession();
+    if (!session || !session.repo_owner || !session.repo_name) {
+      return Response.json({ error: "session has no repository bound" }, { status: 400 });
+    }
+    const headBranch = typeof body.headBranch === "string" ? body.headBranch : "";
+    if (!headBranch) {
+      return Response.json({ error: "headBranch is required" }, { status: 400 });
+    }
+    const base = body.baseBranch || session.base_branch || "main";
+    const { repo_owner: owner, repo_name: repo } = session;
+    const manualUrl = `https://github.com/${owner}/${repo}/compare/${base}...${encodeURIComponent(headBranch)}?expand=1`;
+
+    // Mint the installation token (App credentials; never user OAuth).
+    if (!this.env.GITHUB_APP_ID || !this.env.GITHUB_APP_PRIVATE_KEY) {
+      return Response.json({ status: "manual", createPrUrl: manualUrl }, { status: 200 });
+    }
+    let token: string;
+    try {
+      const resolved = await resolveInstallationToken(
+        { appId: this.env.GITHUB_APP_ID, privateKey: this.env.GITHUB_APP_PRIVATE_KEY },
+        { owner, repo, installationId: session.installation_id ?? undefined },
+      );
+      token = resolved.token;
+    } catch (err) {
+      this.log.warn("pr.token.error", { error: String(err) });
+      return Response.json({ status: "manual", createPrUrl: manualUrl }, { status: 200 });
+    }
+
+    const ghResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "agent-coordinator",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: typeof body.title === "string" && body.title ? body.title : "Changes from this session",
+        body: typeof body.body === "string" ? body.body : "",
+        head: headBranch,
+        base,
+      }),
+    });
+
+    if (ghResp.status === 201) {
+      const pr = await ghResp.json<{ number: number; html_url: string }>();
+      this.sql.exec(
+        "INSERT OR IGNORE INTO artifacts (id, type, url, metadata) VALUES (?, ?, ?, ?)",
+        `pr:${pr.number}`,
+        "pull_request",
+        pr.html_url,
+        JSON.stringify({ branchName: headBranch, baseBranch: base, prNumber: pr.number }),
+      );
+      this.log.info("pr.created", { pr_number: pr.number });
+      return Response.json({ prNumber: pr.number, prUrl: pr.html_url });
+    }
+
+    const errText = await ghResp.text();
+    this.log.warn("pr.github_error", { status: ghResp.status });
+    // 422 = validation (often "a PR already exists for this branch") → 409.
+    if (ghResp.status === 422) {
+      return Response.json({ error: errText, createPrUrl: manualUrl }, { status: 409 });
+    }
+    // Token rejected → surface as 401 so the tool prompts re-auth.
+    if (ghResp.status === 401 || ghResp.status === 403) {
+      return Response.json({ error: errText }, { status: 401 });
+    }
+    return Response.json({ error: `GitHub PR creation failed (${ghResp.status})`, detail: errText }, { status: 502 });
+  }
+
   private handleAck(event: Record<string, unknown>): void {
     const ackId = event.ackId as string | undefined;
     if (ackId) {
@@ -1242,6 +1406,12 @@ export class SessionDO implements DurableObject {
           }
           if (segments.length === 1 && segments[0] === "sandbox-error") {
             return this.handleSandboxError(request);
+          }
+          if (segments.length === 1 && segments[0] === "media") {
+            return this.handleMediaUpload(request);
+          }
+          if (segments.length === 1 && segments[0] === "pr") {
+            return this.handlePr(request);
           }
           if (segments.length === 1 && segments[0] === "smoke-test") {
             return this.handleSmokeTest(request);

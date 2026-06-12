@@ -228,6 +228,19 @@ need DO-handler + GitHub-token-flow design. Recommend building in risk order: `/
 → `/openai-token-refresh` → `/children`, each with the e2e + fault tests listed above. Until
 then the tools' URLs are correct but the endpoints still 404 (the features are unbuilt, not broken).
 
+**WS2b PROGRESS (2026-06-12) — `/media` + `/pr` BUILT (commit pending).** Both are
+sandbox-authenticated (the `handleSandboxError` token-hash seam, extracted to
+`verifySandboxAuth`) and routed `src/routes/sessions.ts` → `SessionDO`:
+`handleMediaUpload` stores the upload as a queryable artifact (a `data:` URL, capped 1 MB —
+no R2/BlobStore binding yet, so large media is a follow-up); `handlePr` opens the PR via the
+session's GitHub App installation token (never user OAuth) + records a `pull_request` artifact,
+with a graceful `{status:"manual", createPrUrl}` fallback when no token can be minted. Tests:
+`test/integration/sandbox-tools-media-pr.test.ts` (7) — `/media` full round-trip + 401/400/413
+faults; `/pr` manual-fallback + 401/400 faults. **Not yet exercised:** the live GitHub `201`
+PR-creation branch (needs valid App creds or a GitHub stub) — the handler is complete, the test
+can't reach that branch in CI. **STILL PENDING (security design first):** `/openai-token-refresh`
+(decrypted OAuth token) + `/children` (child-spawn subsystem).
+
 ---
 
 ## WS3 — Repo-image stack — full kill
