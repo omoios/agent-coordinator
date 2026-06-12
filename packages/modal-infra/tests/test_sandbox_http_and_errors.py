@@ -363,7 +363,7 @@ class TestCallbackHttpErrors:
     @pytest.mark.asyncio
     async def test_rate_limit_429_is_retried(self):
         """HTTP 429 rate limit should trigger retries."""
-        from src.scheduler.image_builder import _callback_with_retry
+        from src.scheduler.callback import post_with_retry
 
         mock_response_429 = MagicMock()
         mock_response_429.status_code = 429
@@ -385,10 +385,10 @@ class TestCallbackHttpErrors:
         mock_client.__aexit__ = AsyncMock(return_value=None)
 
         with (
-            patch("src.scheduler.image_builder.httpx.AsyncClient", return_value=mock_client),
-            patch("src.scheduler.image_builder.asyncio.sleep", new_callable=AsyncMock),
+            patch("src.scheduler.callback.httpx.AsyncClient", return_value=mock_client),
+            patch("src.scheduler.callback.asyncio.sleep", new_callable=AsyncMock),
         ):
-            result = await _callback_with_retry(
+            result = await post_with_retry(
                 "https://example.com/callback",
                 {"build_id": "test-123"},
                 secret="test-secret",
@@ -400,7 +400,7 @@ class TestCallbackHttpErrors:
     @pytest.mark.asyncio
     async def test_service_unavailable_503_is_retried(self):
         """HTTP 503 service unavailable should trigger retries."""
-        from src.scheduler.image_builder import _callback_with_retry
+        from src.scheduler.callback import post_with_retry
 
         mock_response_503 = MagicMock()
         mock_response_503.status_code = 503
@@ -422,10 +422,10 @@ class TestCallbackHttpErrors:
         mock_client.__aexit__ = AsyncMock(return_value=None)
 
         with (
-            patch("src.scheduler.image_builder.httpx.AsyncClient", return_value=mock_client),
-            patch("src.scheduler.image_builder.asyncio.sleep", new_callable=AsyncMock),
+            patch("src.scheduler.callback.httpx.AsyncClient", return_value=mock_client),
+            patch("src.scheduler.callback.asyncio.sleep", new_callable=AsyncMock),
         ):
-            result = await _callback_with_retry(
+            result = await post_with_retry(
                 "https://example.com/callback",
                 {"build_id": "test-123"},
                 secret="test-secret",
@@ -436,7 +436,7 @@ class TestCallbackHttpErrors:
     @pytest.mark.asyncio
     async def test_network_timeout_is_retried(self):
         """Network timeout should trigger retries."""
-        from src.scheduler.image_builder import _callback_with_retry
+        from src.scheduler.callback import post_with_retry
 
         mock_response_ok = MagicMock()
         mock_response_ok.status_code = 200
@@ -450,10 +450,10 @@ class TestCallbackHttpErrors:
         mock_client.__aexit__ = AsyncMock(return_value=None)
 
         with (
-            patch("src.scheduler.image_builder.httpx.AsyncClient", return_value=mock_client),
-            patch("src.scheduler.image_builder.asyncio.sleep", new_callable=AsyncMock),
+            patch("src.scheduler.callback.httpx.AsyncClient", return_value=mock_client),
+            patch("src.scheduler.callback.asyncio.sleep", new_callable=AsyncMock),
         ):
-            result = await _callback_with_retry(
+            result = await post_with_retry(
                 "https://example.com/callback",
                 {"build_id": "test-123"},
                 secret="test-secret",
@@ -465,7 +465,7 @@ class TestCallbackHttpErrors:
     @pytest.mark.asyncio
     async def test_malformed_json_response_does_not_crash(self):
         """Malformed JSON in response should not crash the callback."""
-        from src.scheduler.image_builder import _callback_with_retry
+        from src.scheduler.callback import post_with_retry
 
         mock_response_ok = MagicMock()
         mock_response_ok.status_code = 200
@@ -477,8 +477,8 @@ class TestCallbackHttpErrors:
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=None)
 
-        with patch("src.scheduler.image_builder.httpx.AsyncClient", return_value=mock_client):
-            result = await _callback_with_retry(
+        with patch("src.scheduler.callback.httpx.AsyncClient", return_value=mock_client):
+            result = await post_with_retry(
                 "https://example.com/callback",
                 {"build_id": "test-123"},
                 secret="test-secret",
@@ -489,7 +489,7 @@ class TestCallbackHttpErrors:
     @pytest.mark.asyncio
     async def test_connection_refused_returns_false(self):
         """Connection refused should exhaust retries and return False."""
-        from src.scheduler.image_builder import CALLBACK_MAX_RETRIES, _callback_with_retry
+        from src.scheduler.callback import CALLBACK_MAX_RETRIES, post_with_retry
 
         mock_client = AsyncMock()
         mock_client.post = AsyncMock(side_effect=httpx.ConnectError("Connection refused"))
@@ -497,10 +497,10 @@ class TestCallbackHttpErrors:
         mock_client.__aexit__ = AsyncMock(return_value=None)
 
         with (
-            patch("src.scheduler.image_builder.httpx.AsyncClient", return_value=mock_client),
-            patch("src.scheduler.image_builder.asyncio.sleep", new_callable=AsyncMock),
+            patch("src.scheduler.callback.httpx.AsyncClient", return_value=mock_client),
+            patch("src.scheduler.callback.asyncio.sleep", new_callable=AsyncMock),
         ):
-            result = await _callback_with_retry(
+            result = await post_with_retry(
                 "https://example.com/callback",
                 {"build_id": "test-123"},
                 secret="test-secret",
@@ -512,7 +512,7 @@ class TestCallbackHttpErrors:
     @pytest.mark.asyncio
     async def test_read_timeout_is_retried(self):
         """Read timeout (server accepted but didn't respond) should trigger retries."""
-        from src.scheduler.image_builder import _callback_with_retry
+        from src.scheduler.callback import post_with_retry
 
         mock_response_ok = MagicMock()
         mock_response_ok.status_code = 200
@@ -526,10 +526,10 @@ class TestCallbackHttpErrors:
         mock_client.__aexit__ = AsyncMock(return_value=None)
 
         with (
-            patch("src.scheduler.image_builder.httpx.AsyncClient", return_value=mock_client),
-            patch("src.scheduler.image_builder.asyncio.sleep", new_callable=AsyncMock),
+            patch("src.scheduler.callback.httpx.AsyncClient", return_value=mock_client),
+            patch("src.scheduler.callback.asyncio.sleep", new_callable=AsyncMock),
         ):
-            result = await _callback_with_retry(
+            result = await post_with_retry(
                 "https://example.com/callback",
                 {"build_id": "test-123"},
                 secret="test-secret",
@@ -540,7 +540,7 @@ class TestCallbackHttpErrors:
     @pytest.mark.asyncio
     async def test_dns_failure_is_retried(self):
         """DNS resolution failure should trigger retries."""
-        from src.scheduler.image_builder import _callback_with_retry
+        from src.scheduler.callback import post_with_retry
 
         mock_response_ok = MagicMock()
         mock_response_ok.status_code = 200
@@ -554,10 +554,10 @@ class TestCallbackHttpErrors:
         mock_client.__aexit__ = AsyncMock(return_value=None)
 
         with (
-            patch("src.scheduler.image_builder.httpx.AsyncClient", return_value=mock_client),
-            patch("src.scheduler.image_builder.asyncio.sleep", new_callable=AsyncMock),
+            patch("src.scheduler.callback.httpx.AsyncClient", return_value=mock_client),
+            patch("src.scheduler.callback.asyncio.sleep", new_callable=AsyncMock),
         ):
-            result = await _callback_with_retry(
+            result = await post_with_retry(
                 "https://example.com/callback",
                 {"build_id": "test-123"},
                 secret="test-secret",

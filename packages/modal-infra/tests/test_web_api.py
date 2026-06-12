@@ -1,4 +1,4 @@
-"""Tests for src/web_api.py — the 8 HTTP endpoints.
+"""Tests for src/web_api.py — the HTTP endpoints.
 
 The endpoints are Modal @app.function + @fastapi_endpoint wrapped; ``.local()``
 runs the undecorated body so we can exercise auth gating, URL validation,
@@ -88,10 +88,10 @@ class TestAuthGating:
         assert exc.value.status_code == 401
 
     @pytest.mark.asyncio
-    async def test_warm_sandbox_missing_auth(self):
+    async def test_sandbox_lifecycle_status_missing_auth(self):
         with pytest.raises(HTTPException) as exc:
-            await web_api.api_warm_sandbox.local(
-                request={"repo_owner": "a", "repo_name": "b"}, authorization=None
+            await web_api.api_sandbox_lifecycle.local(
+                request={"action": "status", "sandbox_id": "sb-1"}, authorization=None
             )
         assert exc.value.status_code == 401
 
@@ -111,14 +111,6 @@ class TestAuthGating:
             )
         assert exc.value.status_code == 401
 
-    @pytest.mark.asyncio
-    async def test_build_repo_image_missing_auth(self):
-        with pytest.raises(HTTPException) as exc:
-            await web_api.api_build_repo_image.local(
-                request={"repo_owner": "a", "repo_name": "b", "build_id": "x"},
-                authorization=None,
-            )
-        assert exc.value.status_code == 401
 
     @pytest.mark.asyncio
     async def test_validate_environment_missing_auth(self):
@@ -128,17 +120,10 @@ class TestAuthGating:
             )
         assert exc.value.status_code == 401
 
-    @pytest.mark.asyncio
-    async def test_delete_provider_image_missing_auth(self):
-        with pytest.raises(HTTPException) as exc:
-            await web_api.api_delete_provider_image.local(
-                request={"provider_image_id": "im-1"}, authorization=None
-            )
-        assert exc.value.status_code == 401
 
 
 # --------------------------------------------------------------------------- #
-# URL validation (SSRF protection) — incl. the api_build_repo_image gap fix.
+# URL validation (SSRF protection).
 # --------------------------------------------------------------------------- #
 class TestUrlValidation:
     @pytest.mark.asyncio
@@ -154,41 +139,6 @@ class TestUrlValidation:
             )
         assert exc.value.status_code == 400
 
-    @pytest.mark.asyncio
-    async def test_build_repo_image_rejects_bad_callback_url(self):
-        """The gap fix: api_build_repo_image must reject an unlisted callback host."""
-        with patch.object(web_api, "require_auth"), pytest.raises(HTTPException) as exc:
-            await web_api.api_build_repo_image.local(
-                request={
-                    "repo_owner": "a",
-                    "repo_name": "b",
-                    "build_id": "build-1",
-                    "callback_url": "http://evil.com/hook",
-                },
-                authorization="Bearer x",
-            )
-        assert exc.value.status_code == 400
-
-    @pytest.mark.asyncio
-    async def test_build_repo_image_rejects_before_spawn(self):
-        """A bad callback URL must short-circuit BEFORE the builder is spawned."""
-        builder = MagicMock()
-        builder.spawn.aio = AsyncMock()
-        with (
-            patch.object(web_api, "require_auth"),
-            patch("src.scheduler.image_builder.build_repo_image", builder),
-            pytest.raises(HTTPException),
-        ):
-            await web_api.api_build_repo_image.local(
-                request={
-                    "repo_owner": "a",
-                    "repo_name": "b",
-                    "build_id": "build-1",
-                    "callback_url": "http://evil.com/hook",
-                },
-                authorization="Bearer x",
-            )
-        builder.spawn.aio.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_validate_environment_rejects_bad_callback_url(self):
@@ -227,22 +177,6 @@ class TestParameterValidation:
             )
         assert exc.value.status_code == 400
 
-    @pytest.mark.asyncio
-    async def test_build_repo_image_requires_repo_raises_400(self):
-        with _no_auth_no_url(), pytest.raises(HTTPException) as exc:
-            await web_api.api_build_repo_image.local(
-                request={"build_id": "build-1"}, authorization="Bearer x"
-            )
-        assert exc.value.status_code == 400
-
-    @pytest.mark.asyncio
-    async def test_build_repo_image_requires_build_id(self):
-        with _no_auth_no_url(), pytest.raises(HTTPException) as exc:
-            await web_api.api_build_repo_image.local(
-                request={"repo_owner": "a", "repo_name": "b"},
-                authorization="Bearer x",
-            )
-        assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
     async def test_validate_environment_requires_run_and_tenant(self):
@@ -253,13 +187,6 @@ class TestParameterValidation:
             )
         assert exc.value.status_code == 400
 
-    @pytest.mark.asyncio
-    async def test_delete_provider_image_requires_id(self):
-        with patch.object(web_api, "require_auth"), pytest.raises(HTTPException) as exc:
-            await web_api.api_delete_provider_image.local(
-                request={}, authorization="Bearer x"
-            )
-        assert exc.value.status_code == 400
 
 
 # --------------------------------------------------------------------------- #
@@ -286,21 +213,20 @@ class TestHappyPaths:
         assert result["data"]["sandbox_id"] == "sb-test-123"
 
     @pytest.mark.asyncio
-    async def test_warm_sandbox_success(self):
+    async def test_sandbox_lifecycle_status_success(self):
         handle = _fake_handle()
         with _no_auth_no_url(), _patched_manager(
-            "warm_sandbox", warm_sandbox=AsyncMock(return_value=handle)
+            "get_sandbox_by_id", get_sandbox_by_id=AsyncMock(return_value=handle)
         ):
-            result = await web_api.api_warm_sandbox.local(
+            result = await web_api.api_sandbox_lifecycle.local(
                 request={
-                    "repo_owner": "a",
-                    "repo_name": "b",
-                    "control_plane_url": f"http://{_VALID_HOST}",
+                    "action": "status",
+                    "sandbox_id": "sb-1",
                 },
                 authorization="Bearer x",
             )
         assert result["success"] is True
-        assert result["data"]["sandbox_id"] == "sb-test-123"
+        assert result["data"]["status"] == "running"
 
     @pytest.mark.asyncio
     async def test_snapshot_success(self):
@@ -349,25 +275,6 @@ class TestHappyPaths:
         assert result["success"] is True
         assert result["data"]["sandbox_id"] == "sb-test-123"
 
-    @pytest.mark.asyncio
-    async def test_build_repo_image_spawns(self):
-        builder = MagicMock()
-        builder.spawn.aio = AsyncMock()
-        with _no_auth_no_url(), patch(
-            "src.scheduler.image_builder.build_repo_image", builder
-        ):
-            result = await web_api.api_build_repo_image.local(
-                request={
-                    "repo_owner": "a",
-                    "repo_name": "b",
-                    "build_id": "build-1",
-                    "callback_url": f"http://{_VALID_HOST}/cb",
-                },
-                authorization="Bearer x",
-            )
-        assert result["success"] is True
-        assert result["data"]["build_id"] == "build-1"
-        builder.spawn.aio.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_validate_environment_spawns(self):
@@ -390,15 +297,6 @@ class TestHappyPaths:
         assert result["sandbox_id"].startswith("validate-a-b-")
         validator.spawn.aio.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_delete_provider_image_success(self):
-        with patch.object(web_api, "require_auth"):
-            result = await web_api.api_delete_provider_image.local(
-                request={"provider_image_id": "im-old-1"}, authorization="Bearer x"
-            )
-        assert result["success"] is True
-        assert result["data"]["provider_image_id"] == "im-old-1"
-        assert result["data"]["deleted"] is True
 
 
 # --------------------------------------------------------------------------- #
@@ -425,16 +323,15 @@ class TestErrorWrapping:
         assert "modal down" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_warm_sandbox_wraps_manager_error(self):
+    async def test_sandbox_lifecycle_status_wraps_manager_error(self):
         with _no_auth_no_url(), _patched_manager(
-            "warm_sandbox",
-            warm_sandbox=AsyncMock(side_effect=RuntimeError("boom")),
+            "get_sandbox_by_id",
+            get_sandbox_by_id=AsyncMock(side_effect=RuntimeError("boom")),
         ):
-            result = await web_api.api_warm_sandbox.local(
+            result = await web_api.api_sandbox_lifecycle.local(
                 request={
-                    "repo_owner": "a",
-                    "repo_name": "b",
-                    "control_plane_url": f"http://{_VALID_HOST}",
+                    "action": "status",
+                    "sandbox_id": "sb-1",
                 },
                 authorization="Bearer x",
             )

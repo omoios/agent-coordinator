@@ -13,6 +13,7 @@ default. The retry loop, HTTP call, and structured logging live here once.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 
@@ -83,3 +84,36 @@ async def post_with_retry(
         max_retries=CALLBACK_MAX_RETRIES,
     )
     return False
+
+
+async def _stream_build_logs(sandbox) -> tuple[str, bool]:
+    """
+    Stream sandbox stdout and extract build results.
+
+    The entrypoint logs structured JSON lines. We look for:
+    - event="git.sync_complete" with "head_sha" field
+    - event="image_build.complete" to know the build finished
+
+    The sandbox stays alive after logging image_build.complete (it awaits
+    shutdown_event), so we can snapshot_filesystem() while it's still running.
+
+    Returns:
+        (head_sha, build_complete) tuple. head_sha is empty string if not found.
+    """
+    head_sha = ""
+    try:
+        async for line in sandbox.stdout:
+            if "git.sync_complete" not in line and "image_build.complete" not in line:
+                continue
+            try:
+                entry = json.loads(line)
+                event = entry.get("event", "")
+                if event == "git.sync_complete" and entry.get("head_sha"):
+                    head_sha = entry["head_sha"]
+                elif event == "image_build.complete":
+                    return head_sha, True
+            except json.JSONDecodeError:
+                continue
+    except Exception as e:
+        log.warn("build.stream_error", error=str(e))
+    return head_sha, False

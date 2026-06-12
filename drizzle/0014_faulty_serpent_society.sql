@@ -1,1 +1,0 @@
-ALTER TABLE `tenant_secret` ADD `status` text;

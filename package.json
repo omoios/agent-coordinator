@@ -15,9 +15,6 @@
     "deploy:all": "bash deploy.sh all",
     "cf-typegen": "wrangler types",
     "protocol:gen": "uv run --project packages/sandbox-runtime python packages/sandbox-runtime/tests/harness/protocol.py --ts > src/schemas/bridge-protocol.generated.ts",
-    "db:generate": "drizzle-kit generate",
-    "db:migrate:local": "wrangler d1 migrations apply DB --local",
-    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "pg:generate": "drizzle-kit generate --config drizzle.pg.config.ts",
     "pg:migrate:local": "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5440/agent_coordinator drizzle-kit migrate --config drizzle.pg.config.ts",
     "pg:migrate:remote": "drizzle-kit migrate --config drizzle.pg.config.ts",
@@ -45,7 +42,10 @@
     "logs": "node scripts/cf-logs.ts",
     "generate:sdk": "tsx scripts/generate-sdk-contracts.ts",
     "cutover": "cd docs/cutover-guide && npm run dev",
-    "cutover:build": "cd docs/cutover-guide && npm run build"
+    "cutover:build": "cd docs/cutover-guide && npm run build",
+    "verify:claims": "bash scripts/verify-claims/verify-claims.sh",
+    "verify:claims:live": "bash scripts/verify-claims/verify-claims.sh --live",
+    "verify:claims:no-build": "bash scripts/verify-claims/verify-claims.sh --no-build"
   },
   "dependencies": {
     "@agent-coordinator/acp-client": "file:packages/acp-client",

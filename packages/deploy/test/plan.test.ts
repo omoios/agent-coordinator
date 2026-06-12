@@ -11,7 +11,6 @@ import type { Flags } from "../src/types.js";
 const ROOT = "/repo";
 const base: Flags = {
   dryRun: false,
-  migrate: false,
   skipBuild: false,
   skipPreflight: false,
   yes: false,
@@ -57,14 +56,6 @@ describe("buildPlan", () => {
     expect(plan[0].billable).toBeUndefined();
   });
 
-  it("--migrate prepends the remote D1 migration before the deploy", () => {
-    const plan = buildPlan("control-plane", { ...base, migrate: true }, ROOT);
-    expect(plan.map((s) => s.id)).toEqual([
-      "control-plane:migrate",
-      "control-plane",
-    ]);
-    expect(plan[0].args).toEqual(["run", "db:migrate:remote"]);
-  });
 
   it("chat runs `void deploy` from packages/chat", () => {
     const plan = buildPlan("chat", base, ROOT);
@@ -93,15 +84,6 @@ describe("buildPlan", () => {
     expect(plan.at(-1)?.billable).toBe(true);
   });
 
-  it("`all --migrate` only injects the migration on the control-plane unit", () => {
-    const plan = buildPlan("all", { ...base, migrate: true }, ROOT);
-    expect(plan.map((s) => s.id)).toEqual([
-      "control-plane:migrate",
-      "control-plane",
-      "chat",
-      "modal",
-    ]);
-  });
 });
 
 describe("parseArgs", () => {
@@ -110,11 +92,11 @@ describe("parseArgs", () => {
   });
 
   it("collects boolean flags and aliases", () => {
-    const { flags } = parseArgs(["all", "-n", "--migrate", "-y"]);
+    const { flags } = parseArgs(["all", "-n", "--skip-build", "-y"]);
     expect(flags.dryRun).toBe(true);
-    expect(flags.migrate).toBe(true);
+    expect(flags.skipBuild).toBe(true);
     expect(flags.yes).toBe(true);
-    expect(flags.skipBuild).toBe(false);
+    expect(flags.skipPreflight).toBe(false);
   });
 
   it("flags before the target still parse, target still captured", () => {

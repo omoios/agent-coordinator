@@ -152,7 +152,7 @@ function main(): void {
 
   // Step 3 — bring up local deps (pg0 + LiteLLM). Required by the control
   // plane's Hyperdrive binding. Idempotent (`acdev up`).
-  log("step 3/5: bringing up local deps (bash dev.sh up)\u2026");
+  log("step 3/4: bringing up local deps (bash dev.sh up)\u2026");
   run(
     "bash",
     ["dev.sh", "up"],
@@ -160,14 +160,6 @@ function main(): void {
     "could not start local deps (pg0/LiteLLM); check Docker is running, then re-run npm run setup",
   );
 
-  // Step 4 — apply local migrations (idempotent).
-  log("step 4/5: applying local D1 migrations (npm run db:migrate:local)\u2026");
-  run(
-    "npm",
-    ["run", "db:migrate:local"],
-    ROOT,
-    "D1 migration failed; review the error above, then re-run npm run setup",
-  );
   log("applying local pg migrations (npm run pg:migrate:local)\u2026");
   run(
     "npm",
@@ -178,7 +170,7 @@ function main(): void {
   );
 
   // Step 5 — done.
-  log("step 5/5: done");
+  log("step 4/4: done");
   process.stdout.write("\n\u2705 setup complete \u2014 run: npm run dev:local\n");
 }
 

@@ -46,12 +46,9 @@ overwritten on the next regen.
     `src/db/auth-schema.ts`, but the in-use auth schema is `src/db/pg/auth-schema.ts`
     (the D1→PG move). Confirm/repoint the script's `--output` before trusting a regen.
 - Worker types ← `npm run cf-typegen` (from `wrangler.jsonc`).
-- DB migrations — **two targets** since the D1→PG migration:
-  - D1: `npm run db:generate` (`drizzle.config.ts` → `./drizzle`)
-  - Postgres: `npm run pg:generate` (`drizzle.pg.config.ts` → `./src/db/pg/index.ts` →
-    `./drizzle-pg`)
-  - ⚠️ `drizzle.config.ts` still points `schema` at `./src/db/schema.ts`, which no longer
-    exists — the active schema is under `src/db/pg/`. Reconcile before relying on `db:generate`.
+- DB migrations — **Postgres only** (D1 removed 2026-06-12): `npm run pg:generate`
+  (`drizzle.pg.config.ts` → `./src/db/pg/index.ts` → `./drizzle-pg`). There is no D1
+  `drizzle.config.ts` / `drizzle/` anymore; `test/node/no-d1.test.ts` guards reintroduction.
 
 ## Modal deploy — only via deploy.py *(as-built; Modal-specific)*
 Deploy with `modal deploy deploy.py` (or `-m src`). NEVER `modal deploy src/app.py`

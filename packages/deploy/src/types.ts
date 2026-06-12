@@ -3,7 +3,7 @@ export type TargetName = "control-plane" | "modal" | "chat" | "all";
 
 /** One shell command the runner will execute, with its working directory. */
 export interface DeployStep {
-  /** Stable id, e.g. `control-plane`, `control-plane:migrate`, `modal`. */
+  /** Stable id, e.g. `control-plane`, `modal`. */
   readonly id: string;
   /** Human-readable label printed in the plan and as a step header. */
   readonly label: string;
@@ -21,8 +21,6 @@ export interface DeployStep {
 export interface Flags {
   /** Print the plan and exit without running anything. */
   readonly dryRun: boolean;
-  /** Run remote D1 migrations before the control-plane deploy. */
-  readonly migrate: boolean;
   /** Pass `--skip-build` through to `void deploy` (chat target). */
   readonly skipBuild: boolean;
   /** Skip prerequisite checks (escape hatch). */

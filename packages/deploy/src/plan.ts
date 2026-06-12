@@ -49,15 +49,6 @@ export function buildPlan(
   for (const unit of expandTarget(target)) {
     switch (unit) {
       case "control-plane": {
-        if (flags.migrate) {
-          steps.push({
-            id: "control-plane:migrate",
-            label: "Apply remote D1 migrations",
-            command: "npm",
-            args: ["run", "db:migrate:remote"],
-            cwd: repoRoot,
-          });
-        }
         steps.push({
           id: "control-plane",
           label: "Deploy control plane (wrangler)",

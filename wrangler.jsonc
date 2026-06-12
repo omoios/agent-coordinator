@@ -7,14 +7,6 @@
   // Workers Paid: raise per-request CPU so Better Auth scrypt signup + the spawn's
   // RS256 JWT don't hit the default cap (Free is ~10ms → 1102 exceededCpu).
   "limits": { "cpu_ms": 30000 },
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "agent-coordinator-db",
-      "database_id": "a0d8422f-79b7-4f3b-aa35-01091afafb93",
-      "migrations_dir": "./drizzle"
-    }
-  ],
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
@@ -52,11 +44,6 @@
       "new_sqlite_classes": ["OrgEventsDO"]
     }
   ],
-  "triggers": {
-    "crons": [
-      "0 2 * * *"
-    ]
-  },
   // Secrets are NOT declared here — they live in the encrypted store, set via
   // `wrangler secret put <NAME>`. Required by this worker:
   //   BETTER_AUTH_SECRET, ENCRYPTION_KEY, GITHUB_APP_PRIVATE_KEY,
@@ -95,12 +82,6 @@
     // plugin is NOT registered, so no /api/auth billing endpoints exist even if
     // the AUTUMN_SECRET_KEY secret is present. Flip to "1" only when launching
     // billing (also set the client-side VITE_BILLING_ENABLED to reveal the UI).
-    "BILLING_ENABLED": "0",
-    // Activation flag for the daily repo-image-build cron (0 2 * * *). "0"/unset
-    // = OFF: the scheduled handler fires but early-returns (cron.disabled). Its
-    // data layer (repo_images / session_snapshots / session repo columns) isn't
-    // provisioned in D1 or Postgres yet, so it would no-op anyway. Flip to "1"
-    // only once that data layer (Postgres, driven off agent_runs) exists.
-    "REPO_IMAGE_CRON_ENABLED": "0"
+    "BILLING_ENABLED": "0"
   }
 }

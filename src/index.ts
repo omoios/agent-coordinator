@@ -13,8 +13,6 @@ import { user, organization, member, team, session as sessionTable, invitation, 
 import { listUserRepos, createUserRepo, GithubApiError } from "./lib/github-user";
 import { auditLog, githubInstallation, installationRepository, providerUsage } from "./db/pg/app-schema";
 import { SessionDO } from "./do/session-do";
-import { handleRepoImageCron } from "./cron/repo-image-build";
-import type { Env as CronEnv } from "./env";
 import { OrgEventsDO } from "./do/org-events-do";
 import { pushOrgEvent } from "./lib/push-org-event";
 import { EventTypes } from "./schemas/platform-event";
@@ -706,15 +704,4 @@ app.post("/api/inject-test-session", async (c) => {
 
 export default {
   fetch: app.fetch,
-  scheduled: (
-    controller: ScheduledController,
-    env: Env,
-    ctx: ExecutionContext,
-  ): void => {
-    // The handler is typed against src/env.ts's Env, which narrows SESSION_DO to
-    // DurableObjectNamespace<undefined>; the runtime/global Env types it as
-    // DurableObjectNamespace<SessionDO>. The cron never touches SESSION_DO, so
-    // bridge the (invariant) generic mismatch with a structural cast.
-    ctx.waitUntil(handleRepoImageCron(controller, env as unknown as CronEnv));
-  },
 } satisfies ExportedHandler<Env>;

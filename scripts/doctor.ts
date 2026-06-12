@@ -223,46 +223,8 @@ async function main(): Promise<number> {
     info(`Chat port ${CHAT_PORT}`, `in use (pid ${chatPids.join(", ")})`);
   }
 
-  // 6. D1 migrations: file count + best-effort drift detection.
-  const d1Files = listSql(join(ROOT, "drizzle"));
-  const sqlitePath = findSqlite(join(ROOT, ".wrangler", "state", "v3", "d1"));
-  if (sqlitePath) {
-    try {
-      const db = new DatabaseSync(sqlitePath, { readOnly: true });
-      let applied: Set<string>;
-      try {
-        const rows = db
-          .prepare("SELECT name FROM d1_migrations")
-          .all() as Array<{ name: string }>;
-        applied = new Set(rows.map((r) => r.name));
-      } finally {
-        db.close();
-      }
-      const pending = d1Files.filter((f) => !applied.has(f));
-      if (pending.length > 0) {
-        fail(
-          `D1 migrations: ${pending.length} of ${d1Files.length} pending`,
-          "npm run db:migrate:local",
-        );
-      } else {
-        pass(`D1 migrations: ${d1Files.length} files, all applied`);
-      }
-    } catch {
-      info(
-        "D1 migrations",
-        `${d1Files.length} files in drizzle/ \u2014 couldn't read applied state; ` +
-          "run `npm run db:migrate:local` if unsure",
-      );
-    }
-  } else {
-    info(
-      "D1 migrations",
-      `${d1Files.length} files in drizzle/ \u2014 local D1 not initialized; ` +
-        "run `npm run db:migrate:local`",
-    );
-  }
 
-  // 7. pg migrations: file count + best-effort applied count (only if pg0 up).
+  // 6. pg migrations: file count + best-effort applied count (only if pg0 up).
   const pgFiles = listSql(join(ROOT, "drizzle-pg"));
   if (!pgUp) {
     info(
@@ -303,7 +265,7 @@ async function main(): Promise<number> {
     }
   }
 
-  // 7b. DATABASE_URL safety: pg:migrate:local now hardcodes the loopback pg0 URL
+  // 6b. DATABASE_URL safety: pg:migrate:local now hardcodes the loopback pg0 URL
   //     (ignores ambient DATABASE_URL, like db:reset:local). But pg:migrate:remote
   //     and raw drizzle-kit still honor ambient — a non-local value silently points
   //     them at a remote DB. Warn loudly (never fails the run).
@@ -325,7 +287,7 @@ async function main(): Promise<number> {
     }
   }
 
-  // 7c. dev:real env safety: the chat reads VITE_BASE_URL (control-plane origin
+  // 6c. dev:real env safety: the chat reads VITE_BASE_URL (control-plane origin
   //     for the SDK + live events) and VITE_API_KEY. A non-local VITE_BASE_URL
   //     makes `dev:local --real` chat target that host; a missing VITE_API_KEY
   //     leaves SDK pages empty and disables live events. Warn (never fails).
@@ -353,7 +315,7 @@ async function main(): Promise<number> {
     );
   }
 
-  // 8. Stale dev processes: repo wrangler/workerd/vite that are NOT part of a
+  // 7. Stale dev processes: repo wrangler/workerd/vite that are NOT part of a
   //    healthy running stack. Exclude the whole process GROUP of the healthy
   //    listeners (a live stack's esbuild/secondary-workerd siblings share it)
   //    so a running stack is never mis-flagged as stale.

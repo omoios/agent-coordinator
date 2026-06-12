@@ -42,7 +42,7 @@ function_image = (
 # Secrets for LLM API keys - defined in Modal dashboard or CLI
 # These are injected into sandboxes but never stored in snapshots.
 # required_keys is intentionally empty: provider keys (ANTHROPIC_API_KEY,
-# OPENAI_API_KEY) are tenant-specific and come via user_env_vars from D1.
+# OPENAI_API_KEY) are tenant-specific and come via user_env_vars from PG tenant secrets (via Hyperdrive).
 # The shared Modal secret may hold non-provider keys or act as a platform
 # fallback — injected only when the tenant hasn't provided their own.
 llm_secrets = modal.Secret.from_name(

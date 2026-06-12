@@ -32,7 +32,7 @@ from ..images.base import base_image as base_image_def
 log = get_logger("manager")
 
 # Provider API key names that are tenant-specific.
-# These come from D1 (user_env_vars) and MUST NOT be silently
+# These come from PG tenant secrets (via Hyperdrive) and MUST NOT be silently
 # overridden by the shared llm-secrets Modal secret. The shared
 # secret acts only as a platform fallback when a tenant hasn't
 # provided their own key for a given provider.
@@ -148,7 +148,7 @@ class SandboxManager:
     def _inject_fallback_secrets(env_vars: dict[str, str]) -> None:
         """Inject shared provider API keys as fallback when tenant hasn't set them.
 
-        Tenant-owned provider keys are provided via user_env_vars (from D1)
+        Tenant-owned provider keys are provided via user_env_vars (from PG tenant secrets via Hyperdrive)
         and already populate env_vars at this point. For any key that is still
         missing, we check os.environ (which reads from Modal secrets bound to
         the calling function — llm-secrets in web_api.py). If found, we inject

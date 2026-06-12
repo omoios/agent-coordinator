@@ -14,7 +14,6 @@ describe("parseArgs — defaults", () => {
     expect(parsed.unknown).toEqual([]);
     expect(parsed.flags).toEqual({
       dryRun: false,
-      migrate: false,
       skipBuild: false,
       skipPreflight: false,
       yes: false,
@@ -26,7 +25,6 @@ describe("parseArgs — flag aliases", () => {
   it.each([
     ["--dry-run", "dryRun"],
     ["-n", "dryRun"],
-    ["--migrate", "migrate"],
     ["--skip-build", "skipBuild"],
     ["--skip-preflight", "skipPreflight"],
     ["--yes", "yes"],
@@ -37,9 +35,8 @@ describe("parseArgs — flag aliases", () => {
   });
 
   it("only the flags passed are set; the rest stay false", () => {
-    const { flags } = parseArgs(["--migrate"]);
-    expect(flags.migrate).toBe(true);
-    expect(flags.dryRun).toBe(false);
+    const { flags } = parseArgs(["--dry-run"]);
+    expect(flags.dryRun).toBe(true);
     expect(flags.skipBuild).toBe(false);
     expect(flags.skipPreflight).toBe(false);
     expect(flags.yes).toBe(false);
@@ -55,7 +52,6 @@ describe("parseArgs — flag aliases", () => {
     const { flags, help } = parseArgs([
       "all",
       "--dry-run",
-      "--migrate",
       "--skip-build",
       "--skip-preflight",
       "--yes",
@@ -63,7 +59,6 @@ describe("parseArgs — flag aliases", () => {
     expect(help).toBe(false);
     expect(flags).toEqual({
       dryRun: true,
-      migrate: true,
       skipBuild: true,
       skipPreflight: true,
       yes: true,
@@ -77,10 +72,10 @@ describe("parseArgs — positionals", () => {
   });
 
   it("keeps the target even when flags precede it", () => {
-    const parsed = parseArgs(["-y", "--migrate", "modal"]);
+    const parsed = parseArgs(["-y", "--skip-build", "modal"]);
     expect(parsed.target).toBe("modal");
     expect(parsed.flags.yes).toBe(true);
-    expect(parsed.flags.migrate).toBe(true);
+    expect(parsed.flags.skipBuild).toBe(true);
   });
 
   it("does not validate the target — that is the caller's job", () => {
@@ -117,7 +112,6 @@ describe("HELP text", () => {
     }
     for (const flag of [
       "--dry-run",
-      "--migrate",
       "--skip-build",
       "--skip-preflight",
       "--yes",

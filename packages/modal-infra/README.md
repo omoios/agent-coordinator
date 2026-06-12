@@ -58,7 +58,7 @@ Base image definition with:
 
 ### Scheduler (`src/scheduler/`)
 
-- **image_builder.py**: Image rebuild infrastructure (scheduling currently disabled)
+- **environment_validator.py**: validates an env profile by building a composite image (the pre-built-image path); shares `_stream_build_logs` + `post_with_retry` from `callback.py`
 
 ## Usage
 

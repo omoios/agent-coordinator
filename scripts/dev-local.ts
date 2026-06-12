@@ -190,8 +190,6 @@ async function freePort(port: number): Promise<void> {
 }
 
 function applyMigrations(): void {
-  log("applying local D1 migrations (npm run db:migrate:local)\u2026");
-  spawnSync("npm", ["run", "db:migrate:local"], { cwd: ROOT, stdio: "inherit" });
   log("applying local pg migrations (npm run pg:migrate:local)\u2026");
   spawnSync("npm", ["run", "pg:migrate:local"], { cwd: ROOT, stdio: "inherit" });
 }

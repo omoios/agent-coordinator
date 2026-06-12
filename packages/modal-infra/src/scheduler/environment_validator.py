@@ -42,9 +42,9 @@ from ..log_config import get_logger
 from .callback import (
     CALLBACK_BACKOFF_BASE,
     CALLBACK_MAX_RETRIES,
+    _stream_build_logs,
     post_with_retry,
 )
-from .image_builder import _stream_build_logs
 
 log = get_logger("environment_validator")
 

@@ -13,7 +13,6 @@ export interface ParsedArgs {
 const FLAG_ALIASES: Record<string, keyof Flags | "help"> = {
   "--dry-run": "dryRun",
   "-n": "dryRun",
-  "--migrate": "migrate",
   "--skip-build": "skipBuild",
   "--skip-preflight": "skipPreflight",
   "--yes": "yes",
@@ -30,7 +29,6 @@ const FLAG_ALIASES: Record<string, keyof Flags | "help"> = {
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   const flags: { -readonly [K in keyof Flags]: Flags[K] } = {
     dryRun: false,
-    migrate: false,
     skipBuild: false,
     skipPreflight: false,
     yes: false,
@@ -72,7 +70,6 @@ Targets:
 
 Flags:
   -n, --dry-run        Print the plan and exit; run nothing
-      --migrate        Run remote D1 migrations before the control-plane deploy
       --skip-build     Pass --skip-build through to \`void deploy\` (chat)
       --skip-preflight Skip prerequisite checks
   -y, --yes            Skip the confirmation prompt for billable steps
@@ -80,7 +77,6 @@ Flags:
 
 Examples:
   acdeploy all --dry-run
-  acdeploy control-plane --migrate
   acdeploy chat --skip-build
   acdeploy modal --yes
 `;

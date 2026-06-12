@@ -32,12 +32,12 @@ src/
     manager.py
   scheduler/
     __init__.py
-    image_builder.py
+    callback.py  environment_validator.py   # image_builder.py REMOVED 2026-06-12 (dead repo-image stack)
 gen_token.py          # ADDED top-level module — not in upstream (see Additions)
 tests/
   __init__.py  conftest.py
   test_build_sandbox.py  test_code_server.py  test_image_builder_v2.py
-  test_scheduler.py  test_sandbox_env_vars.py  test_ttyd.py  test_tunnel_ports.py
+  test_sandbox_env_vars.py  test_ttyd.py  test_tunnel_ports.py   # test_scheduler.py REMOVED 2026-06-12
   test_sandbox_http_and_errors.py   # ADDED — not in upstream
 ```
 
@@ -85,9 +85,12 @@ beyond identifiers (verified by rename-normalized diff, 2026-05-31):
 
 `__init__.py`, `app.py`, `cli.py`, `functions.py`, `log_config.py`,
 `auth/__init__.py` (HMAC auth + GitHub-App token issuance), `images/__init__.py`,
-`sandbox/__init__.py`, `scheduler/` (image builder), and all pre-existing tests.
-Web endpoints `api_create_sandbox`, `api_warm_sandbox`, `api_restore_sandbox`,
-`api_health` are unchanged (only `api_snapshot_sandbox` changed).
+`sandbox/__init__.py`, and all pre-existing tests. Web endpoints `api_create_sandbox`,
+`api_restore_sandbox`, `api_health` are unchanged (only `api_snapshot_sandbox` changed).
+**Removed 2026-06-12 (deviation from upstream):** the repo-image stack — `scheduler/image_builder.py`,
+`tests/test_scheduler.py`, and the `api_build_repo_image`/`api_delete_provider_image` web endpoints
+(`_stream_build_logs` was preserved into `scheduler/callback.py`). The env-profile composite path
+(`api_validate_environment` → `agent_runtime_layer`) is the sole pre-built-image mechanism.
 
 ## Known Issue: rename is incomplete
 

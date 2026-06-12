@@ -3,9 +3,9 @@
  *
  * Token format: `Bearer <timestampMs>.<hex HMAC-SHA256(MODAL_API_SECRET, timestampMs)>`.
  * The signature covers ONLY the timestamp, so a token is a time-boxed proof of
- * the shared secret (not a per-request signature). Outbound generators are also
- * (historically) inlined in session-do.ts:generateModalToken and
- * cron/repo-image-build.ts — keep the FORMAT in sync if you change it here.
+ * the shared secret (not a per-request signature). The outbound generator is also
+ * (historically) inlined in session-do.ts:generateModalToken — keep the FORMAT in
+ * sync if you change it here.
  *
  * `verifyModalToken` is the inbound side: it authenticates a Modal→worker
  * callback. It recomputes the HMAC, compares in constant time, and rejects
