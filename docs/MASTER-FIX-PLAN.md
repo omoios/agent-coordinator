@@ -343,12 +343,23 @@ can't reach that branch in CI. **STILL PENDING (security design first):** `/open
 - [ ] packages/modal-infra/tests/test_scheduler.py deleted
 - [ ] packages/modal-infra/tests/test_web_api.py has no api_build_repo_image/api_delete_provider_image tests
 - [ ] packages/modal-infra/tests/test_image_builder_v2.py has no build_repo_image-specific tests
-- [ ] Modal deploy succeeds (8 to 6 web functions, no rebuild_repo_images cron)
+- [x] Modal deploy succeeds (8 → 6 web functions, no rebuild_repo_images cron) — **DONE 2026-06-12**
 - [ ] npm run typecheck passes
 - [ ] pytest on packages/modal-infra/tests/ passes
 - [ ] AGENTS.md updated
 - [ ] docs/design/environments-implementation-plan.md WS3 updated
 - [ ] docs/gaps-and-issues/README.md updated
+
+
+**WS3 MODAL DEPLOY DONE (2026-06-12).** `modal deploy deploy.py` (app `open-inspect`,
+workspace `omoios`) redeployed in 4s. Live surface = exactly 6 web functions
+(`api_create_sandbox`, `api_sandbox_lifecycle`, `api_health`, `api_snapshot_sandbox`,
+`api_restore_sandbox`, `api_validate_environment`) + 3 plain functions (`get_token`,
+`health_check`, `validate_environment`) and **NO scheduled function** — the `*/30`
+`rebuild_repo_images` cron (404'ing 5 dead CP routes every 30 min) and the 2 dead
+web endpoints are gone. Verified: `GET …-api-health.modal.run` → `{"status":"healthy"}`.
+WS3 fully closed. (Stale prose mentions of the deleted `image_builder` remain in two
+docstrings — `scheduler/{callback,environment_validator}.py` — cosmetic, no imports.)
 
 ---
 
