@@ -58,7 +58,7 @@ async function refreshViaControlPlane() {
     );
   }
 
-  const response = await fetch(`${controlPlaneUrl}/sessions/${sessionId}/openai-token-refresh`, {
+  const response = await fetch(`${controlPlaneUrl}/api/sessions/${sessionId}/openai-token-refresh`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${authToken}`,

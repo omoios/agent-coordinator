@@ -25,7 +25,7 @@ async function bridgeFetch(urlPath, options = {}) {
   if (!sessionId) {
     throw new Error("Session ID not found in SESSION_CONFIG environment variable");
   }
-  const url = `${BRIDGE_URL}/sessions/${sessionId}${urlPath}`;
+  const url = `${BRIDGE_URL}/api/sessions/${sessionId}${urlPath}`;
   const headers = new Headers(options.headers || {});
   headers.set("Authorization", `Bearer ${BRIDGE_TOKEN}`);
   const isFormDataBody = typeof FormData !== "undefined" && options.body instanceof FormData;

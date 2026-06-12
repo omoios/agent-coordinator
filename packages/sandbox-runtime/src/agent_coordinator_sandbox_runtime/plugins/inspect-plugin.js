@@ -104,7 +104,7 @@ export default tool({
       }
 
       // Use the session-specific endpoint
-      const url = `${BRIDGE_URL}/sessions/${sessionId}/pr`;
+      const url = `${BRIDGE_URL}/api/sessions/${sessionId}/pr`;
       console.log(`[create-pull-request] Calling PR endpoint: ${url}`);
 
       const response = await fetch(url, {

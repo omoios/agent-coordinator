@@ -32,7 +32,7 @@ export async function bridgeFetch(path, options = {}) {
     throw new Error("Session ID not found in SESSION_CONFIG environment variable");
   }
 
-  const url = `${BRIDGE_URL}/sessions/${sessionId}${path}`;
+  const url = `${BRIDGE_URL}/api/sessions/${sessionId}${path}`;
   const headers = new Headers(options.headers || {});
   headers.set("Authorization", `Bearer ${BRIDGE_TOKEN}`);
 

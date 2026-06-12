@@ -213,6 +213,21 @@
 - [ ] entrypoint.py:1074 is correctly using /api/sessions/{id}/sandbox-error — NO CHANGE MADE (confirmed)
 - [ ] Background doc corrected: removes the false claim that /pr, /media, /openai-token-refresh server routes exist
 
+**Execution note (2026-06-12) — split into WS2a (done) + WS2b (pending design sign-off).**
+**WS2a DONE (commit pending):** the `/api` prefix fix landed in all four URL builders
+(`tools/_bridge-client.js:35`, `bin/upload-media.js:28`, `plugins/inspect-plugin.js:107`,
+`plugins/codex-auth-plugin.js:61`) + a `test/node/sandbox-tool-url-prefix.test.ts` conformance
+guard (every `/sessions/${…}` template must be `/api/sessions/${…}`). `entrypoint.py:1074`
+confirmed correct, untouched. **WS2b PENDING — the four routes are net-new features, not a
+prefix fix, and two are security-sensitive** (so they are NOT being built blind):
+`/openai-token-refresh` returns a **decrypted OAuth token** (needs the AES-GCM decrypt +
+participant-scope design + 401/leak review); `/children` is a whole child-session-spawn
+subsystem (`doSpawnChild` + 4 routes + run-token inheritance + `spawn_depth` abuse limits).
+`/media` (store artifact) and `/pr` (GitHub PR via installation token) are lower-risk but still
+need DO-handler + GitHub-token-flow design. Recommend building in risk order: `/media` → `/pr`
+→ `/openai-token-refresh` → `/children`, each with the e2e + fault tests listed above. Until
+then the tools' URLs are correct but the endpoints still 404 (the features are unbuilt, not broken).
+
 ---
 
 ## WS3 — Repo-image stack — full kill
