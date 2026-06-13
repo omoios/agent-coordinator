@@ -55,9 +55,14 @@ export default function StartPage() {
   // Honest fork fallback: when a run can't be re-run inline (its original task
   // couldn't be recovered) the Runs page sends the user here with `?repo=` so
   // the repo is preselected and they only need to (re)type the task.
+  // Preselect from query params: `?repo=` (from Runs fork fallback) and `?task=`
+  // (from the bare chat composer routing here when it has no repo-bound session).
   useEffect(() => {
-    const preselect = new URLSearchParams(window.location.search).get("repo");
-    if (preselect) setRepo(preselect);
+    const params = new URLSearchParams(window.location.search);
+    const preselectRepo = params.get("repo");
+    if (preselectRepo) setRepo(preselectRepo);
+    const preselectTask = params.get("task");
+    if (preselectTask) setTask(preselectTask);
   }, []);
 
   const handleStart = useCallback(async () => {

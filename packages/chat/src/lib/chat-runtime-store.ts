@@ -498,6 +498,14 @@ export function useChatRuntime() {
       }
 
       if (getChatMode() === "real") {
+        // The bare composer has no repo-bound session, and the backend rejects a
+        // repo-less /start ("session missing repo_owner/repo_name"). Route to the
+        // Start flow with the task prefilled so the user picks a repo; Start
+        // creates the session+repo and navigates back here to auto-send.
+        if (!getChatConfig().real.sessionId) {
+          window.location.href = "/start?task=" + encodeURIComponent(userText);
+          return;
+        }
         await streamReal(userText);
         return;
       }
