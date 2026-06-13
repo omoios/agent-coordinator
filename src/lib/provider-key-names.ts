@@ -27,7 +27,9 @@ export const PROVIDER_KEY_NAMES: Record<string, string> = {
   openrouter: "OPENROUTER_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
   together: "TOGETHER_API_KEY",
-  zai: "ZAI_API_KEY",
+  // Hyphenated id matches OpenCode/models.dev + the sandbox provider_secret_map
+  // ("zai-coding-plan"), so `model.split("/")[0]` resolves end-to-end.
+  "zai-coding-plan": "ZAI_API_KEY",
   ollama: "OLLAMA_API_KEY",
 };
 

@@ -2809,7 +2809,7 @@ export class SessionDO implements DurableObject {
       "openrouter": "OPENROUTER_API_KEY",
       "deepseek": "DEEPSEEK_API_KEY",
       "together": "TOGETHER_API_KEY",
-      "zai": "ZAI_API_KEY",
+      "zai-coding-plan": "ZAI_API_KEY",
     };
     const expectedSecret = provider ? providerKeyMap[provider] : null;
 

@@ -1886,6 +1886,40 @@ describe('POST /api/sessions/:id/smoke-test', () => {
     expect(body.error_class).toBe('missing_provider_key');
     expect(body.provider).toBe('groq');
   });
+
+  it('recognizes the zai-coding-plan provider (aligned with the sandbox provider map)', async () => {
+    const principal = await signupPrincipal('smoke-zai');
+
+    const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: principal.cookie },
+      body: JSON.stringify({
+        title: 'zai session',
+        repo_owner: 'test-owner',
+        repo_name: 'test-repo',
+        model: 'zai-coding-plan/glm-4.6',
+      }),
+    });
+    expect(sessionRes.status).toBe(201);
+    const { id: sessionId } = (await sessionRes.json()) as { id: string };
+
+    // `zai-coding-plan` must resolve to ZAI_API_KEY end-to-end. Pre-rename the CP
+    // map keyed this provider as "zai", so a "zai-coding-plan/..." model fell
+    // through (expectedSecret null) and the key check was silently skipped.
+    const smokeRes = await SELF.fetch(`http://localhost/api/sessions/${sessionId}/smoke-test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: principal.cookie },
+    });
+    expect(smokeRes.status).toBe(422);
+    const body = (await smokeRes.json()) as {
+      error_class: string;
+      provider: string;
+      expected_secret: string;
+    };
+    expect(body.error_class).toBe('missing_provider_key');
+    expect(body.provider).toBe('zai-coding-plan');
+    expect(body.expected_secret).toBe('ZAI_API_KEY');
+  });
 });
 
 describe('CORS · browser preflight', () => {
