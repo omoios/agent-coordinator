@@ -5,6 +5,13 @@
 // :8789). Deliberately not the better-auth React client — keeping this as plain
 // fetch avoids adding a dependency to the chat package for this first pass.
 
+import type {
+  SecretSummary,
+  ModelInfo,
+  ProviderKeyInfo,
+  ModelDefaults,
+} from "@agent-coordinator/sdk";
+
 /** Resolve the control-plane worker origin. Override with VITE_BASE_URL. */
 export function controlPlaneUrl(): string {
   const fromEnv = import.meta.env.VITE_BASE_URL as string | undefined;
@@ -413,4 +420,83 @@ export async function mintApiKey(
 /** Bootstrap the SPA's own key during onboarding (cookie session). */
 export function mintAppKey(): Promise<{ id: string; key: string }> {
   return mintApiKey({ name: "chat-spa" });
+}
+
+// ── Secrets + models/provider-keys (SESSION/cookie-authed) ───────────────────
+// Every endpoint below requires secrets:read/secrets:write (even GET /api/models
+// — models.ts:29). The SPA's own x-api-key (VITE_API_KEY) is least-privilege
+// (sessions:*/runs:* only), so the SDK transport 403s `insufficient_scope` here.
+// These ride the human cookie session (full-scope) like the api-key endpoints.
+// Request shapes mirror the SDK resources verbatim so behavior is identical.
+
+const secretScopeQuery = (opts?: { repo?: string }): string =>
+  opts?.repo ? `?repo=${encodeURIComponent(opts.repo)}` : "";
+
+export function listSecrets(): Promise<SecretSummary[]> {
+  return api<SecretSummary[]>("/api/secrets");
+}
+
+export async function setSecret(
+  key: string,
+  value: string,
+  opts?: { repo?: string },
+): Promise<void> {
+  await api(`/api/secrets/${encodeURIComponent(key)}${secretScopeQuery(opts)}`, {
+    method: "PUT",
+    body: JSON.stringify({ value }),
+  });
+}
+
+export async function deleteSecret(
+  key: string,
+  opts?: { repo?: string },
+): Promise<boolean> {
+  try {
+    await api(`/api/secrets/${encodeURIComponent(key)}${secretScopeQuery(opts)}`, {
+      method: "DELETE",
+    });
+    return true;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return false;
+    throw e;
+  }
+}
+
+export async function setSecretStatus(
+  key: string,
+  status: "active" | "disabled",
+  opts?: { repo?: string },
+): Promise<void> {
+  await api(
+    `/api/secrets/${encodeURIComponent(key)}/status${secretScopeQuery(opts)}`,
+    { method: "PUT", body: JSON.stringify({ status }) },
+  );
+}
+
+export async function listModels(): Promise<ModelInfo[]> {
+  const res = await api<{ models: ModelInfo[] }>("/api/models");
+  return res.models ?? [];
+}
+
+export async function listProviderKeys(): Promise<ProviderKeyInfo[]> {
+  const res = await api<{ providerKeys: ProviderKeyInfo[] }>("/api/provider-keys");
+  return res.providerKeys ?? [];
+}
+
+export function createProviderKey(input: {
+  provider: string;
+  apiKey: string;
+}): Promise<unknown> {
+  return api("/api/provider-keys", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function getDefaultModel(): Promise<ModelDefaults> {
+  return api<ModelDefaults>("/api/models/defaults");
+}
+
+export function setDefaultModel(defaultModel: string): Promise<ModelDefaults> {
+  return api<ModelDefaults>("/api/models/defaults", {
+    method: "PUT",
+    body: JSON.stringify({ defaultModel }),
+  });
 }

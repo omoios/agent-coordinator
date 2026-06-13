@@ -1,4 +1,4 @@
-import { AgentCoordinator } from "@agent-coordinator/sdk";
+import { listModels, listProviderKeys, createProviderKey, getDefaultModel, setDefaultModel } from "../lib/control-plane.js";
 import type {
   ModelDefaults,
   ModelInfo,
@@ -6,7 +6,6 @@ import type {
 } from "@agent-coordinator/sdk";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { requireSdkClient } from "../lib/sdk.js";
 import { DEMO_MODEL_DEFAULTS, DEMO_PROVIDER_KEYS } from "../lib/demo-data.js";
 
 const DEMO_MODE = import.meta.env.VITE_CHAT_MODE !== "real";
@@ -45,9 +44,6 @@ function getDemoDefaults(): ModelDefaults {
   return { defaultModel: DEMO_MODEL_DEFAULTS[0]?.value ?? null };
 }
 
-function getSdkClient(): AgentCoordinator {
-  return requireSdkClient("load model settings");
-}
 
 export const useModelsStore = create<ModelsStoreState>()(
   persist(
@@ -73,7 +69,7 @@ export const useModelsStore = create<ModelsStoreState>()(
             set({ models: [], loading: false });
             return;
           }
-          const { models } = await getSdkClient().models.list();
+          const models = await listModels();
           set({ models, loading: false });
         } catch (error) {
           set({
@@ -90,7 +86,7 @@ export const useModelsStore = create<ModelsStoreState>()(
             set({ providerKeys: mapDemoProviderKeys(), loading: false });
             return;
           }
-          const { providerKeys } = await getSdkClient().models.providerKeys.list();
+          const providerKeys = await listProviderKeys();
           set({ providerKeys, loading: false });
         } catch (error) {
           set({
@@ -110,7 +106,7 @@ export const useModelsStore = create<ModelsStoreState>()(
             set({ defaults: getDemoDefaults(), loading: false });
             return;
           }
-          const defaults = await getSdkClient().models.defaults.get();
+          const defaults = await getDefaultModel();
           set({ defaults, loading: false });
         } catch (error) {
           set({
@@ -139,11 +135,8 @@ export const useModelsStore = create<ModelsStoreState>()(
             }));
             return;
           }
-          const key = await getSdkClient().models.providerKeys.create(input);
-          set((state) => ({
-            providerKeys: [...state.providerKeys, key],
-            loading: false,
-          }));
+          await createProviderKey(input);
+          await get().fetchProviderKeys();
         } catch (error) {
           set({
             loading: false,
@@ -162,7 +155,7 @@ export const useModelsStore = create<ModelsStoreState>()(
             set({ defaults: { defaultModel }, loading: false });
             return;
           }
-          const defaults = await getSdkClient().models.defaults.set(defaultModel);
+          const defaults = await setDefaultModel(defaultModel);
           set({ defaults, loading: false });
         } catch (error) {
           set({

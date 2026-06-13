@@ -1,5 +1,5 @@
 import type { SecretSummary } from "@agent-coordinator/sdk";
-import { getSdkClient } from "../lib/sdk.js";
+import { listSecrets as cpListSecrets, setSecret as cpSetSecret, deleteSecret as cpDeleteSecret, setSecretStatus as cpSetSecretStatus } from "../lib/control-plane.js";
 import { create } from "zustand";
 import { persist, subscribeWithSelector } from "zustand/middleware";
 import { DEMO_SECRETS } from "../lib/demo-data.js";
@@ -62,25 +62,12 @@ export const useSecretsStore = create<SecretsStoreState>()(
 						return;
 					}
 
-					const client = getSdkClient();
-					if (!client) {
-						set({ secrets: [], loading: false, error: null });
-						return;
-					}
-
 					set({ loading: true, error: null });
-
 					try {
-						const secrets = await client.secrets.list();
+						const secrets = await cpListSecrets();
 						set({ secrets, loading: false, error: null });
 					} catch (error) {
-						set({
-							loading: false,
-							error:
-								error instanceof Error
-									? error.message
-									: "Failed to fetch secrets",
-						});
+						set({ loading: false, error: error instanceof Error ? error.message : "Failed to fetch secrets" });
 					}
 				},
 
@@ -102,24 +89,13 @@ export const useSecretsStore = create<SecretsStoreState>()(
 						return;
 					}
 
-					const client = getSdkClient();
-					if (!client) {
-						set({ loading: false, error: null });
-						return;
-					}
-
 					set({ loading: true, error: null });
-
 					try {
-						await client.secrets.set(key, value, opts);
-						const secrets = await client.secrets.list();
+						await cpSetSecret(key, value, opts);
+						const secrets = await cpListSecrets();
 						set({ secrets, loading: false, error: null });
 					} catch (error) {
-						set({
-							loading: false,
-							error:
-								error instanceof Error ? error.message : "Failed to set secret",
-						});
+						set({ loading: false, error: error instanceof Error ? error.message : "Failed to set secret" });
 					}
 				},
 
@@ -133,16 +109,9 @@ export const useSecretsStore = create<SecretsStoreState>()(
 						return true;
 					}
 
-					const client = getSdkClient();
-					if (!client) {
-						set({ loading: false, error: null });
-						return false;
-					}
-
 					set({ loading: true, error: null });
-
 					try {
-						const deleted = await client.secrets.delete(key, opts);
+						const deleted = await cpDeleteSecret(key, opts);
 						if (deleted) {
 							set((state) => ({
 								secrets: state.secrets.filter((secret) => secret.key !== key),
@@ -154,13 +123,7 @@ export const useSecretsStore = create<SecretsStoreState>()(
 						}
 						return deleted;
 					} catch (error) {
-						set({
-							loading: false,
-							error:
-								error instanceof Error
-									? error.message
-									: "Failed to delete secret",
-						});
+						set({ loading: false, error: error instanceof Error ? error.message : "Failed to delete secret" });
 						return false;
 					}
 				},
@@ -177,27 +140,13 @@ export const useSecretsStore = create<SecretsStoreState>()(
 						return;
 					}
 
-					const client = getSdkClient();
-					if (!client) {
-						set({ loading: false, error: null });
-						return;
-					}
-
 					set({ loading: true, error: null });
-
 					try {
-						await client.secrets.setStatus(key, status, opts);
-						// Re-list so the row reflects the persisted status.
-						const secrets = await client.secrets.list();
+						await cpSetSecretStatus(key, status, opts);
+						const secrets = await cpListSecrets();
 						set({ secrets, loading: false, error: null });
 					} catch (error) {
-						set({
-							loading: false,
-							error:
-								error instanceof Error
-									? error.message
-									: "Failed to update secret status",
-						});
+						set({ loading: false, error: error instanceof Error ? error.message : "Failed to update secret status" });
 						throw error;
 					}
 				},
