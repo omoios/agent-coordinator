@@ -24,6 +24,15 @@ import {
 
 type Mode = "signin" | "signup";
 
+// Read the `?return=` query param, validated as a same-origin path to avoid an
+// open redirect. Must start with a single "/" — "//foo" is a protocol-relative
+// external URL and is rejected. Anything else falls back to "/".
+function safeReturnPath(): string {
+  const raw = new URLSearchParams(window.location.search).get("return");
+  if (raw && raw.startsWith("/") && !raw.startsWith("//")) return raw;
+  return "/";
+}
+
 export default function SignInPage() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -54,7 +63,7 @@ export default function SignInPage() {
       }
       const s = await getSession();
       setUser(s?.user ?? null);
-      if (s?.user) window.location.href = "/account";
+      if (s?.user) window.location.href = safeReturnPath();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Sign-in failed.");
     } finally {
@@ -65,7 +74,7 @@ export default function SignInPage() {
   async function handleGithub() {
     setBusy(true);
     try {
-      const url = await signInGithubUrl(`${window.location.origin}/account`);
+      const url = await signInGithubUrl(window.location.origin + safeReturnPath());
       window.location.href = url;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not start GitHub sign-in.");

@@ -28,6 +28,32 @@ interface InstallationPayload {
   repositories_removed?: Array<{ id?: number; name?: string; full_name?: string }>;
 }
 
+/**
+ * The post-install redirect target. GitHub preserves the `state` we put on the
+ * install URL through the install → Setup-URL hop, so the SPA can ask to be
+ * returned to itself. We ONLY honor an https origin that is in the trusted
+ * frontend allowlist (ALLOWED_ORIGINS) — otherwise `state` is an open-redirect
+ * vector. Returns the validated absolute URL, or null to fall back.
+ */
+export function trustedReturnUrl(
+  state: string | undefined,
+  allowedOrigins: string | undefined,
+): string | null {
+  if (!state) return null;
+  let url: URL;
+  try {
+    url = new URL(state);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  const trusted = (allowedOrigins ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return trusted.includes(url.origin) ? url.toString() : null;
+}
+
 export function createGithubRouter(): Hono<{ Bindings: Bindings; Variables: Variables }> {
   const router = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -163,7 +189,10 @@ export function createGithubRouter(): Hono<{ Bindings: Bindings; Variables: Vari
       /* audit must not block */
     }
 
-    return c.redirect(c.env.BETTER_AUTH_URL || "/");
+    // Return to the SPA that started the install (its origin rides along as
+    // `state`); fall back to the control-plane URL when absent/untrusted.
+    const returnTo = trustedReturnUrl(c.req.query("state"), c.env.ALLOWED_ORIGINS);
+    return c.redirect(returnTo ?? c.env.BETTER_AUTH_URL ?? "/");
   });
 
   // POST /api/webhooks/github — inbound GitHub App webhook. Authenticated by the

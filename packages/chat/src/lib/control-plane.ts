@@ -191,12 +191,20 @@ export function createRepo(input: {
 
 // ── GitHub App install ─────────────────────────────────────────────────────────
 
-/** Org-level install/settings page for the platform GitHub App. Opening this in
- *  a new tab lets a user install (or re-configure) the app on their org. After
- *  install, GitHub redirects back to `{baseUrl}/api/github/setup?installation_id=…`
- *  which binds the installation to the user's org. */
+/** Generic install URL for the platform GitHub App. Opening this lets ANY org
+ *  install (or re-configure) the app — not just omoios. After install, GitHub
+ *  redirects to the app's Setup URL (`{baseUrl}/api/github/setup?installation_id=…`)
+ *  which binds the installation to the user's org, then the CP redirects back to
+ *  the SPA when a trusted `state` origin is supplied (see `githubInstallUrl`). */
 export const GITHUB_APP_INSTALL_URL =
-  "https://github.com/organizations/omoios/settings/apps/omoios-bg-plane";
+  "https://github.com/apps/omoios-bg-plane/installations/new";
+
+/** Install link carrying a same-origin return URL in `state`. GitHub preserves
+ *  `state` through install → the CP's Setup URL → redirect back to the SPA, so
+ *  the user lands back on `returnPath` once their org is bound. */
+export function githubInstallUrl(returnPath = "/onboarding/github"): string {
+  return `${GITHUB_APP_INSTALL_URL}?state=${encodeURIComponent(window.location.origin + returnPath)}`;
+}
 
 // ── Organization ───────────────────────────────────────────────────────────────
 // Better Auth's `organization` plugin auto-mounts REST endpoints under
@@ -369,4 +377,16 @@ export function revokeApiKey(keyId: string): Promise<unknown> {
     method: "POST",
     body: JSON.stringify({ keyId }),
   });
+}
+
+// Mint a fresh `ac_` key for the caller's org via the cookie session. Unlike the
+// SDK's x-api-key mint (which needs an existing key), this bootstraps a brand-new
+// user from their Better Auth session cookie — the CP endpoint returns the full
+// key string exactly once, so the caller MUST cache it. Returns `{ id, key }`.
+export async function mintAppKey(): Promise<{ id: string; key: string }> {
+  const res = await api<{ id: string; key: string }>("/api/me/api-key", {
+    method: "POST",
+    body: JSON.stringify({ name: "chat-spa" }),
+  });
+  return { id: res.id, key: res.key };
 }

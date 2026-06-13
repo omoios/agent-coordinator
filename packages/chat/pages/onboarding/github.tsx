@@ -13,8 +13,8 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import {
-	GITHUB_APP_INSTALL_URL,
 	getSession,
+	githubInstallUrl,
 	type SessionUser,
 } from "@/lib/control-plane";
 import { DEMO_REPOS } from "@/lib/demo-data";
@@ -113,7 +113,7 @@ export default function OnboardingGithubPage() {
 						<div className="flex flex-wrap items-center gap-3">
 							<Button asChild>
 								<a
-									href={GITHUB_APP_INSTALL_URL}
+									href={githubInstallUrl()}
 									target="_blank"
 									rel="noreferrer"
 								>

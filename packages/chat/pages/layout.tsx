@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { initCrossTabSync } from "@/lib/cross-tab-sync";
-import { controlPlaneUrl } from "@/lib/control-plane";
+import { controlPlaneUrl, getSession, mintAppKey } from "@/lib/control-plane";
+import { getChatMode, setChatMode } from "@/lib/config";
 import "@/styles.css";
 
 function RootErrorFallback({ error }: FallbackProps) {
@@ -44,6 +45,54 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		const cleanup = initCrossTabSync();
 		return () => cleanup();
+	}, []);
+
+	// Real-mode auth gate + key bootstrap (no-op for mock/demo). On mount we
+	// confirm a Better Auth session and, for a signed-in user with no cached key
+	// yet, mint one via the cookie session so the SDK runs as THIS user's org
+	// instead of a baked VITE_API_KEY. Everything is caught so the app never
+	// white-screens, and the mint failure path keeps the existing key fallback.
+	useEffect(() => {
+		if (getChatMode() !== "real") return;
+		// Never gate the sign-in page itself, or it redirect-loops.
+		if (window.location.pathname === "/signin") return;
+		let cancelled = false;
+		void (async () => {
+			try {
+				const session = await getSession();
+				if (cancelled) return;
+				if (!session) {
+					window.location.href =
+						"/signin?return=" +
+						encodeURIComponent(
+							window.location.pathname + window.location.search,
+						);
+					return;
+				}
+				const cached = localStorage.getItem("ac-spa-key");
+				if (cached) {
+					setChatMode("real", { apiKey: cached });
+					return;
+				}
+				try {
+					const { key } = await mintAppKey();
+					if (cancelled) return;
+					localStorage.setItem("ac-spa-key", key);
+					setChatMode("real", { apiKey: key });
+				} catch (err) {
+					// Leave the existing apiKey (VITE_API_KEY fallback) untouched and
+					// do NOT redirect — a transient mint failure must not loop.
+					console.error("[chat] failed to mint app key; keeping fallback", err);
+				}
+			} catch (err) {
+				// Resilience: any thrown error (e.g. session probe) is swallowed so
+				// the app stays usable rather than white-screening.
+				console.error("[chat] auth gate error", err);
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
 	}, []);
 
 	useEffect(() => {
