@@ -29,6 +29,7 @@ import {
 import { useReposStore } from "@/store/repos-store";
 import { useRunsStore } from "@/store/runs-store";
 import { useSessionsStore } from "@/store/sessions-store";
+import { useModelsStore } from "@/store/models-store";
 
 const ENVS = ["dev", "staging", "production"];
 const MODES = ["read-only", "suggest patch", "draft PR"];
@@ -36,21 +37,34 @@ const MODES = ["read-only", "suggest patch", "draft PR"];
 export default function StartPage() {
   const { runs: storeRuns, fetchRuns } = useRunsStore();
   const { repos: storeRepos, fetchRepos, loading: reposLoading } = useReposStore();
+  const {
+    models: storeModels,
+    defaults: modelDefaults,
+    fetchModels,
+    fetchDefaults,
+  } = useModelsStore();
   const [task, setTask] = useState("");
   const [repo, setRepo] = useState("");
   const [env, setEnv] = useState("staging");
   const [mode, setMode] = useState("draft PR");
+  const [model, setModel] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
-    const abort = new AbortController();
     fetchRuns();
     fetchRepos();
-    return () => {
-      abort.abort();
-    };
-  }, [fetchRuns, fetchRepos]);
+    // The org's used models + default feed the model picker below.
+    fetchModels();
+    fetchDefaults();
+  }, [fetchRuns, fetchRepos, fetchModels, fetchDefaults]);
+
+  // Default the run's model to the org default once it loads, unless the user
+  // already picked one. Leaving it empty is fine — the control plane resolves
+  // the org default on create and fails loudly if none is configured.
+  useEffect(() => {
+    if (!model && modelDefaults?.defaultModel) setModel(modelDefaults.defaultModel);
+  }, [modelDefaults, model]);
 
   // Honest fork fallback: when a run can't be re-run inline (its original task
   // couldn't be recovered) the Runs page sends the user here with `?repo=` so
@@ -87,7 +101,7 @@ export default function StartPage() {
         }
         const session = await useSessionsStore
           .getState()
-          .createSession({ title: fullTitle, repo });
+          .createSession({ title: fullTitle, repo, model: model || undefined });
         await session.start();
         // Hand the typed task to the chat across the full-page navigation. The
         // chat reads + clears this on mount and auto-sends it as the first turn.
@@ -105,7 +119,7 @@ export default function StartPage() {
       setSubmitError(message);
       setSubmitting(false);
     }
-  }, [task, repo, env, mode]);
+  }, [task, repo, env, mode, model]);
 
   const displayRepos = useMemo(() => {
     const isReal = import.meta.env.VITE_CHAT_MODE === "real";
@@ -120,6 +134,16 @@ export default function StartPage() {
       lastTask: undefined,
     }));
   }, [storeRepos]);
+
+  // Picker options: the org default plus any models the org has actually used
+  // (deduped). Empty for a brand-new org with no default — the picker hides and
+  // the control plane resolves/​fails-loud on create.
+  const modelOptions = useMemo(() => {
+    const ids = new Set<string>();
+    if (modelDefaults?.defaultModel) ids.add(modelDefaults.defaultModel);
+    for (const m of storeModels) ids.add(m.id);
+    return [...ids];
+  }, [storeModels, modelDefaults]);
 
   // Real mode with no connected repos: the repo select would be an empty,
   // dead-end dropdown that fails submit. Surface a path to onboarding instead.
@@ -270,6 +294,24 @@ export default function StartPage() {
                   </SelectContent>
                 </Select>
               </div>
+
+              {modelOptions.length > 0 && (
+                <div className="grid gap-1.5">
+                  <Label className="text-xs text-muted-foreground">Model</Label>
+                  <Select value={model} onValueChange={setModel}>
+                    <SelectTrigger className="w-56">
+                      <SelectValue placeholder="Org default" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {modelOptions.map((id) => (
+                        <SelectItem key={id} value={id}>
+                          {id}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
 
               <div className="flex flex-col items-center gap-2">
                 <Button

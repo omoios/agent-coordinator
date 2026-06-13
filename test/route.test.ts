@@ -1849,6 +1849,43 @@ describe('POST /api/sessions/:id/smoke-test', () => {
 
     expect(smokeRes.status).toBe(404);
   });
+
+  it('resolves the org default model on create when the body omits one', async () => {
+    // Fresh org so the default does not leak into the no_model test above.
+    const principal = await signupPrincipal('smoke-default-model');
+
+    const putRes = await SELF.fetch('http://localhost/api/models/defaults', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: principal.cookie },
+      body: JSON.stringify({ defaultModel: 'groq/llama-3' }),
+    });
+    expect(putRes.status).toBe(200);
+
+    // Repo session with NO model in the body — the create handler must fall back
+    // to the org default and seed the DO with it.
+    const sessionRes = await SELF.fetch('http://localhost/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: principal.cookie },
+      body: JSON.stringify({
+        title: 'Default-model session',
+        repo_owner: 'test-owner',
+        repo_name: 'test-repo',
+      }),
+    });
+    expect(sessionRes.status).toBe(201);
+    const { id: sessionId } = (await sessionRes.json()) as { id: string };
+
+    // smoke-test reads session.model from the DO. If the default flowed through,
+    // it derives the provider (groq) instead of failing with no_model.
+    const smokeRes = await SELF.fetch(`http://localhost/api/sessions/${sessionId}/smoke-test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: principal.cookie },
+    });
+    expect(smokeRes.status).toBe(422);
+    const body = (await smokeRes.json()) as { error_class: string; provider: string };
+    expect(body.error_class).toBe('missing_provider_key');
+    expect(body.provider).toBe('groq');
+  });
 });
 
 describe('CORS · browser preflight', () => {

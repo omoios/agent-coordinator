@@ -1934,6 +1934,28 @@ export class SessionDO implements DurableObject {
     }
 
     // ── Sandbox-mode dispatch (production path) ────────────────────────
+    // A model-less run lets OpenCode fall back to its own invalid baked-in
+    // default model → an opaque "No endpoints found" provider error and an
+    // infinite client spinner. Fail loudly instead of dispatching: no hardcoded
+    // model default (provider-neutrality) — surface a clear, actionable error
+    // wrapped as a sandbox_event so the SDK stream maps it to a thrown error.
+    if (!session?.model) {
+      const message =
+        "No model configured for this run. Set a default model in Settings → Models.";
+      this.log.warn("prompt.no_model", { message_id: messageId });
+      this.markMessageFailed(messageId, message);
+      const errorEvent = { type: "error", error: message, fatal: true, messageId };
+      this.persistEvent(errorEvent);
+      this.broadcastToClients({ type: "sandbox_event", event: errorEvent });
+      this.broadcastToClients({
+        type: "processing_status",
+        isProcessing: false,
+        messageId,
+      });
+      this.reconcileSessionStatusAfterExecution(false);
+      return;
+    }
+
     this.log.info("prompt.start", {
       message_id: messageId,
       author_id: authorId,

@@ -164,3 +164,73 @@ describe("Bridge-to-DO WebSocket integration", () => {
     ws.close();
   });
 });
+
+describe("Sandbox dispatch — no model configured", () => {
+  const NO_MODEL_NS = "bridge-do-no-model";
+  const TOKEN = "no-model-test-token";
+  const SANDBOX_ID = "no-model-sandbox-001";
+
+  function noModelStub(): DurableObjectStub {
+    return env.SESSION_DO.get(env.SESSION_DO.idFromName(NO_MODEL_NS));
+  }
+
+  beforeEach(async () => {
+    // Init WITHOUT a model — the org never configured a default and none was
+    // passed on create, so the run reaches the sandbox dispatch model-less.
+    await noModelStub().fetch("http://localhost/?action=__init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        repo_owner: "test",
+        repo_name: "test",
+        sandbox_auth_token: TOKEN,
+      }),
+    });
+  });
+
+  it("fails the run loudly instead of dispatching a model-less prompt", async () => {
+    const stub = noModelStub();
+    const sandboxWs = await openSandboxWebSocket(stub, TOKEN, SANDBOX_ID);
+    const sandboxFrames: string[] = [];
+    sandboxWs.addEventListener("message", (e) => sandboxFrames.push(e.data as string));
+
+    const clientRes = await stub.fetch("http://localhost/?type=client", {
+      headers: { Upgrade: "websocket" },
+    });
+    const clientWs = clientRes.webSocket!;
+    clientWs.accept();
+    const clientFrames: string[] = [];
+    clientWs.addEventListener("message", (e) => clientFrames.push(e.data as string));
+
+    const msgRes = await stub.fetch("http://localhost/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ author_id: "user-1", content: "explain repo" }),
+    });
+    const msg = (await msgRes.json()) as { id: string };
+
+    await new Promise((r) => setTimeout(r, 200));
+
+    // The client gets a wrapped `error` sandbox_event — the exact shape the SDK
+    // stream maps to a thrown BridgeError (so the chat shows an error, not a
+    // spinner).
+    const errored = clientFrames.some(
+      (f) => f.includes("sandbox_event") && f.includes("No model configured"),
+    );
+    expect(errored).toBe(true);
+
+    // No prompt was dispatched to the sandbox — OpenCode can never fall back to
+    // its invalid baked-in default.
+    const dispatched = sandboxFrames.some((f) => f.includes('"type":"prompt"'));
+    expect(dispatched).toBe(false);
+
+    // The message is terminally failed with the actionable reason.
+    const getRes = await stub.fetch(`http://localhost/messages/${msg.id}`);
+    const updated = (await getRes.json()) as Record<string, unknown>;
+    expect(updated.status).toBe("failed");
+    expect(String(updated.error_message)).toContain("No model configured");
+
+    sandboxWs.close();
+    clientWs.close();
+  });
+});

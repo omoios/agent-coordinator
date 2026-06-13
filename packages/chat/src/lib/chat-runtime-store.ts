@@ -409,8 +409,13 @@ export function useChatRuntime() {
       if (abortTokenRef.current === token) {
         const message = err instanceof Error ? err.message : String(err);
         useChatStore.getState().updateMessage(assistantId, {
-          content: [{ type: "error", message } as never],
-          status: { type: "complete", reason: "error" },
+          // assistant-ui renders the error banner (MessagePrimitive.Error →
+          // ErrorPrimitive.Message reads status.error) ONLY for an
+          // `incomplete`/`error` status. A `complete` status or a bogus
+          // `{type:"error"}` content part renders nothing → blank turn that
+          // looks "stuck". Keep any partial streamed content; the banner shows
+          // below it.
+          status: { type: "incomplete", reason: "error", error: message },
         } as never);
       }
     } finally {

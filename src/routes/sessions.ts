@@ -38,6 +38,8 @@ import {
 import { isRepoEntitled } from "../lib/repo-entitlement";
 import { createApiKeyPolicyRepo } from "../lib/api-key-policy-repo";
 import { enforceKeyPolicy } from "../lib/api-key-restrictions";
+import { createSecretRepo } from "../lib/secret-repo";
+import { MODEL_DEFAULT_SECRET_KEY } from "../lib/provider-key-names";
 
 // ── Helper (moved verbatim from index.ts) ──────────────────────────────────
 
@@ -551,6 +553,24 @@ export function createSessionsRouter(): Hono<{ Bindings: Bindings; Variables: Va
       // Seed the per-session DO with repo + agent config so spawnSandbox has
       // what it needs when /start is later called.
       if (hasOwner && hasName) {
+        // Resolve the run's model: an explicit body.model wins; otherwise fall
+        // back to the org's configured default (the reserved MODEL_DEFAULT
+        // tenant secret). Without this, a model-less run lets OpenCode fall back
+        // to its own invalid baked-in default → an opaque provider error. The
+        // read is best-effort: a failure leaves it null, and the DO's prompt
+        // dispatch fails loudly rather than running an unconfigured model.
+        let resolvedModel = body.model ?? null;
+        if (!resolvedModel) {
+          try {
+            resolvedModel = await createSecretRepo(db).get(
+              { userId: c.get("userId"), organizationId: c.get("organizationId") },
+              c.env.ENCRYPTION_KEY,
+              MODEL_DEFAULT_SECRET_KEY,
+            );
+          } catch {
+            // org-default read is best-effort — fall through with null
+          }
+        }
         const doStub = c.env.SESSION_DO.get(
           c.env.SESSION_DO.idFromName(`${c.get("organizationId")}:${row.id}`),
         );
@@ -567,7 +587,7 @@ export function createSessionsRouter(): Hono<{ Bindings: Bindings; Variables: Va
             repo_owner: body.repo_owner,
             repo_name: body.repo_name,
             base_branch: body.base_branch ?? "main",
-            model: body.model ?? null,
+            model: resolvedModel,
             reasoning_effort: body.reasoning_effort ?? null,
             installation_id: entitledInstallationId ?? null,
             actor_user_id: c.get("userId"),
