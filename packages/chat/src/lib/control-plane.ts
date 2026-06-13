@@ -145,6 +145,7 @@ export interface InstallationRepo {
   name: string;
   fullName: string;
   githubRepoId: number | null;
+  defaultBranch?: string;
 }
 
 export interface OrgInstallation {

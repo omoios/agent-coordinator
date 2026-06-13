@@ -16,6 +16,7 @@ import {
 	GITHUB_APP_INSTALL_URL,
 	getSession,
 	githubInstallUrl,
+	listInstallations,
 	type SessionUser,
 } from "@/lib/control-plane";
 import { DEMO_REPOS } from "@/lib/demo-data";
@@ -38,17 +39,21 @@ function CheckRow({ children }: { children: ReactNode }) {
 }
 
 export default function OnboardingGithubPage() {
-	const { repos: storeRepos, fetchRepos, githubStatus, fetchGithubStatus } =
-		useReposStore();
+	const { githubStatus, fetchGithubStatus } = useReposStore();
 	const [user, setUser] = useState<SessionUser | null>(null);
 	// Install URL is resolved client-side: githubInstallUrl() needs window.origin
 	// for its `state`, which doesn't exist during SSR. Start with the bare URL
 	// (server + first client render match → no hydration mismatch), then upgrade
 	// to the state-carrying URL after mount so the post-install redirect returns here.
 	const [installUrl, setInstallUrl] = useState(GITHUB_APP_INSTALL_URL);
+	// Connected repos come from the org's GitHub App INSTALLATION (live), not the
+	// user's OAuth token — a signed-in user with the app installed sees their repos
+	// without a separate GitHub OAuth handshake.
+	const [instRepos, setInstRepos] = useState<
+		{ id: string; fullName: string; branch: string }[]
+	>([]);
 
 	useEffect(() => {
-		void fetchRepos();
 		void fetchGithubStatus();
 		setInstallUrl(githubInstallUrl());
 		// Resolve the signed-in user (real mode). Mock mode has no backend session,
@@ -56,18 +61,29 @@ export default function OnboardingGithubPage() {
 		getSession()
 			.then((session) => setUser(session?.user ?? null))
 			.catch(() => setUser(null));
-	}, [fetchRepos, fetchGithubStatus]);
+		// Connected repos: the org's GitHub App installation grants (live). Works
+		// for `repository_selection = "all"` where nothing is materialized.
+		if (import.meta.env.VITE_CHAT_MODE === "real") {
+			listInstallations()
+				.then(({ installations }) =>
+					setInstRepos(
+						installations.flatMap((inst) =>
+							inst.repos.map((repo) => ({
+								id: `${inst.installationId}-${repo.fullName}`,
+								fullName: repo.fullName,
+								branch: repo.defaultBranch ?? "main",
+							})),
+						),
+					),
+				)
+				.catch(() => setInstRepos([]));
+		}
+	}, [fetchGithubStatus]);
 
 	const displayRepos = useMemo(() => {
 		const isReal = import.meta.env.VITE_CHAT_MODE === "real";
-		if (!isReal) return DEMO_REPOS;
-		if (storeRepos.length === 0) return [];
-		return storeRepos.map((repo) => ({
-			id: repo.fullName || repo.name,
-			fullName: repo.fullName,
-			branch: repo.defaultBranch || "main",
-		}));
-	}, [storeRepos]);
+		return isReal ? instRepos : DEMO_REPOS;
+	}, [instRepos]);
 
 	return (
 		<AppShell active="onboarding" title="GitHub Setup">

@@ -7,14 +7,14 @@ import {
 } from "@agent-coordinator/sdk";
 import { MotionConfig } from "motion/react";
 import { ThemeProvider } from "next-themes";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { initCrossTabSync } from "@/lib/cross-tab-sync";
 import { controlPlaneUrl, getSession, mintAppKey } from "@/lib/control-plane";
-import { getChatMode, setChatMode } from "@/lib/config";
+import { getChatConfig, getChatMode, setChatMode } from "@/lib/config";
 import "@/styles.css";
 
 function RootErrorFallback({ error }: FallbackProps) {
@@ -41,7 +41,30 @@ function RootErrorFallback({ error }: FallbackProps) {
 	);
 }
 
+function AuthGate() {
+	// Brief bootstrap gate, shown only in real mode while we confirm the Better
+	// Auth session and mint the per-user API key. Keeps child routes from
+	// mounting (and fetching) with an empty key — the first-load 401 / empty-data
+	// race. Mock and demo modes never see it.
+	return (
+		<div className="flex h-screen w-screen items-center justify-center bg-background">
+			<div
+				className="size-6 animate-spin rounded-full border-2 border-muted border-t-foreground"
+				role="status"
+				aria-label="Loading"
+			/>
+		</div>
+	);
+}
+
 export default function RootLayout({ children }: { children: ReactNode }) {
+	// `authReady` gates child routes in real mode until the API key is in config
+	// (set by the bootstrap effect below). Non-real modes render immediately.
+	const [authReady, setAuthReady] = useState<boolean>(getChatMode() !== "real");
+	// The active per-user key. Flipping it re-runs the events effect so the live
+	// stream connects the moment the key mints.
+	const [appKey, setAppKey] = useState<string>(() => getChatConfig().real.apiKey);
+
 	useEffect(() => {
 		const cleanup = initCrossTabSync();
 		return () => cleanup();
@@ -55,7 +78,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		if (getChatMode() !== "real") return;
 		// Never gate the sign-in page itself, or it redirect-loops.
-		if (window.location.pathname === "/signin") return;
+		if (window.location.pathname === "/signin") {
+			setAuthReady(true);
+			return;
+		}
 		let cancelled = false;
 		void (async () => {
 			try {
@@ -72,6 +98,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 				const cached = localStorage.getItem("ac-spa-key");
 				if (cached) {
 					setChatMode("real", { apiKey: cached });
+					setAppKey(cached);
+					setAuthReady(true);
 					return;
 				}
 				try {
@@ -79,15 +107,21 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 					if (cancelled) return;
 					localStorage.setItem("ac-spa-key", key);
 					setChatMode("real", { apiKey: key });
+					setAppKey(key);
 				} catch (err) {
 					// Leave the existing apiKey (VITE_API_KEY fallback) untouched and
 					// do NOT redirect — a transient mint failure must not loop.
 					console.error("[chat] failed to mint app key; keeping fallback", err);
+				} finally {
+					// Release the gate either way — with a freshly minted key or the
+					// existing fallback. The app must never hang on the spinner.
+					if (!cancelled) setAuthReady(true);
 				}
 			} catch (err) {
 				// Resilience: any thrown error (e.g. session probe) is swallowed so
 				// the app stays usable rather than white-screening.
 				console.error("[chat] auth gate error", err);
+				if (!cancelled) setAuthReady(true);
 			}
 		})();
 		return () => {
@@ -97,14 +131,18 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 
 	useEffect(() => {
 		const events = new EventsClient();
-		const apiKey = import.meta.env.VITE_API_KEY as string | undefined;
+		// Use the RUNTIME key (set by the mint bootstrap above), not the build-time
+		// VITE_API_KEY — the OAuth login flow has no baked key. This effect re-runs
+		// when `appKey` changes, so the live stream connects the moment the
+		// per-user key is minted instead of being stuck in the mock stream.
+		const isRealMode = getChatMode() === "real";
+		const apiKey = getChatConfig().real.apiKey;
 		const baseUrl = controlPlaneUrl();
-		const isRealMode = import.meta.env.VITE_CHAT_MODE === "real";
 
 		if (!apiKey || !isRealMode) {
-			if (isRealMode && !apiKey) {
+			if (isRealMode) {
 				console.warn(
-					"[chat] VITE_CHAT_MODE=real but VITE_API_KEY is unset — live events disabled, using the mock event stream. Mint a key (POST /api/me/api-key) and set VITE_API_KEY.",
+					"[chat] real mode but no API key yet — live events use the mock stream until a key is minted.",
 				);
 			}
 			events.enterMockMode();
@@ -202,7 +240,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 			events.off(EventTypes.SecretUpdated, handleSecretUpdated);
 			events.disconnect();
 		};
-	}, []);
+	}, [appKey]);
 
 	return (
 		<ErrorBoundary FallbackComponent={RootErrorFallback}>
@@ -216,7 +254,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 					disableTransitionOnChange
 				>
 					<TooltipProvider>
-						{children}
+						{authReady ? children : <AuthGate />}
 						<Toaster />
 					</TooltipProvider>
 				</ThemeProvider>

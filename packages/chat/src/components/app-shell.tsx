@@ -24,7 +24,7 @@ import {
   Menu,
 } from "lucide-react";
 import { GithubIcon } from "./github-icon.js";
-import { isBillingEnabled } from "../lib/config.js";
+import { getChatMode, isBillingEnabled } from "../lib/config.js";
 import {
   Sheet,
   SheetContent,
@@ -230,7 +230,7 @@ export function AppShell({ active, title, actions, fullHeight, children }: AppSh
           <div className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
             <GithubIcon className="size-3.5 shrink-0" />
             <span className="truncate group-data-[collapsible=icon]:hidden">
-              Automation Workz · demo
+              Automation Workz{getChatMode() === "real" ? "" : ` · ${getChatMode()}`}
             </span>
           </div>
         </SidebarFooter>
