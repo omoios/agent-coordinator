@@ -21,9 +21,8 @@ describeIfKey("agent-coordinator SDK e2e", () => {
     client = new AgentCoordinator({
       apiKey: AC_API_KEY!,
       // This suite is explicitly "against production": when AC_URL is unset we
-      // target the deployed worker. The prod URL lives here, in the opt-in prod
-      // smoke test — NOT as a global SDK default every consumer silently inherits.
-      url: AC_URL ?? "https://agent-coordinator.kevin-c73.workers.dev",
+      // target the deployed worker (branded CP domain).
+      url: AC_URL ?? "https://agents.omoios.dev",
     });
   });
 

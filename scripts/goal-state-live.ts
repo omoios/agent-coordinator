@@ -17,7 +17,7 @@
 // out); this script prints sessionId/profileId so the surrounding bash can grep.
 import { WebSocket } from "ws";
 
-const BASE = process.env.CP_BASE ?? "https://agent-coordinator.kevin-c73.workers.dev";
+const BASE = process.env.CP_BASE ?? "https://agents.omoios.dev";
 const WS_BASE = BASE.replace(/^http/, "ws");
 const RAW_KEY = (process.env.OPENROUTER_API_KEY ?? "").trim();
 const KEY = RAW_KEY.length >= 2 && ((RAW_KEY[0] === '"' && RAW_KEY.at(-1) === '"') || (RAW_KEY[0] === "'" && RAW_KEY.at(-1) === "'")) ? RAW_KEY.slice(1, -1) : RAW_KEY;

@@ -7,7 +7,7 @@
 //   PROVISION_ONLY=1 → stop after storing the key (no Modal spawn, free, fast).
 import { WebSocket } from "ws";
 
-const BASE = process.env.CP_BASE ?? "https://agent-coordinator.kevin-c73.workers.dev";
+const BASE = process.env.CP_BASE ?? "https://agents.omoios.dev";
 const WS_BASE = BASE.replace(/^http/, "ws");
 // Strip surrounding matched quotes (a value sourced from a quoted `.dev.vars`
 // line via `cut -d= -f2-` keeps the quotes; OpenRouter then rejects the

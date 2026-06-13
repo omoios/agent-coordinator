@@ -14,7 +14,7 @@
 // Prereq: OPENROUTER_API_KEY in env. Run: `npx tsx scripts/prod-spa-provision.ts`
 import { writeFileSync } from "node:fs";
 
-const BASE = process.env.CP_BASE ?? "https://agent-coordinator.kevin-c73.workers.dev";
+const BASE = process.env.CP_BASE ?? "https://agents.omoios.dev";
 // Strip surrounding matched quotes + whitespace. Guards the #1 footgun: a value
 // sourced from a quoted `.dev.vars` line (OPENROUTER_API_KEY="sk-or-…") via a
 // naive `cut -d= -f2-` keeps the quotes, and a `Bearer "sk-or-…"` token is

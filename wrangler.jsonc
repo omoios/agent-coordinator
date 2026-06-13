@@ -65,10 +65,10 @@
   //   CNAME on the omoios.dev zone). A deploy-time `wrangler secret put
   //   ALLOWED_ORIGINS` overrides this var per-environment.
   "vars": {
-    "BETTER_AUTH_URL": "https://agent-coordinator.kevin-c73.workers.dev",
+    "BETTER_AUTH_URL": "https://agents.omoios.dev",
     "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk",
     "GITHUB_APP_ID": "3939828",
-    "CONTROL_PLANE_URL": "https://agent-coordinator.kevin-c73.workers.dev",
+    "CONTROL_PLANE_URL": "https://agents.omoios.dev",
     "MODAL_API_URL": "https://omoios--open-inspect",
     "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174,https://agents.omoios.dev,https://app.omoios.dev",
     // Repo-entitlement gate: "shadow" = log/audit would-be denials but allow.
