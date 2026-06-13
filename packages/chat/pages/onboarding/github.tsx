@@ -13,6 +13,7 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import {
+	GITHUB_APP_INSTALL_URL,
 	getSession,
 	githubInstallUrl,
 	type SessionUser,
@@ -40,10 +41,16 @@ export default function OnboardingGithubPage() {
 	const { repos: storeRepos, fetchRepos, githubStatus, fetchGithubStatus } =
 		useReposStore();
 	const [user, setUser] = useState<SessionUser | null>(null);
+	// Install URL is resolved client-side: githubInstallUrl() needs window.origin
+	// for its `state`, which doesn't exist during SSR. Start with the bare URL
+	// (server + first client render match → no hydration mismatch), then upgrade
+	// to the state-carrying URL after mount so the post-install redirect returns here.
+	const [installUrl, setInstallUrl] = useState(GITHUB_APP_INSTALL_URL);
 
 	useEffect(() => {
 		void fetchRepos();
 		void fetchGithubStatus();
+		setInstallUrl(githubInstallUrl());
 		// Resolve the signed-in user (real mode). Mock mode has no backend session,
 		// so this stays null and we fall back to a neutral "User" label.
 		getSession()
@@ -113,7 +120,7 @@ export default function OnboardingGithubPage() {
 						<div className="flex flex-wrap items-center gap-3">
 							<Button asChild>
 								<a
-									href={githubInstallUrl()}
+									href={installUrl}
 									target="_blank"
 									rel="noreferrer"
 								>
