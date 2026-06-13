@@ -1,5 +1,9 @@
-import { listApiKeys, revokeApiKey, type ApiKeyRecord } from "../lib/control-plane.js";
-import { getSdkClient } from "../lib/sdk.js";
+import {
+  listApiKeys,
+  mintApiKey,
+  revokeApiKey,
+  type ApiKeyRecord,
+} from "../lib/control-plane.js";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { DEMO_API_KEYS } from "../lib/demo-data.js";
@@ -118,13 +122,11 @@ export const useApiKeysStore = create<ApiKeysStoreState>()(
             return { id: "demo-key", key: DEMO_CREATED_KEY };
           }
 
-          const client = getSdkClient();
-          if (!client) {
-            throw new Error("No API key configured for the chat app");
-          }
-
           const expiresIn = toExpiresIn(input.expiresInDays);
-          const result = await client.auth.apiKeys.mint({
+          // Mint via the SESSION cookie (full-scope human principal), NOT the
+          // SDK's x-api-key transport: a self-minted key lacks `keys:mint` and
+          // the mint 403s `insufficient_scope`. Mirrors fetchKeys/revokeKey.
+          const result = await mintApiKey({
             ...(input.name ? { name: input.name } : {}),
             ...(expiresIn !== undefined ? { expiresIn } : {}),
             ...(input.restrictions ? { restrictions: input.restrictions } : {}),

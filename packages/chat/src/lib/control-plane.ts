@@ -385,14 +385,32 @@ export function revokeApiKey(keyId: string): Promise<unknown> {
   });
 }
 
-// Mint a fresh `ac_` key for the caller's org via the cookie session. Unlike the
-// SDK's x-api-key mint (which needs an existing key), this bootstraps a brand-new
-// user from their Better Auth session cookie — the CP endpoint returns the full
-// key string exactly once, so the caller MUST cache it. Returns `{ id, key }`.
-export async function mintAppKey(): Promise<{ id: string; key: string }> {
+/** Full self-mint payload (mirrors POST /api/me/api-key). */
+export interface MintApiKeyInput {
+  name?: string;
+  /** Seconds until expiry; `null` = never; omitted = server default (90d). */
+  expiresIn?: number | null;
+  restrictions?: Record<string, unknown>;
+  limits?: Record<string, unknown>;
+}
+
+// Mint a key through the signed-in SESSION (cookie) — NOT the SDK's x-api-key
+// transport. POST /api/me/api-key requires the `keys:mint` scope + an owner/admin
+// role; a human cookie principal is full-scope, but a self-minted api-key (the
+// SPA's own VITE_API_KEY) is least-privilege and lacks `keys:mint`, so minting
+// via the SDK 403s `insufficient_scope`. The endpoint returns the full key string
+// exactly once, so the caller MUST cache it. Returns `{ id, key }`.
+export async function mintApiKey(
+  input: MintApiKeyInput = {},
+): Promise<{ id: string; key: string }> {
   const res = await api<{ id: string; key: string }>("/api/me/api-key", {
     method: "POST",
-    body: JSON.stringify({ name: "chat-spa" }),
+    body: JSON.stringify(input),
   });
   return { id: res.id, key: res.key };
+}
+
+/** Bootstrap the SPA's own key during onboarding (cookie session). */
+export function mintAppKey(): Promise<{ id: string; key: string }> {
+  return mintApiKey({ name: "chat-spa" });
 }
