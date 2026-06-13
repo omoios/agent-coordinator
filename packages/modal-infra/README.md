@@ -84,7 +84,11 @@ modal secret create github-app \
 # Internal API secret (for control plane authentication)
 modal secret create internal-api \
   MODAL_API_SECRET="$(openssl rand -hex 32)" \
-  ALLOWED_CONTROL_PLANE_HOSTS="your-control-plane.workers.dev"
+  INTERNAL_CALLBACK_SECRET="$(openssl rand -hex 32)" \
+  ALLOWED_CONTROL_PLANE_HOSTS="agents.omoios.dev,localhost:8787"
+# ALLOWED_CONTROL_PLANE_HOSTS MUST include the host of the control plane's
+# CONTROL_PLANE_URL (the bridge dial-back target), else Modal rejects every
+# spawn with "Invalid control_plane_url". Keep them in sync on domain changes.
 ```
 
 See `.env.example` for a full list of environment variables.
