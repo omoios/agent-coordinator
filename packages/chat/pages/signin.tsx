@@ -33,6 +33,23 @@ function safeReturnPath(): string {
   return "/";
 }
 
+// Better Auth returns terse/opaque messages — a duplicate email is just
+// "Failed to create user". Map the common cases to something actionable.
+function friendlyAuthError(err: unknown, mode: Mode): string {
+  const raw = err instanceof Error ? err.message : "";
+  const lower = raw.toLowerCase();
+  if (mode === "signup" && /failed to create user|already|exists|duplicate/.test(lower)) {
+    return "That email is already registered — try signing in instead.";
+  }
+  if (lower.includes("password too short")) {
+    return "Password must be at least 8 characters.";
+  }
+  if (mode === "signin" && /invalid|incorrect|not found|unauthor/.test(lower)) {
+    return "Wrong email or password.";
+  }
+  return raw || (mode === "signup" ? "Could not create the account." : "Sign-in failed.");
+}
+
 export default function SignInPage() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -42,6 +59,7 @@ export default function SignInPage() {
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Client-only: probe capabilities + current session. Failures degrade
   // gracefully so the page stays usable even if the worker is unreachable.
@@ -53,6 +71,7 @@ export default function SignInPage() {
   async function handleEmailSubmit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
+    setFormError(null);
     try {
       if (mode === "signup") {
         await signUpEmail({ email, password, name: name || email });
@@ -65,7 +84,9 @@ export default function SignInPage() {
       setUser(s?.user ?? null);
       if (s?.user) window.location.href = safeReturnPath();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Sign-in failed.");
+      const msg = friendlyAuthError(err, mode);
+      setFormError(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
@@ -148,6 +169,11 @@ export default function SignInPage() {
                 <Button type="submit" disabled={busy}>
                   {mode === "signin" ? "Sign in" : "Create account"}
                 </Button>
+                {formError && (
+                  <p className="text-sm text-destructive" role="alert">
+                    {formError}
+                  </p>
+                )}
               </form>
 
               <div className="flex items-center gap-3 text-xs text-muted-foreground">
@@ -172,7 +198,10 @@ export default function SignInPage() {
               <button
                 type="button"
                 className="text-sm text-muted-foreground underline-offset-4 hover:underline"
-                onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
+                onClick={() => {
+                  setFormError(null);
+                  setMode(mode === "signin" ? "signup" : "signin");
+                }}
               >
                 {mode === "signin"
                   ? "Need an account? Create one"
