@@ -203,7 +203,12 @@ export const GITHUB_APP_INSTALL_URL =
  *  `state` through install → the CP's Setup URL → redirect back to the SPA, so
  *  the user lands back on `returnPath` once their org is bound. */
 export function githubInstallUrl(returnPath = "/onboarding/github"): string {
-  return `${GITHUB_APP_INSTALL_URL}?state=${encodeURIComponent(window.location.origin + returnPath)}`;
+  // SSR-safe: `window` is undefined during the Void worker's server render (this
+  // is called in JSX, not an event handler). On the server we omit the origin
+  // (the CP then falls back to BETTER_AUTH_URL); the client re-render after
+  // hydration supplies the real origin so the post-install redirect returns here.
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  return `${GITHUB_APP_INSTALL_URL}?state=${encodeURIComponent(origin + returnPath)}`;
 }
 
 // ── Organization ───────────────────────────────────────────────────────────────
