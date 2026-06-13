@@ -58,20 +58,19 @@
   //   GITHUB_WEBHOOK_SECRET   — only to verify inbound GitHub webhooks (degrades gracefully)
   //   LITELLM_MASTER_KEY      — when MODEL_GATEWAY=litellm (the code default)
   // NEVER put any of these in `vars`.
-  // CORS: ALLOWED_ORIGINS below must list every deployed frontend origin. The
-  //   list is comma-separated and CUMULATIVE — dev (localhost) AND prod origins
-  //   both go here (this var serves all environments). Before a hosted demo,
-  //   APPEND the production web/chat origins, e.g.:
-  //     "http://localhost:5173,http://localhost:5174,https://<chat-host>,https://<web-host>"
-  //   Replace <chat-host>/<web-host> with the real deployed frontend hostnames
-  //   (a deploy-time `wrangler secret put ALLOWED_ORIGINS` can override per-env).
+  // CORS: ALLOWED_ORIGINS lists every browser origin allowed to call this CP.
+  //   Comma-separated, CUMULATIVE (dev localhost + prod). Decided omoios.dev
+  //   scheme: CP = agents.omoios.dev (this worker's live Workers custom domain);
+  //   chat UI = app.omoios.dev (pending `void deploy` of packages/chat, then a
+  //   CNAME on the omoios.dev zone). A deploy-time `wrangler secret put
+  //   ALLOWED_ORIGINS` overrides this var per-environment.
   "vars": {
     "BETTER_AUTH_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "GITHUB_CLIENT_ID": "Ov23lin1294IImhbsPHk",
     "GITHUB_APP_ID": "3939828",
     "CONTROL_PLANE_URL": "https://agent-coordinator.kevin-c73.workers.dev",
     "MODAL_API_URL": "https://omoios--open-inspect",
-    "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174",
+    "ALLOWED_ORIGINS": "http://localhost:5173,http://localhost:5174,https://agents.omoios.dev,https://app.omoios.dev",
     // Repo-entitlement gate: "shadow" = log/audit would-be denials but allow.
     // Flip to "enforce" only AFTER installations are linked via /api/github/setup.
     "ENTITLEMENT_ENFORCE": "shadow",
