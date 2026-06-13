@@ -1,5 +1,5 @@
-import { Check } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { Check, RefreshCw } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell, PageBody } from "@/components/app-shell";
 import { GithubIcon } from "@/components/github-icon";
 import { Badge } from "@/components/ui/badge";
@@ -52,33 +52,47 @@ export default function OnboardingGithubPage() {
 	const [instRepos, setInstRepos] = useState<
 		{ id: string; fullName: string; branch: string }[]
 	>([]);
+	const [syncing, setSyncing] = useState(false);
+
+	// Re-pull the org's GitHub App installation status + granted repos (live). Used
+	// on mount and by the "Resync" button after installing on a new org/account.
+	const resync = useCallback(async () => {
+		if (import.meta.env.VITE_CHAT_MODE !== "real") {
+			void fetchGithubStatus();
+			return;
+		}
+		setSyncing(true);
+		try {
+			await Promise.all([
+				fetchGithubStatus(),
+				listInstallations()
+					.then(({ installations }) =>
+						setInstRepos(
+							installations.flatMap((inst) =>
+								inst.repos.map((repo) => ({
+									id: `${inst.installationId}-${repo.fullName}`,
+									fullName: repo.fullName,
+									branch: repo.defaultBranch ?? "main",
+								})),
+							),
+						),
+					)
+					.catch(() => setInstRepos([])),
+			]);
+		} finally {
+			setSyncing(false);
+		}
+	}, [fetchGithubStatus]);
 
 	useEffect(() => {
-		void fetchGithubStatus();
 		setInstallUrl(githubInstallUrl());
 		// Resolve the signed-in user (real mode). Mock mode has no backend session,
 		// so this stays null and we fall back to a neutral "User" label.
 		getSession()
 			.then((session) => setUser(session?.user ?? null))
 			.catch(() => setUser(null));
-		// Connected repos: the org's GitHub App installation grants (live). Works
-		// for `repository_selection = "all"` where nothing is materialized.
-		if (import.meta.env.VITE_CHAT_MODE === "real") {
-			listInstallations()
-				.then(({ installations }) =>
-					setInstRepos(
-						installations.flatMap((inst) =>
-							inst.repos.map((repo) => ({
-								id: `${inst.installationId}-${repo.fullName}`,
-								fullName: repo.fullName,
-								branch: repo.defaultBranch ?? "main",
-							})),
-						),
-					),
-				)
-				.catch(() => setInstRepos([]));
-		}
-	}, [fetchGithubStatus]);
+		void resync();
+	}, [resync]);
 
 	const displayRepos = useMemo(() => {
 		const isReal = import.meta.env.VITE_CHAT_MODE === "real";
@@ -116,38 +130,67 @@ export default function OnboardingGithubPage() {
 						</CardDescription>
 					</CardHeader>
 					<CardContent className="space-y-4">
-						<div className="space-y-2">
-							{githubStatus?.installation && (
-								<>
+						{githubStatus?.installation ? (
+							<>
+								<div className="space-y-2">
 									<CheckRow>
 										GitHub App installed on:{" "}
 										<span className="font-medium">
 											{githubStatus.installation.accountLogin}
 										</span>
 									</CheckRow>
-									<CheckRow>Repositories synced</CheckRow>
-								</>
-							)}
-						</div>
-						<div className="rounded-md border border-border/60 p-4 text-sm text-muted-foreground">
-							Not installed yet? Install the GitHub App to let agents read code,
-							create branches, and open pull requests on your behalf.
-						</div>
-						<div className="flex flex-wrap items-center gap-3">
-							<Button asChild>
-								<a
-									href={installUrl}
-									target="_blank"
-									rel="noreferrer"
-								>
-									<GithubIcon className="size-4" />
-									Install GitHub App
-								</a>
-							</Button>
-							<Button variant="ghost" asChild>
-								<a href="/start">Skip this step →</a>
-							</Button>
-						</div>
+									<CheckRow>
+										{displayRepos.length > 0
+											? `${displayRepos.length} repositories connected`
+											: "Repositories synced"}
+									</CheckRow>
+								</div>
+								<div className="rounded-md border border-border/60 p-4 text-sm text-muted-foreground">
+									Want to add another organization or your personal account?
+									Install the app there too — every connected install shows up
+									here.
+								</div>
+								<div className="flex flex-wrap items-center gap-3">
+									<Button asChild>
+										<a href={installUrl} target="_blank" rel="noreferrer">
+											<GithubIcon className="size-4" />
+											Add another org / account
+										</a>
+									</Button>
+									<Button
+										variant="ghost"
+										onClick={() => void resync()}
+										disabled={syncing}
+									>
+										<RefreshCw
+											className={`mr-2 size-4 ${syncing ? "animate-spin" : ""}`}
+										/>
+										Resync
+									</Button>
+									<Button variant="ghost" asChild>
+										<a href="/start">Continue to Start →</a>
+									</Button>
+								</div>
+							</>
+						) : (
+							<>
+								<div className="rounded-md border border-border/60 p-4 text-sm text-muted-foreground">
+									Install the GitHub App to let agents read code, create
+									branches, and open pull requests on your behalf.
+								</div>
+								<div className="flex flex-wrap items-center gap-3">
+									<Button asChild>
+										<a href={installUrl} target="_blank" rel="noreferrer">
+											<GithubIcon className="size-4" />
+											Install GitHub App
+										</a>
+									</Button>
+									<Button variant="ghost" asChild>
+										<a href="/start">Skip this step →</a>
+									</Button>
+								</div>
+							</>
+						)}
 					</CardContent>
 				</Card>
 

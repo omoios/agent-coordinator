@@ -1,5 +1,5 @@
 import type { RunRow } from "@agent-coordinator/sdk";
-import { Loader2 } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell, PageBody } from "@/components/app-shell";
 import { RunStatusBadge, mapRunStatus } from "@/components/run-status-badge";
@@ -164,24 +164,67 @@ export default function StartPage() {
           <Textarea
             value={task}
             onChange={(e) => setTask(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter starts the task (chat-composer UX); Shift+Enter = newline.
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                if (!submitting) void handleStart();
+              }
+            }}
             placeholder="Fix failing tests, explain a repo, or open a PR..."
             className="min-h-32 text-base"
           />
+          <p className="text-xs text-muted-foreground">
+            Press <kbd className="rounded bg-muted px-1 py-0.5">Enter</kbd> to start
+            {" · "}
+            <kbd className="rounded bg-muted px-1 py-0.5">Shift</kbd>+
+            <kbd className="rounded bg-muted px-1 py-0.5">Enter</kbd> for a new line
+          </p>
 
-          {noRepos ? (
+          {reposLoading && displayRepos.length === 0 ? (
+            <div className="flex items-center justify-center gap-2 rounded-md border border-border/60 bg-muted/30 p-6 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+              Loading connected repositories…
+            </div>
+          ) : noRepos ? (
             <div className="rounded-md border border-border/60 bg-muted/30 p-6 text-left">
               <p className="text-sm font-medium">No connected repositories</p>
               <p className="mt-1 text-sm text-muted-foreground">
                 Connect a GitHub repository before the agent can start working.
               </p>
-              <Button asChild className="mt-4">
-                <a href="/onboarding/github">Connect GitHub</a>
-              </Button>
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <Button asChild>
+                  <a href="/onboarding/github">Connect GitHub</a>
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => fetchRepos()}
+                  disabled={reposLoading}
+                >
+                  <RefreshCw
+                    className={`mr-2 size-4 ${reposLoading ? "animate-spin" : ""}`}
+                  />
+                  Refresh
+                </Button>
+              </div>
             </div>
           ) : (
             <div className="flex flex-wrap items-end justify-center gap-4 text-left">
               <div className="grid gap-1.5">
-                <Label className="text-xs text-muted-foreground">Repo</Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-xs text-muted-foreground">Repo</Label>
+                  <button
+                    type="button"
+                    onClick={() => fetchRepos()}
+                    disabled={reposLoading}
+                    title="Refresh repositories"
+                    className="text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`size-3.5 ${reposLoading ? "animate-spin" : ""}`}
+                    />
+                  </button>
+                </div>
                 <Select value={repo} onValueChange={setRepo}>
                   <SelectTrigger className="w-56">
                     <SelectValue placeholder="Select a repo" />
