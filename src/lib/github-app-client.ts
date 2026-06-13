@@ -28,6 +28,7 @@ export interface InstallationRepo {
   owner: string;
   name: string;
   githubRepoId: number;
+  defaultBranch: string;
 }
 
 /** Read an installation's account + selection. A successful read proves the App owns it. */
@@ -94,10 +95,20 @@ export async function listInstallationRepositories(
     }
     const data = await res.json<{
       total_count: number;
-      repositories: Array<{ id: number; name: string; owner: { login: string } }>;
+      repositories: Array<{
+        id: number;
+        name: string;
+        owner: { login: string };
+        default_branch?: string;
+      }>;
     }>();
     for (const r of data.repositories) {
-      repos.push({ owner: r.owner.login, name: r.name, githubRepoId: r.id });
+      repos.push({
+        owner: r.owner.login,
+        name: r.name,
+        githubRepoId: r.id,
+        defaultBranch: r.default_branch ?? "main",
+      });
     }
     if (data.repositories.length < 100) break;
   }

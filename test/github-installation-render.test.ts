@@ -43,6 +43,33 @@ describe("GET /api/me/github/installations (org-scoped seed → render)", () => 
     expect(inst.repos.map((r) => r.fullName)).toEqual(["acme-seed/widgets"]);
   });
 
+  it("returns an 'all'-selection installation even with no materialized repos (live list is best-effort)", async () => {
+    const p = await signupPrincipal("ghall");
+    // 'all' selection seeds the installation but NO installation_repository rows —
+    // the Setup flow never enumerates them. The route then fills repos in live via
+    // the App token; with the test placeholder key that mint fails, so it must fail
+    // closed to an empty list WITHOUT breaking the request.
+    const installationId = await entitleRepo(p.orgId, p.userId, {
+      owner: "acme-all",
+      name: "unused",
+      selection: "all",
+    });
+
+    const res = await authFetch("GET", "/api/me/github/installations", p.cookie);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      installations: Array<{
+        installationId: number;
+        repositorySelection: string;
+        repos: unknown[];
+      }>;
+    };
+    expect(body.installations).toHaveLength(1);
+    expect(body.installations[0].installationId).toBe(installationId);
+    expect(body.installations[0].repositorySelection).toBe("all");
+    expect(Array.isArray(body.installations[0].repos)).toBe(true);
+  });
+
   it("surfaces the installation summary on /api/me/github so /account renders it", async () => {
     const p = await signupPrincipal("ghstat");
     await entitleRepo(p.orgId, p.userId, { owner: "acme-stat", name: "alpha", selection: "selected" });

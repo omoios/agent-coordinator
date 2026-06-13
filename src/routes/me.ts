@@ -22,6 +22,7 @@ import { getPgDb } from "../db/pg/pool";
 import { account, apikey } from "../db/pg/auth-schema";
 import { listUserRepos, createUserRepo, GithubApiError } from "../lib/github-user";
 import { listOrgInstallations } from "../lib/installation-repos";
+import { listInstallationRepositories } from "../lib/github-app-client";
 import {
   requireAuth,
   requireCapability,
@@ -360,15 +361,43 @@ export function createMeRouter(): Hono<{ Bindings: Bindings; Variables: Variable
   });
 
   // GET /api/me/github/installations — the org's GitHub App installations and the
-  // repositories they grant. Org-scoped (caller's resolved organizationId), reads
-  // only the control-plane's own tables; never touches a user's OAuth token or the
-  // live GitHub API. This is the seed to render path the /repos page uses to show the
-  // org's connected repos without a per-user OAuth handshake.
+  // repositories they grant. Org-scoped (caller's resolved organizationId).
+  //
+  // Repos are read from the control-plane's own tables (materialized at install
+  // time + kept fresh by the webhook). For `repository_selection = "all"`
+  // installations the Setup flow never enumerates repos (the table is empty), so
+  // we fill them in LIVE via the App installation token — no per-user OAuth. The
+  // live call is best-effort: a GitHub failure leaves the (empty) materialized
+  // set untouched rather than failing the whole request.
   router.get("/api/me/github/installations", async (c) => {
     const authError = await requireAuth(c);
     if (authError) return authError;
     const db = getPgDb(c.env.HYPERDRIVE.connectionString);
     const installations = await listOrgInstallations(db, c.get("organizationId"));
+    const creds =
+      c.env.GITHUB_APP_ID && c.env.GITHUB_APP_PRIVATE_KEY
+        ? { appId: c.env.GITHUB_APP_ID, privateKey: c.env.GITHUB_APP_PRIVATE_KEY }
+        : null;
+    if (creds) {
+      for (const inst of installations) {
+        if (inst.repos.length > 0 || inst.suspended) continue;
+        try {
+          const live = await listInstallationRepositories(creds, inst.installationId);
+          inst.repos = live.map((r) => ({
+            owner: r.owner,
+            name: r.name,
+            fullName: `${r.owner}/${r.name}`,
+            githubRepoId: r.githubRepoId,
+            defaultBranch: r.defaultBranch,
+          }));
+        } catch (err) {
+          c.get("log").warn("me.github.installations.live_list_failed", {
+            installation_id: inst.installationId,
+            error: String(err),
+          });
+        }
+      }
+    }
     return c.json({ installations });
   });
 
