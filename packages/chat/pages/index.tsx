@@ -6,8 +6,9 @@ import { ToolUIRegistry } from "@/components/assistant-ui/tool-registry";
 import { Button } from "@/components/ui/button";
 import { AppShell } from "@/components/app-shell";
 import { useChatRuntime } from "@/lib/chat-runtime-store";
-import { getDemoMode, setChatMode } from "@/lib/config";
+import { getChatMode, getDemoMode, setChatMode } from "@/lib/config";
 import { useChatStore } from "@/store/chat-store";
+import { SessionSwitcher } from "@/components/session-switcher";
 
 function ChatErrorFallback({ error, resetErrorBoundary }: FallbackProps) {
   const message = error instanceof Error ? error.message : String(error);
@@ -91,7 +92,9 @@ export default function ChatPage() {
       title="Chat"
       fullHeight
       actions={
-        isDemo ? (
+        getChatMode() === "real" ? (
+          <SessionSwitcher />
+        ) : isDemo ? (
           <Button variant="outline" size="sm" onClick={handleReset}>
             Reset demo
           </Button>
