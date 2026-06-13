@@ -2,6 +2,8 @@
 
 > **STATUS: authoritative active plan. Generated 2026-06-12 by an orchestrated subagent sweep (doc-rot audit + infra-reality audit + 8 grounded workstream planners), every claim file:line-verified.**
 > **If you are a fresh agent: THIS is the to-do list. Read it before planning any infra/cleanup work.** Re-ground with `npm run verify:claims` and the `workflowz` deep-verify recipe in `scripts/verify-claims/deep-verify.md`.
+>
+> **LATEST SESSION HANDOFF (2026-06-13): `docs/handoff/2026-06-13-deploy-and-auth.md`** — the chat is LIVE at `https://app.omoios.dev` (CP at `https://agents.omoios.dev`), pivoted to real GitHub-OAuth login. Read that handoff first to pick up; it lists what's verified vs. what still needs a human (GitHub OAuth click + a real repo run).
 
 ## How to use this document
 
