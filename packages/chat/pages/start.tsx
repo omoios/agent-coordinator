@@ -35,7 +35,7 @@ const MODES = ["read-only", "suggest patch", "draft PR"];
 
 export default function StartPage() {
   const { runs: storeRuns, fetchRuns } = useRunsStore();
-  const { repos: storeRepos, fetchRepos } = useReposStore();
+  const { repos: storeRepos, fetchRepos, loading: reposLoading } = useReposStore();
   const [task, setTask] = useState("");
   const [repo, setRepo] = useState("");
   const [env, setEnv] = useState("staging");
@@ -123,9 +123,14 @@ export default function StartPage() {
 
   // Real mode with no connected repos: the repo select would be an empty,
   // dead-end dropdown that fails submit. Surface a path to onboarding instead.
+  // Only declare "no repos" once the live fetch has actually finished — otherwise
+  // a persisted-empty store flashes the empty state before the repos load in.
   const noRepos = useMemo(
-    () => import.meta.env.VITE_CHAT_MODE === "real" && displayRepos.length === 0,
-    [displayRepos],
+    () =>
+      import.meta.env.VITE_CHAT_MODE === "real" &&
+      !reposLoading &&
+      displayRepos.length === 0,
+    [displayRepos, reposLoading],
   );
 
   const displayRuns = useMemo(() => {

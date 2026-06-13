@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { createRepo, getGithubStatus, listRepos } from "../lib/control-plane.js";
+import { createRepo, getGithubStatus, listInstallations } from "../lib/control-plane.js";
 import type { GithubStatus, UserRepo } from "../lib/control-plane.js";
 import { DEMO_REPOS } from "../lib/demo-data.js";
 
@@ -44,7 +44,9 @@ export const useReposStore = create<ReposStoreState>()(
     (set) => ({
       repos: DEMO_MODE ? mapDemoRepos() : [],
       githubStatus: DEMO_MODE ? getDemoGithubStatus() : null,
-      loading: false,
+      // Real mode starts in `loading` so the persisted-empty repo list never reads
+      // as a finished "no repos" fetch before the first live load completes.
+      loading: !DEMO_MODE,
       error: null,
 
       async fetchRepos() {
@@ -55,7 +57,22 @@ export const useReposStore = create<ReposStoreState>()(
             return;
           }
 
-          const { repos } = await listRepos();
+          // Connected repos come from the org's GitHub App INSTALLATION (live),
+          // not the per-user OAuth token — works for repository_selection="all"
+          // and needs no separate GitHub OAuth handshake.
+          const { installations } = await listInstallations();
+          const repos: UserRepo[] = installations.flatMap((inst) =>
+            inst.repos.map((r) => ({
+              id: r.githubRepoId ?? 0,
+              name: r.name,
+              fullName: r.fullName,
+              private: true,
+              htmlUrl: `https://github.com/${r.fullName}`,
+              description: null,
+              defaultBranch: r.defaultBranch ?? "main",
+              updatedAt: null,
+            })),
+          );
           set({ repos, loading: false });
         } catch (error) {
           set({
