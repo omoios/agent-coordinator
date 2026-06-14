@@ -37,6 +37,17 @@ export const DETECTION_FILES: readonly string[] = [
   "tox.ini",
   "pytest.ini",
   "Makefile",
+  "Cargo.toml",
+  "Cargo.lock",
+  "go.mod",
+  "go.sum",
+  "Gemfile",
+  "Gemfile.lock",
+  "Rakefile",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "gradlew",
   "Dockerfile",
   "docker-compose.yml",
   "docker-compose.yaml",
@@ -108,24 +119,38 @@ export function detectEnvironment(input: DetectInput): DetectedEnvironment {
   if (node) ecosystems.push("node");
   const python = detectPython(has, read, note);
   if (python) ecosystems.push("python");
+  const rust = detectRust(has, read, note);
+  if (rust) ecosystems.push("rust");
+  const go = detectGo(has, read, note);
+  if (go) ecosystems.push("go");
+  const ruby = detectRuby(has, read, note);
+  if (ruby) ecosystems.push("ruby");
+  const java = detectJava(has, read, note);
+  if (java) ecosystems.push("java");
   const make = detectMake(read, note);
   if (make) ecosystems.push("make");
 
-  // install: every detected language installs (polyglot installs both); a
+  // Language detectors in priority order; Makefile is the cross-language
+  // fallback whose generic targets only fill a category no language did.
+  const langResults = [node, python, rust, go, ruby, java].filter(
+    (r): r is EcosystemResult => r !== null,
+  );
+
+  // install: every detected language installs (polyglot installs each); a
   // Makefile install/bootstrap target only fills in when no language did.
-  const installCommands = [...(node?.install ?? []), ...(python?.install ?? [])];
+  const installCommands = langResults.flatMap((r) => r.install);
   if (installCommands.length === 0 && make) installCommands.push(...make.install);
 
   // For the remaining categories, the first provider with a command wins
   // (language-specific over Makefile), but the language signal is the canonical
   // interface when present.
-  const providers = [node, python, make].filter((r): r is EcosystemResult => r !== null);
+  const providers = [...langResults, make].filter((r): r is EcosystemResult => r !== null);
   const firstOf = (key: "setup" | "test" | "lint" | "build" | "start"): string[] => {
     for (const p of providers) if (p[key].length > 0) return p[key];
     return [];
   };
 
-  const packageManager = node?.packageManager ?? python?.packageManager ?? null;
+  const packageManager = langResults.find((r) => r.packageManager !== null)?.packageManager ?? null;
   const services = detectServices(has, read, note);
   const requiredSecrets = detectRequiredSecrets(has, read, note);
   const baseImage = detectBaseImage(read, note);
@@ -156,7 +181,13 @@ export function detectEnvironment(input: DetectInput): DetectedEnvironment {
       has("uv.lock") ||
       has("poetry.lock") ||
       has("requirements.txt") ||
-      has("pyproject.toml"),
+      has("pyproject.toml") ||
+      has("Cargo.toml") ||
+      has("go.mod") ||
+      has("Gemfile") ||
+      has("pom.xml") ||
+      has("build.gradle") ||
+      has("build.gradle.kts"),
     hasPackageManager: packageManager !== null,
     hasTest: testCommands.length > 0,
     hasBuildOrLint: detected.buildCommands.length > 0 || detected.lintCommands.length > 0,
@@ -356,6 +387,104 @@ function detectMake(
   pick("lint", ["lint", "fmt", "format"], "lintCommands");
   pick("build", ["build", "compile", "all"], "buildCommands");
   pick("start", ["start", "run", "serve", "dev"], "startCommands");
+  return result;
+}
+
+// ── Rust ─────────────────────────────────────────────────────────────────────
+
+function detectRust(
+  has: (p: string) => boolean,
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  if (read("Cargo.toml") === undefined && !has("Cargo.toml")) return null;
+  const result = emptyResult();
+  result.packageManager = "cargo";
+  note("packageManager", "Cargo.toml");
+  result.install.push("cargo fetch");
+  note("installCommands", "cargo (Cargo.toml)");
+  result.build.push("cargo build");
+  note("buildCommands", "cargo build");
+  result.test.push("cargo test");
+  note("testCommands", "cargo test");
+  return result;
+}
+
+// ── Go ───────────────────────────────────────────────────────────────────────
+
+function detectGo(
+  has: (p: string) => boolean,
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  if (read("go.mod") === undefined && !has("go.mod")) return null;
+  const result = emptyResult();
+  result.packageManager = "go";
+  note("packageManager", "go.mod");
+  result.install.push("go mod download");
+  note("installCommands", "go modules (go.mod)");
+  result.build.push("go build ./...");
+  note("buildCommands", "go build");
+  result.test.push("go test ./...");
+  note("testCommands", "go test");
+  return result;
+}
+
+// ── Ruby ─────────────────────────────────────────────────────────────────────
+
+function detectRuby(
+  has: (p: string) => boolean,
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  const gemfile = read("Gemfile");
+  if (gemfile === undefined && !has("Gemfile")) return null;
+  const result = emptyResult();
+  result.packageManager = "bundler";
+  note("packageManager", "Gemfile");
+  result.install.push("bundle install");
+  note("installCommands", "bundler (Gemfile)");
+  if (/['"]rspec/.test(gemfile ?? "")) {
+    result.test.push("bundle exec rspec");
+    note("testCommands", "rspec (Gemfile)");
+  } else if (has("Rakefile")) {
+    result.test.push("bundle exec rake");
+    note("testCommands", "Rakefile");
+  }
+  return result;
+}
+
+// ── Java / JVM (Maven + Gradle) ──────────────────────────────────────────────
+
+function detectJava(
+  has: (p: string) => boolean,
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  const maven = read("pom.xml") !== undefined || has("pom.xml");
+  const gradle = has("build.gradle") || has("build.gradle.kts");
+  if (!maven && !gradle) return null;
+  const result = emptyResult();
+  if (maven) {
+    result.packageManager = "maven";
+    note("packageManager", "pom.xml");
+    result.install.push("mvn install -DskipTests");
+    note("installCommands", "maven (pom.xml)");
+    result.test.push("mvn test");
+    note("testCommands", "mvn test");
+    result.build.push("mvn package -DskipTests");
+    note("buildCommands", "mvn package");
+  } else {
+    const g = has("gradlew") ? "./gradlew" : "gradle";
+    result.packageManager = "gradle";
+    note("packageManager", has("build.gradle.kts") ? "build.gradle.kts" : "build.gradle");
+    result.install.push(`${g} dependencies`);
+    note("installCommands", `gradle (${has("gradlew") ? "gradlew" : "gradle"})`);
+    result.test.push(`${g} test`);
+    note("testCommands", `${g} test`);
+    result.build.push(`${g} build -x test`);
+    note("buildCommands", `${g} build`);
+  }
   return result;
 }
 

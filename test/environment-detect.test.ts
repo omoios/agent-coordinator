@@ -125,6 +125,70 @@ describe("detectEnvironment — Python", () => {
   });
 });
 
+describe("detectEnvironment — Rust / Go / Ruby / Java", () => {
+  it("Rust via Cargo.toml → cargo fetch/build/test", () => {
+    const d = detectEnvironment({ files: { "Cargo.toml": '[package]\nname = "x"\n' }, paths: ["Cargo.lock"] });
+    expect(d.ecosystems).toEqual(["rust"]);
+    expect(d.packageManager).toBe("cargo");
+    expect(d.installCommands).toEqual(["cargo fetch"]);
+    expect(d.buildCommands).toEqual(["cargo build"]);
+    expect(d.testCommands).toEqual(["cargo test"]);
+    expect(d.confidence).toBeGreaterThan(0);
+  });
+
+  it("Go via go.mod → go mod download / build / test ./...", () => {
+    const d = detectEnvironment({ files: { "go.mod": "module example.com/x\n\ngo 1.22\n" } });
+    expect(d.ecosystems).toEqual(["go"]);
+    expect(d.packageManager).toBe("go");
+    expect(d.installCommands).toEqual(["go mod download"]);
+    expect(d.buildCommands).toEqual(["go build ./..."]);
+    expect(d.testCommands).toEqual(["go test ./..."]);
+  });
+
+  it("Ruby via Gemfile → bundle install; rspec when declared", () => {
+    const d = detectEnvironment({ files: { Gemfile: "source 'https://rubygems.org'\ngem 'rspec'\n" } });
+    expect(d.ecosystems).toEqual(["ruby"]);
+    expect(d.packageManager).toBe("bundler");
+    expect(d.installCommands).toEqual(["bundle install"]);
+    expect(d.testCommands).toEqual(["bundle exec rspec"]);
+  });
+
+  it("Ruby falls back to rake when a Rakefile is present and no rspec", () => {
+    const d = detectEnvironment({ files: { Gemfile: "source 'https://rubygems.org'\n" }, paths: ["Rakefile"] });
+    expect(d.testCommands).toEqual(["bundle exec rake"]);
+  });
+
+  it("Java via Maven (pom.xml) → mvn install/test/package", () => {
+    const d = detectEnvironment({ files: { "pom.xml": "<project></project>" } });
+    expect(d.ecosystems).toEqual(["java"]);
+    expect(d.packageManager).toBe("maven");
+    expect(d.installCommands).toEqual(["mvn install -DskipTests"]);
+    expect(d.testCommands).toEqual(["mvn test"]);
+    expect(d.buildCommands).toEqual(["mvn package -DskipTests"]);
+  });
+
+  it("Java via Gradle prefers the wrapper when gradlew is present", () => {
+    const d = detectEnvironment({ files: { "build.gradle": "plugins { id 'java' }" }, paths: ["gradlew"] });
+    expect(d.packageManager).toBe("gradle");
+    expect(d.installCommands).toEqual(["./gradlew dependencies"]);
+    expect(d.testCommands).toEqual(["./gradlew test"]);
+    expect(d.buildCommands).toEqual(["./gradlew build -x test"]);
+  });
+
+  it("polyglot Go + Node installs both, Node wins single-pick categories", () => {
+    const d = detectEnvironment({
+      files: {
+        "package.json": JSON.stringify({ scripts: { test: "vitest" } }),
+        "package-lock.json": "{}",
+        "go.mod": "module x\n",
+      },
+    });
+    expect(d.ecosystems).toEqual(["node", "go"]);
+    expect(d.installCommands).toEqual(["npm install", "go mod download"]);
+    expect(d.testCommands).toEqual(["npm test"]);
+  });
+});
+
 describe("detectEnvironment — Makefile", () => {
   it("maps targets to make commands when no language signal", () => {
     const d = detectEnvironment({
