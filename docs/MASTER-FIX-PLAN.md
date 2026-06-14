@@ -1,7 +1,9 @@
 # MASTER FIX PLAN — agent-coordinator
 
-> **STATUS: authoritative active plan. Generated 2026-06-12 by an orchestrated subagent sweep (doc-rot audit + infra-reality audit + 8 grounded workstream planners), every claim file:line-verified.**
-> **If you are a fresh agent: THIS is the to-do list. Read it before planning any infra/cleanup work.** Re-ground with `npm run verify:claims` and the `workflowz` deep-verify recipe in `scripts/verify-claims/deep-verify.md`.
+> **STATUS: ✅ ALL WORKSTREAMS RESOLVED (2026-06-13). This is now a shipped log, not an open to-do list.** Generated 2026-06-12 by an orchestrated subagent sweep (doc-rot audit + infra-reality audit + 8 grounded workstream planners), every claim file:line-verified; closed out over 2026-06-12/13.
+>
+> **Resolution summary** — WS1 kill-D1 ✅ (D1 binding/cron/migrations removed; `test/node/no-d1.test.ts` tripwire) · WS2 sandbox tool plumbing ✅ (`/api` prefix + `/media`/`/pr` built; `/openai-token-refresh` honest 501; `/children` reclassified as a scoped feature) · WS3 repo-image kill ✅ (stack deleted, Modal redeployed 8→6 endpoints) · WS4 deploy config ✅ (boot validator + CORS + chat deployed to `app.omoios.dev`) · WS5 CI symmetry ✅ (`compliance.yml` carries the hard gates + conformance/fault tripwires) · WS6 Void-CP abandoned ✅ (`test/node/void-cp-abandoned.test.ts` guard) · WS7 doc/ADR reconcile ✅ (single ADR-0001, `doc-claims.test.ts` guard) · WS8 Modal hygiene ✅ (`modal-endpoint-drift.test.ts`). Per-WS evidence + commits are in each section's Resolved/Progress note below.
+> **If you are a fresh agent:** the per-WS sections remain as a reference record. Re-ground with `npm run verify:claims` and the `workflowz` deep-verify recipe in `scripts/verify-claims/deep-verify.md` before assuming anything reopened.
 >
 > **LATEST SESSION HANDOFF (2026-06-13): `docs/handoff/2026-06-13-deploy-and-auth.md`** — the chat is LIVE at `https://app.omoios.dev` (CP at `https://agents.omoios.dev`), pivoted to real GitHub-OAuth login. Read that handoff first to pick up; it lists what's verified vs. what still needs a human (GitHub OAuth click + a real repo run).
 

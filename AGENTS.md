@@ -3,8 +3,7 @@
 Canonical guide for every AI tool working in this repo (Claude Code, OpenCode, Omoi, …).
 `CLAUDE.md` is a **symlink to this file** — edit `AGENTS.md` only.
 
-> 🛠️ **ACTIVE FIX PLAN — read before any infra/cleanup/migration work:** **[`docs/MASTER-FIX-PLAN.md`](docs/MASTER-FIX-PLAN.md)**.
-> 8 grounded workstreams (kill-D1, sandbox tool plumbing, repo-image kill, CORS/deploy, CI conformance harness, Void decision, doc/ADR cleanup, Modal hygiene), each with file:line evidence, ordered fix steps, and conformance + failure tests. Re-ground with `npm run verify:claims` + `scripts/verify-claims/deep-verify.md` before executing. Backing audits: `docs/gaps-and-issues/2026-06-12-{doc-rot,infra-reality}-audit.md`.
+> ✅ **FIX PLAN CLOSED (2026-06-13):** **[`docs/MASTER-FIX-PLAN.md`](docs/MASTER-FIX-PLAN.md)** — all 8 workstreams resolved (kill-D1, sandbox tool plumbing, repo-image kill, CORS/deploy, CI conformance harness, Void decision, doc/ADR cleanup, Modal hygiene). The doc is now a shipped log with per-WS evidence + commits; each landed fix is guarded by a tripwire test. Re-ground with `npm run verify:claims` + `scripts/verify-claims/deep-verify.md` before assuming anything reopened. Backing audits: `docs/gaps-and-issues/2026-06-12-{doc-rot,infra-reality}-audit.md`.
 
 > **How this is loaded.** This file is the always-on entry. For navigation, start with
 > **[`CODEBASE_MAP.md`](CODEBASE_MAP.md)** — the layout map for the entire codebase.
