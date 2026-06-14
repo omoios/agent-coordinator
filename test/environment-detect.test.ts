@@ -222,6 +222,51 @@ describe("detectEnvironment — Makefile", () => {
   });
 });
 
+describe("detectEnvironment — Justfile", () => {
+  it("maps recipes to just commands when no language signal", () => {
+    const d = detectEnvironment({
+      files: { justfile: "install:\n    uv sync\n\ntest:\n    pytest\n\nbuild target:\n    cargo build\n\nlint:\n    ruff\n" },
+    });
+    expect(d.ecosystems).toEqual(["just"]);
+    expect(d.installCommands).toEqual(["just install"]);
+    expect(d.testCommands).toEqual(["just test"]);
+    expect(d.buildCommands).toEqual(["just build"]); // recipe with params still matched by name
+    expect(d.lintCommands).toEqual(["just lint"]);
+  });
+
+  it("ignores := assignments and reads the Justfile casing", () => {
+    const d = detectEnvironment({
+      files: { Justfile: 'tag := "1"\ncheck:\n    pytest\nserve:\n    ./run\n' },
+    });
+    expect(d.ecosystems).toEqual(["just"]);
+    expect(d.testCommands).toEqual(["just check"]);
+    expect(d.startCommands).toEqual(["just serve"]);
+  });
+
+  it("a language wins single-pick categories over a justfile", () => {
+    const d = detectEnvironment({
+      files: {
+        "package.json": JSON.stringify({ scripts: { test: "vitest" } }),
+        "package-lock.json": "{}",
+        justfile: "test:\n    just-test\n",
+      },
+    });
+    expect(d.testCommands).toEqual(["npm test"]);
+    expect(d.installCommands).toEqual(["npm install"]);
+  });
+
+  it("just is preferred over make as the install fallback when both exist", () => {
+    const d = detectEnvironment({
+      files: {
+        justfile: "install:\n    just-install\n",
+        Makefile: "install:\n\tmake-install\n",
+      },
+    });
+    expect(d.ecosystems).toEqual(["just", "make"]);
+    expect(d.installCommands).toEqual(["just install"]);
+  });
+});
+
 describe("detectEnvironment — services, secrets, base image", () => {
   it("extracts compose service names, ignoring nested config", () => {
     const d = detectEnvironment({

@@ -37,6 +37,9 @@ export const DETECTION_FILES: readonly string[] = [
   "tox.ini",
   "pytest.ini",
   "Makefile",
+  "justfile",
+  "Justfile",
+  ".justfile",
   "Cargo.toml",
   "Cargo.lock",
   "go.mod",
@@ -127,24 +130,35 @@ export function detectEnvironment(input: DetectInput): DetectedEnvironment {
   if (ruby) ecosystems.push("ruby");
   const java = detectJava(has, read, note);
   if (java) ecosystems.push("java");
+  const just = detectJust(read, note);
+  if (just) ecosystems.push("just");
   const make = detectMake(read, note);
   if (make) ecosystems.push("make");
 
-  // Language detectors in priority order; Makefile is the cross-language
-  // fallback whose generic targets only fill a category no language did.
+  // Language detectors in priority order; task runners (just, then Makefile) are
+  // the cross-language fallback whose generic recipes/targets only fill a
+  // category no language did.
   const langResults = [node, python, rust, go, ruby, java].filter(
     (r): r is EcosystemResult => r !== null,
   );
+  const taskRunners = [just, make].filter((r): r is EcosystemResult => r !== null);
 
-  // install: every detected language installs (polyglot installs each); a
-  // Makefile install/bootstrap target only fills in when no language did.
+  // install: every detected language installs (polyglot installs each); a task
+  // runner's install/bootstrap recipe only fills in when no language did.
   const installCommands = langResults.flatMap((r) => r.install);
-  if (installCommands.length === 0 && make) installCommands.push(...make.install);
+  if (installCommands.length === 0) {
+    for (const tr of taskRunners) {
+      if (tr.install.length > 0) {
+        installCommands.push(...tr.install);
+        break;
+      }
+    }
+  }
 
   // For the remaining categories, the first provider with a command wins
-  // (language-specific over Makefile), but the language signal is the canonical
-  // interface when present.
-  const providers = [...langResults, make].filter((r): r is EcosystemResult => r !== null);
+  // (language-specific over task runners), but the language signal is the
+  // canonical interface when present.
+  const providers = [...langResults, ...taskRunners];
   const firstOf = (key: "setup" | "test" | "lint" | "build" | "start"): string[] => {
     for (const p of providers) if (p[key].length > 0) return p[key];
     return [];
@@ -377,6 +391,47 @@ function detectMake(
       if (targets.has(t)) {
         result[field].push(`make ${t}`);
         note(sourceField, `Makefile target '${t}'`);
+        return;
+      }
+    }
+  };
+  pick("install", ["install", "deps", "bootstrap"], "installCommands");
+  pick("setup", ["setup", "init"], "setupCommands");
+  pick("test", ["test", "tests", "check"], "testCommands");
+  pick("lint", ["lint", "fmt", "format"], "lintCommands");
+  pick("build", ["build", "compile", "all"], "buildCommands");
+  pick("start", ["start", "run", "serve", "dev"], "startCommands");
+  return result;
+}
+
+// ── Just (task runner) ───────────────────────────────────────────────────────
+
+function detectJust(
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  const jf = read("justfile") ?? read("Justfile") ?? read(".justfile");
+  if (jf === undefined) return null;
+
+  const recipes = new Set<string>();
+  for (const line of jf.split("\n")) {
+    // A recipe header: `name:` / `name params:` / `name: deps` at column 0, not a
+    // variable assignment (`name := …`) and not a comment.
+    const m = /^([a-zA-Z_][a-zA-Z0-9_-]*)(?:\s+[^:=#\n]*)?:(?!=)/.exec(line);
+    if (m) recipes.add(m[1]);
+  }
+  if (recipes.size === 0) return null;
+
+  const result = emptyResult();
+  const pick = (
+    field: "install" | "setup" | "test" | "lint" | "build" | "start",
+    candidates: string[],
+    sourceField: string,
+  ): void => {
+    for (const r of candidates) {
+      if (recipes.has(r)) {
+        result[field].push(`just ${r}`);
+        note(sourceField, `justfile recipe '${r}'`);
         return;
       }
     }
