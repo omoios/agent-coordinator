@@ -21,6 +21,15 @@ code. In one end-to-end run it cloned [`expressjs/express`](https://github.com/e
 `npm install`, and executed the project’s **full 1249-test suite** inside the spawned sandbox, streaming
 the result back to the UI.
 
+**Verified live (2026-06-14)** — `npm run e2e:prod:journey` drives one real session against the
+deployed control plane + a Modal sandbox on **GLM-5.2** (1M-context), fully headless — **6/6 checks pass**:
+
+- **sandbox ready** — session created, Modal sandbox spawned, dialed back over WSS, token-hash authenticated
+- **single-turn reply** — prompt → streamed tokens → `execution_complete`
+- **multi-turn, same session** — a second prompt re-dispatched through the FIFO queue (session persistence)
+- **tool executed in the sandbox** — a real `bash` exec (`tool_call` frame); the command's output round-tripped back through the stream
+- **environment autodiscovery** — server-side detect of `omoios/agent-coordinator` → `pm=npm`, 25 files, `install=[npm install]`
+
 ## Architecture
 
 ```mermaid
