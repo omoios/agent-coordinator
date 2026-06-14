@@ -1216,6 +1216,34 @@ export class SessionDO implements DurableObject {
               { headers: { "Content-Type": "application/json" } },
             );
           }
+          if (action === "__flush_now") {
+            // Dev/test-only (hard-gated to local by the __-prefix check at the
+            // top of this method). Forces the REAL durable flush to Postgres by
+            // overriding RUN_FLUSH_DISABLED (set in the vitest pool so the suite
+            // never opens pg connections). This is the ONLY way to exercise the
+            // actual agent_runs/agent_run_events upsert from the Workers pool:
+            // the run-flush integration test drives a real terminal transition,
+            // then calls this to prove the producer's WRITE lands rows — not just
+            // that buildRunRecord built them (the __flush_preview seam).
+            const status = url.searchParams.get("status") ?? "completed";
+            const fctx = {
+              ...this.runRecordCtx(),
+              env: { ...this.env, RUN_FLUSH_DISABLED: "0" },
+            };
+            const conn = fctx.env.HYPERDRIVE?.connectionString ?? null;
+            const rec = buildRunRecordFn(fctx, status);
+            await flushRunToPostgresFn(fctx, status);
+            return new Response(
+              JSON.stringify({
+                flushed: true,
+                status,
+                hasConn: !!conn,
+                runId: rec?.run.runId ?? null,
+                events: rec?.events.length ?? 0,
+              }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
           if (action === "__spawn_config_preview") {
             // Dev/test-only (hard-gated to local). Returns the environment fields
             // buildEnvironmentSpawnFields derives for a given profile row WITHOUT
