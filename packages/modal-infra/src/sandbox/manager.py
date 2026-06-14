@@ -39,7 +39,11 @@ log = get_logger("manager")
 PROVIDER_FALLBACK_KEYS = [
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
-    "ZAI_CODING_PLAN",
+    # Canonical Z.ai tenant-secret name. MUST match PROVIDER_KEY_NAMES["zai-coding-plan"]
+    # (control plane) and provider_secret_map.json's canonical entry — all "ZAI_API_KEY".
+    # Was "ZAI_CODING_PLAN", which never matched the tenant's stored ZAI_API_KEY, so a
+    # bogus shared fallback got injected alongside the real key on every Z.ai run.
+    "ZAI_API_KEY",
     "FIREWORKS_API_KEY",
     "GROQ_API_KEY",
     "GEMINI_API_KEY",
