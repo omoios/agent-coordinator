@@ -119,10 +119,11 @@ export async function listInstallationRepositories(
 const MAX_FETCH_FILE_BYTES = 512 * 1024;
 
 /**
- * Fetch the given top-level repo paths via the org's installation token
- * (Contents API). Read-only, best-effort: missing files (404) are skipped;
- * files that exist but are too large/binary are returned in `paths`
- * (presence-only) without content.
+ * Discover a repo's key files via the org's installation token (Contents API).
+ * Lists the repo ROOT so the Detective sees every top-level filename as presence
+ * (enables extension matches like *.csproj/*.sln without enumerating each name),
+ * then content-fetches the requested `paths` that exist (for parsing). Read-only,
+ * best-effort: missing files are skipped; oversize/binary files are presence-only.
  *
  * SECURITY: `installationId` MUST be the caller-org's OWN installation
  * (entitlement-verified by the caller via isRepoEntitled), never a by-repo
@@ -139,10 +140,33 @@ export async function fetchRepoFiles(
 ): Promise<{ files: Record<string, string>; paths: string[] }> {
   const token = await mintInstallationToken(credentials, installationId);
   const files: Record<string, string> = {};
-  const present: string[] = [];
+  const present = new Set<string>();
   const refQ = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+
+  // Root listing (best-effort): every top-level filename → presence. Lets the
+  // Detective match by extension (*.csproj/*.sln, …) without naming each file.
+  let rootListed = false;
+  try {
+    const rootRes = await fetch(`${GH}/repos/${owner}/${repo}/contents${refQ}`, {
+      method: "GET",
+      headers: GH_HEADERS(token),
+    });
+    if (rootRes.ok) {
+      const entries = await rootRes.json<Array<{ name?: string; type?: string }>>();
+      if (Array.isArray(entries)) {
+        rootListed = true;
+        for (const e of entries) if (e.type === "file" && typeof e.name === "string") present.add(e.name);
+      }
+    }
+  } catch {
+    // ignore — fall back to fetching each requested path directly
+  }
+
+  // Content-fetch the detection files we need to parse. When the root listing
+  // worked, only fetch the ones that actually exist (skip 404 round-trips).
+  const toFetch = rootListed ? paths.filter((p) => present.has(p)) : paths;
   await Promise.all(
-    paths.map(async (path) => {
+    toFetch.map(async (path) => {
       const res = await fetch(`${GH}/repos/${owner}/${repo}/contents/${path}${refQ}`, {
         method: "GET",
         headers: GH_HEADERS(token),
@@ -150,11 +174,11 @@ export async function fetchRepoFiles(
       if (!res.ok) return; // 404 (missing) or transient — best-effort skip
       const data = await res.json<{ type?: string; encoding?: string; content?: string; size?: number }>();
       if (data.type !== "file") return;
-      present.push(path);
+      present.add(path);
       if (data.encoding === "base64" && typeof data.content === "string" && (data.size ?? 0) <= MAX_FETCH_FILE_BYTES) {
         files[path] = Buffer.from(data.content, "base64").toString("utf-8");
       }
     }),
   );
-  return { files, paths: present };
+  return { files, paths: [...present] };
 }

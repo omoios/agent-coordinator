@@ -51,6 +51,18 @@ export const DETECTION_FILES: readonly string[] = [
   "build.gradle",
   "build.gradle.kts",
   "gradlew",
+  "mix.exs",
+  "mix.lock",
+  "composer.json",
+  "composer.lock",
+  "phpunit.xml",
+  "phpunit.xml.dist",
+  "Package.swift",
+  "build.sbt",
+  "pubspec.yaml",
+  "global.json",
+  "Taskfile.yml",
+  "Taskfile.yaml",
   "Dockerfile",
   "docker-compose.yml",
   "docker-compose.yaml",
@@ -111,6 +123,8 @@ export function detectEnvironment(input: DetectInput): DetectedEnvironment {
   const has = (p: string): boolean =>
     Object.prototype.hasOwnProperty.call(files, p) || extra.includes(p);
   const read = (p: string): string | undefined => files[p];
+  const allPaths = [...Object.keys(files), ...extra];
+  const anyPath = (pred: (p: string) => boolean): boolean => allPaths.some(pred);
 
   const sources: Record<string, string[]> = {};
   const note = (field: string, src: string): void => {
@@ -130,18 +144,32 @@ export function detectEnvironment(input: DetectInput): DetectedEnvironment {
   if (ruby) ecosystems.push("ruby");
   const java = detectJava(has, read, note);
   if (java) ecosystems.push("java");
+  const elixir = detectElixir(has, read, note);
+  if (elixir) ecosystems.push("elixir");
+  const php = detectPhp(has, read, note);
+  if (php) ecosystems.push("php");
+  const swift = detectSwift(has, read, note);
+  if (swift) ecosystems.push("swift");
+  const scala = detectScala(has, read, note);
+  if (scala) ecosystems.push("scala");
+  const dart = detectDart(has, read, note);
+  if (dart) ecosystems.push("dart");
+  const dotnet = detectDotnet(anyPath, has, note);
+  if (dotnet) ecosystems.push("dotnet");
   const just = detectJust(read, note);
   if (just) ecosystems.push("just");
+  const task = detectTask(read, note);
+  if (task) ecosystems.push("task");
   const make = detectMake(read, note);
   if (make) ecosystems.push("make");
 
-  // Language detectors in priority order; task runners (just, then Makefile) are
-  // the cross-language fallback whose generic recipes/targets only fill a
-  // category no language did.
-  const langResults = [node, python, rust, go, ruby, java].filter(
+  // Language detectors in priority order; task runners (just, task, then Makefile)
+  // are the cross-language fallback whose recipes/targets only fill a category no
+  // language did.
+  const langResults = [node, python, rust, go, ruby, java, elixir, php, swift, scala, dart, dotnet].filter(
     (r): r is EcosystemResult => r !== null,
   );
-  const taskRunners = [just, make].filter((r): r is EcosystemResult => r !== null);
+  const taskRunners = [just, task, make].filter((r): r is EcosystemResult => r !== null);
 
   // install: every detected language installs (polyglot installs each); a task
   // runner's install/bootstrap recipe only fills in when no language did.
@@ -201,7 +229,14 @@ export function detectEnvironment(input: DetectInput): DetectedEnvironment {
       has("Gemfile") ||
       has("pom.xml") ||
       has("build.gradle") ||
-      has("build.gradle.kts"),
+      has("build.gradle.kts") ||
+      has("mix.exs") ||
+      has("composer.json") ||
+      has("Package.swift") ||
+      has("build.sbt") ||
+      has("pubspec.yaml") ||
+      has("global.json") ||
+      anyPath((p) => /\.(csproj|fsproj|vbproj|sln)$/i.test(p)),
     hasPackageManager: packageManager !== null,
     hasTest: testCommands.length > 0,
     hasBuildOrLint: detected.buildCommands.length > 0 || detected.lintCommands.length > 0,
@@ -432,6 +467,194 @@ function detectJust(
       if (recipes.has(r)) {
         result[field].push(`just ${r}`);
         note(sourceField, `justfile recipe '${r}'`);
+        return;
+      }
+    }
+  };
+  pick("install", ["install", "deps", "bootstrap"], "installCommands");
+  pick("setup", ["setup", "init"], "setupCommands");
+  pick("test", ["test", "tests", "check"], "testCommands");
+  pick("lint", ["lint", "fmt", "format"], "lintCommands");
+  pick("build", ["build", "compile", "all"], "buildCommands");
+  pick("start", ["start", "run", "serve", "dev"], "startCommands");
+  return result;
+}
+
+// ── Elixir ───────────────────────────────────────────────────────────────────
+
+function detectElixir(
+  has: (p: string) => boolean,
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  if (read("mix.exs") === undefined && !has("mix.exs")) return null;
+  const result = emptyResult();
+  result.packageManager = "mix";
+  note("packageManager", "mix.exs");
+  result.install.push("mix deps.get");
+  note("installCommands", "mix (mix.exs)");
+  result.build.push("mix compile");
+  note("buildCommands", "mix compile");
+  result.test.push("mix test");
+  note("testCommands", "mix test");
+  return result;
+}
+
+// ── PHP ──────────────────────────────────────────────────────────────────────
+
+function detectPhp(
+  has: (p: string) => boolean,
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  const composerRaw = read("composer.json");
+  if (composerRaw === undefined && !has("composer.json")) return null;
+  const result = emptyResult();
+  result.packageManager = "composer";
+  note("packageManager", "composer.json");
+  result.install.push("composer install");
+  note("installCommands", "composer (composer.json)");
+  let hasTestScript = false;
+  if (composerRaw) {
+    try {
+      const c = JSON.parse(composerRaw) as { scripts?: Record<string, unknown> };
+      hasTestScript = !!c.scripts && typeof c.scripts === "object" && "test" in c.scripts;
+    } catch {
+      note("packageManager", "composer.json present but unparseable");
+    }
+  }
+  if (hasTestScript) {
+    result.test.push("composer test");
+    note("testCommands", "composer.json scripts.test");
+  } else if (has("phpunit.xml") || has("phpunit.xml.dist")) {
+    result.test.push("vendor/bin/phpunit");
+    note("testCommands", "phpunit config");
+  }
+  return result;
+}
+
+// ── Swift (SwiftPM) ──────────────────────────────────────────────────────────
+
+function detectSwift(
+  has: (p: string) => boolean,
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  if (read("Package.swift") === undefined && !has("Package.swift")) return null;
+  const result = emptyResult();
+  result.packageManager = "swift";
+  note("packageManager", "Package.swift");
+  result.install.push("swift package resolve");
+  note("installCommands", "swift (Package.swift)");
+  result.build.push("swift build");
+  note("buildCommands", "swift build");
+  result.test.push("swift test");
+  note("testCommands", "swift test");
+  return result;
+}
+
+// ── Scala (sbt) ──────────────────────────────────────────────────────────────
+
+function detectScala(
+  has: (p: string) => boolean,
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  if (read("build.sbt") === undefined && !has("build.sbt")) return null;
+  const result = emptyResult();
+  result.packageManager = "sbt";
+  note("packageManager", "build.sbt");
+  result.install.push("sbt update");
+  note("installCommands", "sbt (build.sbt)");
+  result.build.push("sbt compile");
+  note("buildCommands", "sbt compile");
+  result.test.push("sbt test");
+  note("testCommands", "sbt test");
+  return result;
+}
+
+// ── Dart / Flutter ───────────────────────────────────────────────────────────
+
+function detectDart(
+  has: (p: string) => boolean,
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  const pubspec = read("pubspec.yaml");
+  if (pubspec === undefined && !has("pubspec.yaml")) return null;
+  const text = pubspec ?? "";
+  const flutter = /(^|\n)\s*flutter\s*:/.test(text) || text.includes("sdk: flutter");
+  const tool = flutter ? "flutter" : "dart";
+  const result = emptyResult();
+  result.packageManager = tool;
+  note("packageManager", flutter ? "pubspec.yaml (flutter)" : "pubspec.yaml");
+  result.install.push(`${tool} pub get`);
+  note("installCommands", `${tool} (pubspec.yaml)`);
+  result.test.push(`${tool} test`);
+  note("testCommands", `${tool} test`);
+  return result;
+}
+
+// ── .NET ─────────────────────────────────────────────────────────────────────
+
+function detectDotnet(
+  anyPath: (pred: (p: string) => boolean) => boolean,
+  has: (p: string) => boolean,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  const hasProject = anyPath((p) => /\.(csproj|fsproj|vbproj|sln)$/i.test(p));
+  if (!hasProject && !has("global.json")) return null;
+  const result = emptyResult();
+  result.packageManager = "dotnet";
+  note("packageManager", hasProject ? "project/solution file" : "global.json");
+  result.install.push("dotnet restore");
+  note("installCommands", "dotnet (project/solution)");
+  result.build.push("dotnet build");
+  note("buildCommands", "dotnet build");
+  result.test.push("dotnet test");
+  note("testCommands", "dotnet test");
+  return result;
+}
+
+// ── Task (go-task) ───────────────────────────────────────────────────────────
+
+function detectTask(
+  read: (p: string) => string | undefined,
+  note: (field: string, src: string) => void,
+): EcosystemResult | null {
+  const tf =
+    read("Taskfile.yml") ?? read("Taskfile.yaml") ?? read("taskfile.yml") ?? read("taskfile.yaml");
+  if (tf === undefined) return null;
+
+  // Task names are the keys one indent (2 spaces) under the top-level `tasks:`
+  // map; deeper keys (cmds/desc/deps) sit at 4+ spaces and are skipped.
+  const tasks = new Set<string>();
+  let inTasks = false;
+  for (const line of tf.split("\n")) {
+    if (/^tasks\s*:/.test(line)) {
+      inTasks = true;
+      continue;
+    }
+    if (!inTasks) continue;
+    if (/^\S/.test(line)) {
+      inTasks = false; // dedented back to a top-level key
+      continue;
+    }
+    const m = /^ {2}([A-Za-z0-9_-]+)\s*:/.exec(line);
+    if (m) tasks.add(m[1]);
+  }
+  if (tasks.size === 0) return null;
+
+  const result = emptyResult();
+  const pick = (
+    field: "install" | "setup" | "test" | "lint" | "build" | "start",
+    candidates: string[],
+    sourceField: string,
+  ): void => {
+    for (const t of candidates) {
+      if (tasks.has(t)) {
+        result[field].push(`task ${t}`);
+        note(sourceField, `Taskfile task '${t}'`);
         return;
       }
     }

@@ -267,6 +267,89 @@ describe("detectEnvironment — Justfile", () => {
   });
 });
 
+describe("detectEnvironment — Elixir / PHP / Swift / Scala / Dart / .NET / Taskfile", () => {
+  it("Elixir via mix.exs", () => {
+    const d = detectEnvironment({ files: { "mix.exs": "defmodule X.MixProject do\nend\n" }, paths: ["mix.lock"] });
+    expect(d.ecosystems).toEqual(["elixir"]);
+    expect(d.packageManager).toBe("mix");
+    expect(d.installCommands).toEqual(["mix deps.get"]);
+    expect(d.testCommands).toEqual(["mix test"]);
+    expect(d.buildCommands).toEqual(["mix compile"]);
+  });
+
+  it("PHP via composer.json with a test script", () => {
+    const d = detectEnvironment({ files: { "composer.json": JSON.stringify({ scripts: { test: "phpunit" } }) } });
+    expect(d.ecosystems).toEqual(["php"]);
+    expect(d.packageManager).toBe("composer");
+    expect(d.installCommands).toEqual(["composer install"]);
+    expect(d.testCommands).toEqual(["composer test"]);
+  });
+
+  it("PHP falls back to phpunit when composer has no test script", () => {
+    const d = detectEnvironment({ files: { "composer.json": "{}" }, paths: ["phpunit.xml"] });
+    expect(d.testCommands).toEqual(["vendor/bin/phpunit"]);
+  });
+
+  it("Swift via Package.swift", () => {
+    const d = detectEnvironment({ files: { "Package.swift": "// swift-tools-version:5.9\n" } });
+    expect(d.ecosystems).toEqual(["swift"]);
+    expect(d.installCommands).toEqual(["swift package resolve"]);
+    expect(d.buildCommands).toEqual(["swift build"]);
+    expect(d.testCommands).toEqual(["swift test"]);
+  });
+
+  it("Scala via build.sbt", () => {
+    const d = detectEnvironment({ files: { "build.sbt": 'name := "x"\n' } });
+    expect(d.ecosystems).toEqual(["scala"]);
+    expect(d.packageManager).toBe("sbt");
+    expect(d.testCommands).toEqual(["sbt test"]);
+  });
+
+  it("Dart vs Flutter from pubspec.yaml", () => {
+    const dart = detectEnvironment({ files: { "pubspec.yaml": "name: x\nenvironment:\n  sdk: '>=3.0.0'\n" } });
+    expect(dart.packageManager).toBe("dart");
+    expect(dart.installCommands).toEqual(["dart pub get"]);
+    const flutter = detectEnvironment({ files: { "pubspec.yaml": "name: x\ndependencies:\n  flutter:\n    sdk: flutter\n" } });
+    expect(flutter.packageManager).toBe("flutter");
+    expect(flutter.installCommands).toEqual(["flutter pub get"]);
+  });
+
+  it(".NET via a *.csproj surfaced by the root listing (paths)", () => {
+    const d = detectEnvironment({ files: {}, paths: ["App.csproj", "Program.cs"] });
+    expect(d.ecosystems).toEqual(["dotnet"]);
+    expect(d.packageManager).toBe("dotnet");
+    expect(d.installCommands).toEqual(["dotnet restore"]);
+    expect(d.buildCommands).toEqual(["dotnet build"]);
+    expect(d.testCommands).toEqual(["dotnet test"]);
+  });
+
+  it(".NET via a .sln file", () => {
+    const d = detectEnvironment({ files: {}, paths: ["MyApp.sln"] });
+    expect(d.ecosystems).toEqual(["dotnet"]);
+  });
+
+  it("Taskfile.yml maps tasks to `task <name>`", () => {
+    const d = detectEnvironment({
+      files: { "Taskfile.yml": "version: '3'\ntasks:\n  install:\n    cmds:\n      - npm ci\n  test:\n    cmds:\n      - npm test\n  build:\n    cmds:\n      - tsc\n" },
+    });
+    expect(d.ecosystems).toEqual(["task"]);
+    expect(d.installCommands).toEqual(["task install"]);
+    expect(d.testCommands).toEqual(["task test"]);
+    expect(d.buildCommands).toEqual(["task build"]);
+  });
+
+  it("polyglot Elixir + Taskfile: language install wins over the task runner", () => {
+    const d = detectEnvironment({
+      files: {
+        "mix.exs": "defmodule X do\nend\n",
+        "Taskfile.yml": "version: '3'\ntasks:\n  deploy:\n    cmds:\n      - echo hi\n",
+      },
+    });
+    expect(d.ecosystems).toEqual(["elixir", "task"]);
+    expect(d.installCommands).toEqual(["mix deps.get"]);
+  });
+});
+
 describe("detectEnvironment — services, secrets, base image", () => {
   it("extracts compose service names, ignoring nested config", () => {
     const d = detectEnvironment({
