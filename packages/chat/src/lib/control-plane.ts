@@ -500,3 +500,41 @@ export function setDefaultModel(defaultModel: string): Promise<ModelDefaults> {
     body: JSON.stringify({ defaultModel }),
   });
 }
+
+// ── Environments (autodiscovery — SESSION/cookie-authed) ─────────────────────
+// POST /api/environments/detect requires environments:read; rides the human
+// cookie (full-scope) like the secrets/models helpers above. The control plane
+// fetches the repo's files server-side via the org's GitHub App installation.
+
+export interface DetectedSuggestion {
+  repoOwner: string | null;
+  repoName: string | null;
+  name: string;
+  baseImage: string | null;
+  packageManager: string | null;
+  installCommands: string[];
+  setupCommands: string[];
+  testCommands: string[];
+  lintCommands: string[];
+  buildCommands: string[];
+  servicesJson: string | null;
+  requiredSecrets: string[];
+}
+
+export interface DetectResult {
+  suggestion: DetectedSuggestion;
+  ecosystems: string[];
+  services: string[];
+  confidence: number;
+  source: string;
+  filesDetected: string[];
+}
+
+/** Autodiscover a repo's setup (read-only suggestion). The caller decides
+ *  whether to persist it as an environment profile. */
+export function detectEnvironment(repoOwner: string, repoName: string): Promise<DetectResult> {
+  return api<DetectResult>("/api/environments/detect", {
+    method: "POST",
+    body: JSON.stringify({ repoOwner, repoName }),
+  });
+}

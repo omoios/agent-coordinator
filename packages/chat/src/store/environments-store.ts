@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { requireSdkClient } from "../lib/sdk.js";
 import { DEMO_ENVIRONMENT } from "../lib/demo-data.js";
+import { detectEnvironment as cpDetectEnvironment } from "../lib/control-plane.js";
 
 const DEMO_MODE = import.meta.env.VITE_CHAT_MODE !== "real";
 const DEMO_REPO_OWNER = "autoworkz";
@@ -21,6 +22,11 @@ export interface EnvironmentsStoreState {
   fetchProfiles: (opts?: { repo?: string }) => Promise<void>;
   fetchProfile: (id: string) => Promise<EnvironmentProfile | undefined>;
   createProfile: (input: EnvironmentInput) => Promise<void>;
+  detectProfile: (
+    repoOwner: string,
+    repoName: string,
+    profileId?: string | null,
+  ) => Promise<{ ecosystems: string[]; confidence: number } | undefined>;
   updateProfile: (id: string, patch: Partial<EnvironmentInput>) => Promise<void>;
   deleteProfile: (id: string) => Promise<boolean>;
   fetchSecretStatus: (id: string) => Promise<EnvironmentSecretStatus>;
@@ -81,7 +87,7 @@ function mergeSelectedProfile(
 
 export const useEnvironmentsStore = create<EnvironmentsStoreState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       profiles: DEMO_MODE ? getDemoProfiles() : [],
       selectedProfile: DEMO_MODE ? createDemoProfile() : null,
       loading: false,
@@ -199,6 +205,42 @@ export const useEnvironmentsStore = create<EnvironmentsStoreState>()(
                 ? error.message
                 : "Could not create environment profile",
           });
+        }
+      },
+
+      async detectProfile(repoOwner, repoName, profileId) {
+        if (DEMO_MODE) {
+          set({ error: "Auto-detect needs a connected backend (real mode)." });
+          return undefined;
+        }
+        set({ error: null });
+        try {
+          const { suggestion, ecosystems, confidence } = await cpDetectEnvironment(
+            repoOwner,
+            repoName,
+          );
+          const input: EnvironmentInput = {
+            repoOwner,
+            repoName,
+            name: suggestion.name || "default",
+            baseImage: suggestion.baseImage ?? undefined,
+            packageManager: suggestion.packageManager ?? undefined,
+            installCommands: suggestion.installCommands,
+            setupCommands: suggestion.setupCommands,
+            testCommands: suggestion.testCommands,
+            lintCommands: suggestion.lintCommands,
+            buildCommands: suggestion.buildCommands,
+            servicesJson: suggestion.servicesJson ?? undefined,
+            requiredSecrets: suggestion.requiredSecrets,
+          };
+          if (profileId) await get().updateProfile(profileId, input);
+          else await get().createProfile(input);
+          return { ecosystems, confidence };
+        } catch (error) {
+          set({
+            error: error instanceof Error ? error.message : "Auto-detect failed",
+          });
+          throw error;
         }
       },
 

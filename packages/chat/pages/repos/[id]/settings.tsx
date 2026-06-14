@@ -434,12 +434,16 @@ function CommandList({
 function EnvironmentTab({
 	env,
 	profileId,
+	repoFullName,
 }: {
 	env: DemoEnvironmentShape;
 	profileId: string | null;
+	repoFullName: string;
 }) {
-	const { fetchSecretStatus } = useEnvironmentsStore();
+	const { fetchSecretStatus, detectProfile } = useEnvironmentsStore();
 	const [checking, setChecking] = useState(false);
+	const [detecting, setDetecting] = useState(false);
+	const isRealMode = import.meta.env.VITE_CHAT_MODE === "real";
 
 	const runEnvironmentCheck = async () => {
 		if (!profileId) {
@@ -468,6 +472,36 @@ function EnvironmentTab({
 			);
 		} finally {
 			setChecking(false);
+		}
+	};
+
+	const runAutodetect = async () => {
+		const slash = repoFullName.indexOf("/");
+		const owner = slash > 0 ? repoFullName.slice(0, slash) : "";
+		const name = slash > 0 ? repoFullName.slice(slash + 1) : "";
+		if (!owner || !name) {
+			toast.error("Unknown repository — cannot auto-detect.");
+			return;
+		}
+		setDetecting(true);
+		try {
+			const res = await detectProfile(owner, name, profileId);
+			if (!res) {
+				toast.error(
+					useEnvironmentsStore.getState().error ??
+						"Auto-detect needs a connected backend.",
+				);
+				return;
+			}
+			toast.success(
+				`Detected ${res.ecosystems.join(" + ") || "environment"} (${Math.round(res.confidence * 100)}% confidence) — setup applied to the profile.`,
+			);
+		} catch (error) {
+			toast.error(
+				error instanceof Error ? error.message : "Auto-detect failed.",
+			);
+		} finally {
+			setDetecting(false);
 		}
 	};
 
@@ -586,10 +620,15 @@ function EnvironmentTab({
 					</Button>
 					<Button
 						variant="outline"
-						disabled
-						title="Setup autodiscovery is not yet available"
+						onClick={runAutodetect}
+						disabled={detecting || !isRealMode}
+						title={
+							isRealMode
+								? "Detect setup commands from the repository via the GitHub App"
+								: "Connect a real backend to auto-detect setup"
+						}
 					>
-						Auto-detect setup
+						{detecting ? "Detecting…" : "Auto-detect setup"}
 					</Button>
 				</CardFooter>
 			</Card>
@@ -717,6 +756,7 @@ export default function RepoSettingsPage() {
 						<EnvironmentTab
 							env={environment}
 							profileId={policyProfile?.id ?? null}
+							repoFullName={repoFullName}
 						/>
 					</TabsContent>
 					<TabsContent value="secrets" className="mt-6">
