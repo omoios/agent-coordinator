@@ -87,7 +87,7 @@ export const PORT_REGISTRY: readonly PortEntry[] = [
     plane: "execution",
     standard: "ACP",
     fakeAdapter: "FakeCodingAgent",
-    realAdapters: ["OpenCodeAgent", "OpenCodeAcpAgent", "EchoCodingAgent", "DirectLlmAgent"],
+    realAdapters: ["OpenCodeAgent", "AcpAgent", "EchoCodingAgent"],
     faults: ["model-error-mid-stream", "never-idle-hang", "garbled-update", "schema-drift"],
   },
   {
@@ -114,7 +114,7 @@ export const PORT_REGISTRY: readonly PortEntry[] = [
     port: "ModelGateway",
     plane: "resource",
     standard: "OpenAI-shape",
-    fakeAdapter: "FakeGateway",
+    fakeAdapter: "FakeModelGateway",
     realAdapters: ["LiteLLMGateway", "BifrostGateway", "DirectProviderGateway"],
     faults: ["rate-limit-429", "provider-auth-401", "quota-exhausted", "model-not-routed", "context-length-exceeded"],
   },

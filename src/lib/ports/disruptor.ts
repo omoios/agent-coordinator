@@ -93,12 +93,20 @@ export interface AgentDisruption {
   readonly errorMidStream?: boolean;
   /** prompt yields a token then throws mid-iteration (ungraceful failure). */
   readonly throwMidStream?: boolean;
+  /** prompt yields tokens forever (never terminates — simulates a hung agent). */
+  readonly neverIdleHang?: boolean;
+  /** prompt yields events with corrupted/malformed payloads (not matching the kind schema). */
+  readonly garbledUpdate?: boolean;
+  /** prompt yields events with unknown `kind` values (simulates protocol evolution drift). */
+  readonly schemaDrift?: boolean;
 }
 
 export class DisruptingCodingAgent implements CodingAgent {
   readonly name: string;
   readonly #inner: CodingAgent;
   readonly #d: AgentDisruption;
+  /** Set true by stop() — checked by the neverIdleHang loop to unblock. */
+  #_stopped = false;
 
   constructor(inner: CodingAgent, disruption: AgentDisruption = {}) {
     this.#inner = inner;
@@ -132,10 +140,44 @@ export class DisruptingCodingAgent implements CodingAgent {
       yield { kind: "token", messageId: input.messageId, seq: 1, payload: { text: "partial" } };
       throw new Error("disrupted: CodingAgent.prompt threw mid-stream");
     }
+    if (this.#d.neverIdleHang) {
+      // Yield tokens forever until stop() sets the flag or test timeout kills it.
+      let seq = 0;
+      while (!this.#_stopped) {
+        yield {
+          kind: "token",
+          messageId: input.messageId,
+          seq: ++seq,
+          payload: { text: "hang-tick " },
+        };
+        // Small delay so other async work can interleave (e.g. stop signal).
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      return;
+    }
+    if (this.#d.garbledUpdate) {
+      // Yield events whose payload is inconsistent with the event kind.
+      yield { kind: "token", messageId: input.messageId, seq: 1, payload: { text: "valid start" } };
+      // token without text field (payload mismatch)
+      yield { kind: "token", messageId: input.messageId, seq: 2, payload: { noText: true } as unknown as Record<string, unknown> };
+      // step_finish with unexpected fields
+      yield { kind: "step_finish", messageId: input.messageId, seq: 3, payload: { meta: "garbage" as unknown as undefined } };
+      yield { kind: "execution_complete", messageId: input.messageId, seq: 4, payload: { } };
+      return;
+    }
+    if (this.#d.schemaDrift) {
+      // Yield events with kinds not in the AgentEvent union.
+      yield { kind: "token", messageId: input.messageId, seq: 1, payload: { text: "normal" } };
+      yield { kind: "unknown_event_type" as AgentEvent["kind"], messageId: input.messageId, seq: 2, payload: { } };
+      yield { kind: "future_protocol_v2" as AgentEvent["kind"], messageId: input.messageId, seq: 3, payload: { data: "new" } };
+      yield { kind: "execution_complete", messageId: input.messageId, seq: 4, payload: { } };
+      return;
+    }
     yield* this.#inner.prompt(input);
   }
 
   async stop(reason: string): Promise<void> {
+    this.#_stopped = true;
     return this.#inner.stop(reason);
   }
   async status(): Promise<{ healthy: boolean; detail?: string }> {

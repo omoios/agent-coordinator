@@ -128,4 +128,67 @@ describe("disruption — break each seam, assert fail-closed", () => {
     // progress is durable); the throw surfaces, it is not swallowed.
     expect(sink.eventsFor("r12b").length).toBeGreaterThanOrEqual(1);
   });
+
+  it("seam 16: never-idle-hang → cancel surfaces the hang, partial events captured", async () => {
+    const sink = new MemoryEventSink();
+    const controller = new DoAgentController({
+      provider: new FakeProvider(),
+      agent: new DisruptingCodingAgent(new FakeCodingAgent(GOLDEN_RUN_EVENTS), { neverIdleHang: true }),
+      sink,
+      reconnectWindowMs: 1,
+    });
+    const { runId } = await controller.startRun(contract("rhang"));
+
+    // prompt() will hang because the agent yields tokens forever. We drive it
+    // in the background and cancel externally.
+    const promptP = controller.prompt(runId, "go", "openai/gpt-4o");
+
+    // Let a couple of hang-tokens flow through before cancelling.
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Cancel sets the neverIdleHang flag; the generator loop exits, prompt
+    // completes with a messageId.
+    await controller.cancel(runId, "hang detected");
+
+    const result = await promptP;
+    expect(result).toHaveProperty("messageId");
+
+    // Partial events captured before the hang was broken.
+    expect(sink.eventsFor("rhang").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("seam 17: garbled-update → events with malformed payload are still captured, no crash", async () => {
+    const sink = new MemoryEventSink();
+    const controller = new DoAgentController({
+      provider: new FakeProvider(),
+      agent: new DisruptingCodingAgent(new FakeCodingAgent(GOLDEN_RUN_EVENTS), { garbledUpdate: true }),
+      sink,
+      reconnectWindowMs: 1,
+    });
+    const { runId } = await controller.startRun(contract("rgarb"));
+    await controller.prompt(runId, "go", "openai/gpt-4o");
+
+    const events = sink.eventsFor("rgarb");
+    expect(events.length).toBeGreaterThan(0);
+    // Even garbled events are durable — the controller doesn't validate payload shapes.
+    expect(events.at(-1)?.kind).toBe("execution_complete");
+  });
+
+  it("seam 18: schema-drift → unknown event kinds are still captured, no crash", async () => {
+    const sink = new MemoryEventSink();
+    const controller = new DoAgentController({
+      provider: new FakeProvider(),
+      agent: new DisruptingCodingAgent(new FakeCodingAgent(GOLDEN_RUN_EVENTS), { schemaDrift: true }),
+      sink,
+      reconnectWindowMs: 1,
+    });
+    const { runId } = await controller.startRun(contract("rschema"));
+    await controller.prompt(runId, "go", "openai/gpt-4o");
+
+    const events = sink.eventsFor("rschema");
+    expect(events.length).toBeGreaterThan(0);
+    // Unknown kinds are persisted (the type union is a TS fiction, not runtime-enforced).
+    expect(events.find((e) => e.kind === "unknown_event_type" || e.kind === "future_protocol_v2")).toBeDefined();
+    expect(events.at(-1)?.kind).toBe("execution_complete");
+  });
 });

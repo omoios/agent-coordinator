@@ -33,6 +33,8 @@ import {
 } from "../ports/disruptor";
 import type { SandboxProvider } from "../sandbox/provider";
 import type { CodingAgent, AgentEvent } from "../agent/coding-agent";
+import { ModalProvider } from "../sandbox/modal-provider";
+import type { ModalConfig } from "../sandbox/modal-provider";
 import type { EventSink } from "./event-sink";
 import type { SessionStateLog } from "../session/session-state";
 
@@ -64,6 +66,23 @@ export interface ControllerRuntimeOpts {
    * operates with in-memory state only (tests + walking skeleton).
    */
   sessionState?: SessionStateLog;
+  /**
+   * Env vars for provider selection and config (SANDBOX_PROVIDER, MODAL_API_URL,
+   * MODAL_API_SECRET, CONTROL_PLANE_URL). When set, the controller selects the
+   * named provider instead of the default FakeProvider. Absent → byte-identical
+   * default (FakeProvider). Passed from the DO's `this.env` (or test env).
+   *
+   * Motivation: one-adapter-per-state. A single runtime per session means the
+   * provider is selected once at composition time, not per-run. The per-run
+   * override (contract.metadata.provider) flows through the DO spawn path, not
+   * here (registry.ts:selectProvider handles that).
+   */
+  env?: {
+    SANDBOX_PROVIDER?: string;
+    MODAL_API_URL?: string;
+    MODAL_API_SECRET?: string;
+    CONTROL_PLANE_URL?: string;
+  };
 }
 
 /**
@@ -132,7 +151,21 @@ export function buildControllerRuntime(
     sink = new DisruptingEventSink(sink, { failAppend: true });
   }
 
-  let provider: SandboxProvider = new FakeProvider();
+  // Provider selection: env-opt-in, default FakeProvider (byte-identical today).
+  // This is the ONE place the controller chooses its provider. The per-run
+  // override (contract.metadata.provider) is resolved in the DO spawn path
+  // (registry.ts:selectProvider), not here — the provider is fixed per session.
+  let provider: SandboxProvider;
+  if (opts.env?.SANDBOX_PROVIDER === "modal") {
+    const modalConfig: ModalConfig = {
+      apiUrl: opts.env.MODAL_API_URL ?? "",
+      apiSecret: opts.env.MODAL_API_SECRET ?? "",
+      controlPlaneUrl: opts.env.CONTROL_PLANE_URL,
+    };
+    provider = new ModalProvider(modalConfig);
+  } else {
+    provider = new FakeProvider();
+  }
   if (seams?.has("provider.create")) {
     provider = new DisruptingProvider(provider, ["create"]);
   }

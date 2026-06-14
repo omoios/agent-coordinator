@@ -90,8 +90,8 @@ export const SUITE_COVERAGE: readonly PortSuiteCoverage[] = [
     port: "CodingAgent",
     conformanceSuite: "test/agent/coding-agent-conformance.test.ts",
     faultTest: "test/integration/disruption.test.ts",
-    faultsCovered: ["model-error-mid-stream"],
-    faultsWaived: ["never-idle-hang", "garbled-update", "schema-drift"],
+    faultsCovered: ["model-error-mid-stream", "never-idle-hang", "garbled-update", "schema-drift"],
+    faultsWaived: [],
   },
   {
     port: "SandboxBridge",
@@ -116,16 +116,16 @@ export const SUITE_COVERAGE: readonly PortSuiteCoverage[] = [
   // ── Resource ──────────────────────────────────────────────────────────────
   {
     port: "ModelGateway",
-    conformanceSuite: "test/gateway/fake-gateway.test.ts",
-    faultTest: null,
-    faultsCovered: [],
-    faultsWaived: [
+    conformanceSuite: "test/model-gateway/conformance.test.ts",
+    faultTest: "test/model-gateway/faults.test.ts",
+    faultsCovered: [
       "rate-limit-429",
       "provider-auth-401",
       "quota-exhausted",
       "model-not-routed",
       "context-length-exceeded",
     ],
+    faultsWaived: [],
   },
   {
     port: "SecretsManager",

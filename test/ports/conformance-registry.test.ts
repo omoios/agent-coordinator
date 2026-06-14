@@ -27,7 +27,7 @@ import { FakeProvider } from "../../src/lib/sandbox/fake-provider";
 import { FakeCodingAgent } from "../../src/lib/agent/fake-coding-agent";
 import { FakeBridge } from "../../src/lib/sandbox/local-bridge/fake-bridge";
 import { FakeToolPort } from "../../src/lib/tools/fake-tool-port";
-import { FakeGateway } from "../../src/lib/gateway/fake-gateway";
+import { FakeModelGateway } from "../../src/lib/model-gateway/fake-model-gateway";
 import { FakeSecrets } from "../../src/lib/secrets/fake-secrets";
 import { FakeSourceControl } from "../../src/lib/scm/fake-source-control";
 import { MemoryRepository } from "../../src/lib/record/memory-repository";
@@ -47,7 +47,7 @@ const FAKES: Readonly<Record<string, unknown>> = {
   FakeCodingAgent,
   FakeBridge,
   FakeToolPort,
-  FakeGateway,
+  FakeModelGateway,
   FakeSecrets,
   FakeSourceControl,
   MemoryRepository,

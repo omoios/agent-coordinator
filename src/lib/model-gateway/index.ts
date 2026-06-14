@@ -2,12 +2,14 @@ import type { Env } from "../../env";
 import { LiteLLMGateway } from "./litellm-gateway";
 import { BifrostGateway } from "./bifrost-gateway";
 import { DirectProviderGateway } from "./direct-provider-gateway";
+import { FakeModelGateway } from "./fake-model-gateway";
 import type { ModelGateway } from "./types";
 
 export * from "./types";
 export { LiteLLMGateway } from "./litellm-gateway";
 export { BifrostGateway } from "./bifrost-gateway";
 export { DirectProviderGateway } from "./direct-provider-gateway";
+export { FakeModelGateway } from "./fake-model-gateway";
 
 /**
  * Select the model-gateway adapter for this deployment. The gateway is a

@@ -97,8 +97,13 @@ export function runCodingAgentConformanceSuite(
 // ── Run the shared suite against every coding agent we have ──────────────────
 runCodingAgentConformanceSuite("FakeCodingAgent", () => new FakeCodingAgent());
 runCodingAgentConformanceSuite("EchoCodingAgent", () => new EchoCodingAgent());
-// When OpenCode lands:
-//   runCodingAgentConformanceSuite("OpenCodeAgent", () => new OpenCodeAgent(...));
+// OpenCodeAgent OPT-IN (Node only): requires a real OpenCode server at the tunnel
+// URL (SandboxHandle.tunnelUrl) — it speaks HTTP/SSE to a live server, so no
+// fake/in-process transport is possible. Running it here in vitest (Workers pool)
+// would require a running OpenCode server. Use the Node runner instead:
+//   npx tsx scripts/opencode-acp-conformance.ts   (ACP transport)
+//   npx tsx scripts/local-process-provider-conformance.ts (full local stack)
+//   runCodingAgentConformanceSuite("OpenCodeAgent", () => new OpenCodeAgent(/* tunnelUrl needed */));
 
 // ── FakeCodingAgent-specific contract — scripted-replay semantics ────────────
 // These assert the *fake's* job: replay an injected script verbatim, append
