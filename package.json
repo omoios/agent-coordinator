@@ -36,6 +36,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage.enabled --coverage.provider=istanbul --coverage.include='src/**' --coverage.exclude='**/*.config.*' --coverage.exclude='**/*.d.ts' --coverage.exclude='test/**' --coverage.exclude='packages/**' --coverage.exclude='drizzle/**' --coverage.reporter=text-summary --coverage.reporter=html --coverage.reporter=json-summary --coverage.reportsDirectory=./coverage",
     "smoke:gateway": "tsx test/e2e/gateway-smoke.ts",
+    "e2e:prod": "tsx scripts/prod-tier-c.ts",
     "test-gen": "cd tools/test-gen && npx tsx scripts/orchestrate.ts",
     "test-gen:setup": "cd tools/test-gen && bash scripts/setup.sh",
     "logs": "node scripts/cf-logs.ts",

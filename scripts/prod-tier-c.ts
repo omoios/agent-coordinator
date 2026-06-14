@@ -12,12 +12,16 @@ const WS_BASE = BASE.replace(/^http/, "ws");
 // Strip surrounding matched quotes (a value sourced from a quoted `.dev.vars`
 // line via `cut -d= -f2-` keeps the quotes; OpenRouter then rejects the
 // `Bearer "sk-or-…"` token as "Missing Authentication header").
-const _rawKey = (process.env.OPENROUTER_API_KEY ?? "").trim();
+const _rawKey = (process.env.TIERC_API_KEY ?? process.env.OPENROUTER_API_KEY ?? "").trim();
 const KEY =
   _rawKey.length >= 2 && ((_rawKey[0] === '"' && _rawKey.at(-1) === '"') || (_rawKey[0] === "'" && _rawKey.at(-1) === "'"))
     ? _rawKey.slice(1, -1)
     : _rawKey;
 const MODEL = process.env.TIERC_MODEL ?? "openrouter/openai/gpt-4o-mini";
+// Provider id for the tenant provider-key (PROVIDER_KEY_NAMES). Default openrouter;
+// set TIERC_PROVIDER=zai-coding-plan (+ TIERC_API_KEY + TIERC_MODEL=zai-coding-plan/glm-4.6)
+// to exercise the Z.ai BYOK path end-to-end against the deployed control plane.
+const PROVIDER = process.env.TIERC_PROVIDER ?? "openrouter";
 const REPO_OWNER = process.env.TIERC_OWNER ?? "autoworkz";
 const REPO_NAME = process.env.TIERC_REPO ?? "agent-coordinator";
 const BRANCH = process.env.TIERC_BRANCH ?? "main";
@@ -38,7 +42,7 @@ async function body(res: Response): Promise<unknown> {
 }
 
 async function main(): Promise<void> {
-  if (!KEY) throw new Error("OPENROUTER_API_KEY not in env");
+  if (!KEY) throw new Error("provider key not in env (set TIERC_API_KEY or OPENROUTER_API_KEY)");
   console.log(`== PROD TIER C -> ${BASE} (model ${MODEL}) ==\n`);
 
   // 1. throwaway account (Better Auth email sign-up)
@@ -58,7 +62,7 @@ async function main(): Promise<void> {
     await fetch(`${BASE}/api/provider-keys`, {
       method: "POST",
       headers: auth,
-      body: JSON.stringify({ provider: "openrouter", apiKey: KEY }),
+      body: JSON.stringify({ provider: PROVIDER, apiKey: KEY }),
     }),
   );
   log("store key", JSON.stringify(pk));
