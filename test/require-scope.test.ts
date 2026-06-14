@@ -4,6 +4,7 @@ import {
   scopesToPermissions,
   isKnownScope,
   DEFAULT_SCOPES,
+  APP_BOOTSTRAP_SCOPES,
   KNOWN_SCOPES,
   SCOPE_CAPABILITY,
   scopeGrantableByRole,
@@ -63,6 +64,14 @@ describe("isKnownScope", () => {
     expect(DEFAULT_SCOPES).not.toContain("audit:read");
     expect(DEFAULT_SCOPES).not.toContain("keys:mint");
     expect(DEFAULT_SCOPES).toContain("sessions:write");
+  });
+
+  it("bootstrap scopes are the broad app-working set (secrets + audit + keys)", () => {
+    expect(APP_BOOTSTRAP_SCOPES).toContain("secrets:read");
+    expect(APP_BOOTSTRAP_SCOPES).toContain("secrets:write");
+    expect(APP_BOOTSTRAP_SCOPES).toContain("audit:read");
+    expect(APP_BOOTSTRAP_SCOPES).toContain("keys:mint");
+    for (const s of APP_BOOTSTRAP_SCOPES) expect(isKnownScope(s)).toBe(true);
   });
 });
 

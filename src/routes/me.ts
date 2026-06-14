@@ -35,6 +35,8 @@ import {
   isKnownScope,
   scopesToPermissions,
   DEFAULT_SCOPES,
+  APP_BOOTSTRAP_KEY_NAME,
+  APP_BOOTSTRAP_SCOPES,
   hasScopes,
   scopeGrantableByRole,
 } from "../lib/require-scope";
@@ -148,9 +150,15 @@ export function createMeRouter(): Hono<{ Bindings: Bindings; Variables: Variable
       }>()
       .catch(() => ({}));
 
-    // Resolve the requested scope set. Default to least-privilege (run create/manage/
-    // stream — NOT secrets/audit/keys). Validate against the taxonomy.
-    let requestedScopes: string[] = body.scopes ?? DEFAULT_SCOPES;
+    // Resolve the requested scope set. The SPA's bootstrap key (APP_BOOTSTRAP_KEY_NAME,
+    // minted without explicit scopes) gets the full app-working set so a fresh login
+    // drives every Settings page out of the box; every OTHER self-minted key defaults
+    // to least-privilege (run create/manage/stream — NOT secrets/audit/keys). Either
+    // way the set is validated against the taxonomy and bounded by the minter's role
+    // below, so this grants nothing the minter could not request explicitly.
+    let requestedScopes: string[] =
+      body.scopes ??
+      (body.name === APP_BOOTSTRAP_KEY_NAME ? APP_BOOTSTRAP_SCOPES : DEFAULT_SCOPES);
     if (!Array.isArray(requestedScopes) || requestedScopes.some((s) => typeof s !== "string" || !isKnownScope(s))) {
       return c.json({ error: "invalid scopes; must be a subset of the known scope taxonomy" }, 400);
     }

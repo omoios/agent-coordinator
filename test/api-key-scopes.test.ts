@@ -10,7 +10,7 @@ import { apikey } from "../src/db/pg/auth-schema";
  */
 let cookie: string;
 
-async function mint(opts: { scopes?: string[]; expiresIn?: number | null } = {}) {
+async function mint(opts: { scopes?: string[]; expiresIn?: number | null; name?: string } = {}) {
   const res = await SELF.fetch("http://localhost/api/me/api-key", {
     method: "POST",
     headers: { "Content-Type": "application/json", Cookie: cookie },
@@ -64,6 +64,28 @@ describe("API-key scopes", () => {
     expect((await withKey("POST", "/api/sessions", key, { title: "ok" })).status).toBe(201);
     expect((await withKey("GET", "/api/secrets", key)).status).toBe(403);
     expect((await withKey("GET", "/api/audit", key)).status).toBe(403);
+  });
+
+  it("bootstrap mint (name 'chat-spa') grants the full app-working set", async () => {
+    const m = await mint({ name: "chat-spa" }); // bootstrap name, no explicit scopes
+    expect(m.status).toBe(200);
+    const { key, scopes } = (await m.json()) as { key: string; scopes: string[] };
+    // Broad: secrets + audit + key-minting + environments — NOT the narrow default.
+    expect(scopes).toContain("secrets:read");
+    expect(scopes).toContain("secrets:write");
+    expect(scopes).toContain("audit:read");
+    expect(scopes).toContain("keys:mint");
+    expect(scopes).toContain("environments:write");
+    // Functionally reaches the Settings routes the default key is denied (see above).
+    expect((await withKey("GET", "/api/secrets", key)).status).toBe(200);
+    expect((await withKey("GET", "/api/audit", key)).status).toBe(200);
+  });
+
+  it("explicit scopes override the bootstrap name (no silent broadening)", async () => {
+    const m = await mint({ name: "chat-spa", scopes: ["sessions:read"] });
+    expect(m.status).toBe(200);
+    const { scopes } = (await m.json()) as { scopes: string[] };
+    expect(scopes).toEqual(["sessions:read"]);
   });
 
   it("rejects an unknown scope with 400", async () => {

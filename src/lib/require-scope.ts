@@ -45,6 +45,39 @@ export const DEFAULT_SCOPES: KnownScope[] = [
   "runs:write",
 ];
 
+/**
+ * The chat SPA's bootstrap key name. On a fresh login the SPA mints its own key
+ * via POST /api/me/api-key with THIS name and no explicit scopes
+ * (packages/chat/src/lib/control-plane.ts:mintAppKey). The mint handler grants
+ * APP_BOOTSTRAP_SCOPES for this name so every Settings page works out of the box.
+ */
+export const APP_BOOTSTRAP_KEY_NAME = "chat-spa";
+
+/**
+ * Scopes for the SPA bootstrap key (APP_BOOTSTRAP_KEY_NAME) — the full app-working
+ * set, so a fresh login drives sessions, runs, secrets, models, environments,
+ * audit, and key-minting without manual per-user scope patching. Distinct from
+ * DEFAULT_SCOPES, which stays least-privilege for every OTHER self-minted key
+ * (CI/automation) — keep that split; do NOT fold these together. Still bounded by
+ * the minter's org role at mint time (scopeGrantableByRole): an owner gets all of
+ * these, a narrower custom role gets the grantable subset. Grants nothing the
+ * minter could not request explicitly.
+ */
+export const APP_BOOTSTRAP_SCOPES: KnownScope[] = [
+  "sessions:read",
+  "sessions:write",
+  "sessions:stop",
+  "sessions:connect",
+  "runs:read",
+  "runs:write",
+  "secrets:read",
+  "secrets:write",
+  "audit:read",
+  "environments:read",
+  "environments:write",
+  "keys:mint",
+];
+
 export function isKnownScope(s: string): s is KnownScope {
   return (KNOWN_SCOPES as readonly string[]).includes(s);
 }
