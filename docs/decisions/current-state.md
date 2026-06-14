@@ -77,10 +77,24 @@ S1–S4 landed as planned; **S5 = `LocalProvider`** (local-first) landed 2026-06
 original Modal-S5 is demoted to **S5-cloud**, a later swap behind the same port (ADR-0004,
 PC-01). All controller seams proven via contract + disruption tests through the real
 SessionDO. Plan + statuses: `sprints/epic-01-w1b-cutover.md`.
-**Remaining in E01:** S6 (Real CodingAgent — OpenCode; **the agent comes last**, after the
-plumbing is proven), S7 (Real Gateway — LiteLLM), S5-cloud (Modal, the cloud swap), then S8
-(the flip — delete the inline Modal path). Per the local-first ladder, the flip can run on
-the local loop before Modal is added.
+**Remaining in E01:** S6 (Real CodingAgent — OpenCode), S7 (Real Gateway — LiteLLM),
+S5-cloud (Modal, the cloud swap), then S8 (the flip — delete the inline Modal path). Per
+the local-first ladder, the flip can run on the local loop before Modal is added.
+
+> **Update 2026-06-14 (`19b4282`):** S6/S7/S5-cloud port bundles are CODE-COMPLETE + green,
+> prod-safe (no `session-do.ts` change). **S7** `ModelGateway` bundle fixed (was a dual-port
+> mismatch: registry fake on the old 3-method iface vs real adapters on the 8-method one) —
+> `FakeModelGateway` + `DisruptingModelGateway` + conformance (fake AND `DirectProviderGateway`)
+> + all 5 faults, zero waived. **S6** CodingAgent: registry drift fixed, the 3 waived faults
+> (never-idle-hang / garbled-update / schema-drift) now covered (disruptor seams 16/17/18),
+> real-agent conformance runner added (`scripts/local-process-provider-conformance.ts`);
+> `OpenCodeAgent` stays opt-in (needs a live server). **S5-cloud** `ModalProvider` wired into
+> `buildControllerRuntime` behind `SANDBOX_PROVIDER=modal` (FakeProvider still the default →
+> byte-identical prod), conformance green via stubbed fetch. tsc clean; 171 cutover tests green.
+> **ONLY S8 remains** — the prod flip: GATED on D-a/D-b + the sidebook migration (clone-token /
+> tenant-secret / gateway-mint / audit / circuit-breaker out of `doSpawn` into the controller)
+> + a STAGED rollout (dual-mode soak, then delete). PORTFOLIO-CLOSEOUT.md cut S7/S8 from
+> v1.0.0 (prod works on `MODEL_GATEWAY=direct`); reversing that is Kevin's call.
 
 ### Backlog (after the cutover lands)
 - Fakes for cross-cutting ports without one (identity, blob, observability, metering).
