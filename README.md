@@ -57,7 +57,7 @@ flowchart LR
   default, with a pluggable model-gateway seam (direct / LiteLLM / Bifrost).
 - **Durable run history.** Every terminal session transition flushes an attributed run record
   (tenant, api key, cost, ordered events) to Postgres, non-blocking.
-- **1183 test cases across 143 files**, run inside a real Cloudflare Workers isolate (miniflare) backed by
+- **1,424 tests across 128 files**, run inside a real Cloudflare Workers isolate (miniflare) backed by
   an isolated Postgres database — not mocks.
 
 ## Tech stack
@@ -94,7 +94,7 @@ src/            control-plane worker: index.ts (Hono entry), do/ (SessionDO, Org
                 lib/ (15 ports + adapters + fakes), routes/, db/pg/ (Drizzle schema)
 routes/         additive Void file-route handlers mounted into the Hono app
 packages/       chat/ (Void SSR SPA), modal-infra/ + sandbox-runtime/ (vendored Python data plane)
-test/           1183 cases: integration, ports (conformance + fault), node, transport, e2e scripts
+test/           1,424 tests: integration, ports (conformance + fault), node, transport, e2e scripts
 docs/           decisions/ (ADRs), design/ (target pack), references/, runbooks/
 ```
 
