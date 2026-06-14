@@ -35,6 +35,8 @@ import { modalEndpointUrl } from "../lib/modal";
 import { createSecretRepo, parseRepoSlug, parseExcludedRepos } from "../lib/secret-repo";
 import { createAuditLogger, AuditActions } from "../lib/audit";
 import { detectEnvironment, DETECTION_FILES } from "../lib/environment-detect";
+import { isRepoEntitled } from "../lib/repo-entitlement";
+import { fetchRepoFiles } from "../lib/github-app-client";
 
 export function createEnvironmentsRouter(): Hono<{ Bindings: Bindings; Variables: Variables }> {
   const router = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -142,27 +144,74 @@ export function createEnvironmentsRouter(): Hono<{ Bindings: Bindings; Variables
       name?: string;
       files?: Record<string, string>;
       paths?: string[];
+      ref?: string;
     };
     try {
       body = await c.req.json();
     } catch {
       return c.json({ error: "Invalid JSON body" }, 400);
     }
-    const files = body.files;
-    if (!files || typeof files !== "object" || Array.isArray(files)) {
+
+    // Resolve the repo's key files: either caller-supplied (`files`), or — when
+    // only `{repoOwner, repoName}` is given — fetched server-side via the org's
+    // OWN GitHub App installation. The org MUST be entitled to the repo
+    // (isRepoEntitled). That entitlement check is the cross-tenant gate: without
+    // it, any authed user could read DETECTION_FILES (incl. .env.example secret
+    // names, Dockerfile) of any repo the App touches. Read-only — never writes.
+    let files: Record<string, string>;
+    let paths: string[] | undefined;
+    let source: "caller" | "github-app";
+    if (body.files && typeof body.files === "object" && !Array.isArray(body.files)) {
+      for (const [k, v] of Object.entries(body.files)) {
+        if (typeof v !== "string") return c.json({ error: `files["${k}"] must be a string` }, 400);
+      }
+      files = body.files;
+      paths = Array.isArray(body.paths) ? body.paths.filter((p) => typeof p === "string") : undefined;
+      source = "caller";
+    } else if (typeof body.repoOwner === "string" && typeof body.repoName === "string") {
+      if (!c.env.GITHUB_APP_ID || !c.env.GITHUB_APP_PRIVATE_KEY) {
+        return c.json({ error: "GitHub App not configured; pass `files` directly instead." }, 501);
+      }
+      const db = getPgDb(c.env.HYPERDRIVE.connectionString);
+      const ent = await isRepoEntitled(db, c.get("organizationId"), body.repoOwner, body.repoName);
+      if (!ent.allowed || ent.installationId === undefined) {
+        return c.json(
+          {
+            error: `Your organization is not entitled to ${body.repoOwner}/${body.repoName}. Install the GitHub App on it, or pass \`files\` directly.`,
+          },
+          403,
+        );
+      }
+      try {
+        const fetched = await fetchRepoFiles(
+          { appId: c.env.GITHUB_APP_ID, privateKey: c.env.GITHUB_APP_PRIVATE_KEY },
+          ent.installationId,
+          body.repoOwner,
+          body.repoName,
+          DETECTION_FILES,
+          typeof body.ref === "string" ? body.ref : undefined,
+        );
+        files = fetched.files;
+        paths = fetched.paths;
+        source = "github-app";
+      } catch (err) {
+        return c.json(
+          {
+            error: `Failed to read ${body.repoOwner}/${body.repoName} from GitHub: ${err instanceof Error ? err.message : "unknown error"}`,
+          },
+          502,
+        );
+      }
+    } else {
       return c.json(
         {
           error:
-            "Provide `files`: a map of repo path -> file content (package.json, lockfiles, pyproject.toml, Makefile, docker-compose.yml, .env.example, …).",
+            "Provide either `files` (repo path -> content) OR `repoOwner`+`repoName` to fetch them server-side via the GitHub App.",
           detectionFiles: DETECTION_FILES,
         },
         400,
       );
     }
-    for (const [k, v] of Object.entries(files)) {
-      if (typeof v !== "string") return c.json({ error: `files["${k}"] must be a string` }, 400);
-    }
-    const paths = Array.isArray(body.paths) ? body.paths.filter((p) => typeof p === "string") : undefined;
 
     const d = detectEnvironment({ files, paths });
     const suggestion = {
@@ -186,6 +235,8 @@ export function createEnvironmentsRouter(): Hono<{ Bindings: Bindings; Variables
       services: d.services,
       confidence: d.confidence,
       sources: d.sources,
+      source,
+      filesDetected: [...new Set([...Object.keys(files), ...(paths ?? [])])],
       note: "Auto-detected suggestion — review, then POST /api/environments and validate. Detection never auto-creates or injects secrets.",
     });
   });

@@ -153,3 +153,32 @@ describe("POST /api/environments/detect — detection", () => {
     expect(body.detectionFiles).toContain("package.json");
   });
 });
+
+describe("POST /api/environments/detect — server-side fetch (entitlement-gated)", () => {
+  it("does NOT read files for a repo the caller's org is not entitled to", async (t) => {
+    if (!pgUp) return t.skip();
+    // A fresh org has no GitHub App installation → entitled to no repo. The
+    // server must refuse to fetch (403 entitlement; or 501 if App creds absent in
+    // this env) and never return a detection for someone else's repo. This is the
+    // cross-tenant gate: without it any authed user could read a repo's
+    // DETECTION_FILES (incl. .env.example secret names) via the App token.
+    const cookie = await signup(`ent-${SFX}@example.com`);
+    const res = await withCookie("POST", "/api/environments/detect", cookie, {
+      repoOwner: "omoios",
+      repoName: "agent-coordinator",
+    });
+    expect([403, 501]).toContain(res.status);
+    const body = (await res.json()) as { suggestion?: unknown; error?: string };
+    expect(body.suggestion).toBeUndefined();
+    if (res.status === 403) expect(body.error).toContain("not entitled");
+  });
+
+  it("requires files OR repoOwner+repoName (400 on neither)", async (t) => {
+    if (!pgUp) return t.skip();
+    const cookie = await signup(`neither-${SFX}@example.com`);
+    const res = await withCookie("POST", "/api/environments/detect", cookie, { name: "x" });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { detectionFiles: string[] };
+    expect(body.detectionFiles).toContain("package.json");
+  });
+});

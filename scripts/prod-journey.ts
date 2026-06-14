@@ -205,6 +205,35 @@ async function main(): Promise<void> {
   check("turn 3 — tool executed in sandbox", toolFired, `frames=[${[...t3.frames].join(",")}]`);
   check("turn 3 — tool output returned", nonceBack, t3.error || `reply="${t3.reply.trim().slice(0, 60)}"`);
 
+  // ── 4. environment autodiscovery (server-side file-fetch via the GitHub App) ──
+  // Optional — needs a repo the caller's org is ENTITLED to (App installed on it).
+  // Set TIERC_DETECT_OWNER/TIERC_DETECT_REPO to exercise the live /detect path.
+  const detectOwner = process.env.TIERC_DETECT_OWNER ?? "";
+  const detectRepo = process.env.TIERC_DETECT_REPO ?? "";
+  if (detectOwner && detectRepo) {
+    const res = await fetch(`${BASE}/api/environments/detect`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ repoOwner: detectOwner, repoName: detectRepo }),
+    });
+    const d = (await body(res)) as {
+      suggestion?: { packageManager: string | null; installCommands: string[] };
+      source?: string;
+      filesDetected?: string[];
+      error?: string;
+    };
+    const ok = res.status === 200 && d.source === "github-app" && Array.isArray(d.filesDetected) && d.filesDetected.length > 0;
+    check(
+      `autodiscovery — server-side detect ${detectOwner}/${detectRepo}`,
+      ok,
+      ok
+        ? `pm=${d.suggestion?.packageManager ?? "?"} files=${d.filesDetected?.length} install=[${(d.suggestion?.installCommands ?? []).join(" ")}]`
+        : `HTTP ${res.status} ${d.error ?? JSON.stringify(d).slice(0, 80)}`,
+    );
+  } else {
+    console.log("  \u2796 autodiscovery — skipped (set TIERC_DETECT_OWNER/TIERC_DETECT_REPO to an entitled repo)");
+  }
+
   ws.close();
   finish();
 }

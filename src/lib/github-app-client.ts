@@ -114,3 +114,47 @@ export async function listInstallationRepositories(
   }
   return repos;
 }
+
+/** Cap on per-file content we decode (large files are recorded present-only). */
+const MAX_FETCH_FILE_BYTES = 512 * 1024;
+
+/**
+ * Fetch the given top-level repo paths via the org's installation token
+ * (Contents API). Read-only, best-effort: missing files (404) are skipped;
+ * files that exist but are too large/binary are returned in `paths`
+ * (presence-only) without content.
+ *
+ * SECURITY: `installationId` MUST be the caller-org's OWN installation
+ * (entitlement-verified by the caller via isRepoEntitled), never a by-repo
+ * lookup — minting from an arbitrary installation that happens to grant the repo
+ * would let one tenant read another's repo files. Mirrors the spawn-token rule.
+ */
+export async function fetchRepoFiles(
+  credentials: GitHubAppCredentials,
+  installationId: number,
+  owner: string,
+  repo: string,
+  paths: readonly string[],
+  ref?: string,
+): Promise<{ files: Record<string, string>; paths: string[] }> {
+  const token = await mintInstallationToken(credentials, installationId);
+  const files: Record<string, string> = {};
+  const present: string[] = [];
+  const refQ = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+  await Promise.all(
+    paths.map(async (path) => {
+      const res = await fetch(`${GH}/repos/${owner}/${repo}/contents/${path}${refQ}`, {
+        method: "GET",
+        headers: GH_HEADERS(token),
+      });
+      if (!res.ok) return; // 404 (missing) or transient — best-effort skip
+      const data = await res.json<{ type?: string; encoding?: string; content?: string; size?: number }>();
+      if (data.type !== "file") return;
+      present.push(path);
+      if (data.encoding === "base64" && typeof data.content === "string" && (data.size ?? 0) <= MAX_FETCH_FILE_BYTES) {
+        files[path] = Buffer.from(data.content, "base64").toString("utf-8");
+      }
+    }),
+  );
+  return { files, paths: present };
+}
