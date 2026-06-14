@@ -42,34 +42,39 @@ async function body(res: Response): Promise<unknown> {
 }
 
 async function main(): Promise<void> {
-  if (!KEY) throw new Error("provider key not in env (set TIERC_API_KEY or OPENROUTER_API_KEY)");
+  const reuseToken = (process.env.TIERC_TOKEN ?? "").trim();
+  if (!KEY && !reuseToken)
+    throw new Error("provider key not in env (set TIERC_API_KEY or OPENROUTER_API_KEY), or pass TIERC_TOKEN to reuse an existing account");
   console.log(`== PROD TIER C -> ${BASE} (model ${MODEL}) ==\n`);
 
-  // 1. throwaway account (Better Auth email sign-up)
-  const email = `tierc-${Date.now()}@example.com`;
-  const suRes = await fetch(`${BASE}/api/auth/sign-up/email`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: BASE },
-    body: JSON.stringify({ email, password: `Tc!${Date.now()}xY9z`, name: "Tier C" }),
-  });
-  const su = (await body(suRes)) as { token?: string; user?: { id?: string } };
-  const token = su.token ?? suRes.headers.get("set-auth-token") ?? "";
-  if (!token) throw new Error(`sign-up: no token. status=${suRes.status} body=${JSON.stringify(su).slice(0, 300)}`);
+  // 1. account — reuse an existing session token (TIERC_TOKEN) to verify a REAL
+  //    org end-to-end, or provision a throwaway account.
+  let token = reuseToken;
+  if (!token) {
+    const email = `tierc-${Date.now()}@example.com`;
+    const suRes = await fetch(`${BASE}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: BASE },
+      body: JSON.stringify({ email, password: `Tc!${Date.now()}xY9z`, name: "Tier C" }),
+    });
+    const su = (await body(suRes)) as { token?: string; user?: { id?: string } };
+    token = su.token ?? suRes.headers.get("set-auth-token") ?? "";
+    if (!token) throw new Error(`sign-up: no token. status=${suRes.status} body=${JSON.stringify(su).slice(0, 300)}`);
+  }
   const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Origin: BASE };
 
-  // 2. store the OpenRouter key as a tenant secret (OPENROUTER_API_KEY)
-  const pk = await body(
-    await fetch(`${BASE}/api/provider-keys`, {
-      method: "POST",
-      headers: auth,
-      body: JSON.stringify({ provider: PROVIDER, apiKey: KEY }),
-    }),
-  );
-  log("store key", JSON.stringify(pk));
-  const list = (await body(await fetch(`${BASE}/api/provider-keys`, { headers: auth }))) as {
-    providerKeys?: Array<Record<string, unknown>>;
-  };
-  log("provider-keys", JSON.stringify(list.providerKeys ?? list));
+  // 2. store the provider key (skipped when reusing a token — that org is
+  //    assumed already configured with its key + default model).
+  if (!reuseToken) {
+    const pk = await body(
+      await fetch(`${BASE}/api/provider-keys`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ provider: PROVIDER, apiKey: KEY }),
+      }),
+    );
+    log("store key", JSON.stringify(pk));
+  }
 
   if (PROVISION_ONLY) {
     console.log("\nPROVISION OK — account + OpenRouter key stored. (no spawn)");
