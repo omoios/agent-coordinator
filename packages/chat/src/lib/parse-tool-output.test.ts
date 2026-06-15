@@ -59,4 +59,21 @@ describe("parseFileRead", () => {
   it("returns empty content for empty input", () => {
     expect(parseFileRead("")).toEqual({ content: "" });
   });
+
+  it("unwraps a directory <entries> listing and drops the (N entries) trailer", () => {
+    const dir =
+      "<path>/workspace/Hello-World</path>\n<type>directory</type>\n<entries>\n" +
+      ".git/\n.opencode/\nREADME\n\n(3 entries)\n</entries>";
+    const parsed = parseFileRead(dir);
+    expect(parsed.content).toBe(".git/\n.opencode/\nREADME");
+    expect(parsed.path).toBe("/workspace/Hello-World");
+    expect(parsed.content).not.toMatch(/entries|<\/?(path|type)>/);
+  });
+
+  it("drops the '(End of file …)' trailer from a file read", () => {
+    const { content } = parseFileRead(
+      "<content>\n1: Hello World!\n\n(End of file - total 1 lines)\n</content>",
+    );
+    expect(content).toBe("Hello World!");
+  });
 });

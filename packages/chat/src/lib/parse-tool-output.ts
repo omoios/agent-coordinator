@@ -11,11 +11,12 @@
 //   </content>
 //   (Showing lines 42-90 of 413. Use offset=91 to continue.)
 //
-// A chat card must render the inner code ONLY — without the envelope tags,
-// without the per-line "N: " prefixes (which collide with the editor's own
-// gutter, producing the double-numbering bug), and with the real line range and
-// path surfaced separately. This parser is defensive: clean input (no envelope,
-// no prefixes) round-trips unchanged.
+// A directory read uses the same shape with <entries>…</entries>. A chat card
+// must render the inner body ONLY — without the envelope tags, without the
+// per-line "N: " prefixes (which collide with the editor's own gutter,
+// producing the double-numbering bug), and with the real line range and path
+// surfaced separately. This parser is defensive: clean input (no envelope, no
+// prefixes) round-trips unchanged.
 
 export interface ParsedFileRead {
   /** File content with the envelope + per-line "N: " prefixes stripped. */
@@ -28,15 +29,15 @@ export interface ParsedFileRead {
   path?: string;
 }
 
-const CONTENT_RE = /<content>\r?\n?([\s\S]*?)\r?\n?<\/content>/;
+const CONTENT_RE = /<(?:content|entries)>\r?\n?([\s\S]*?)\r?\n?<\/(?:content|entries)>/;
 const PATH_RE = /<path>([\s\S]*?)<\/path>/;
 const LINE_PREFIX_RE = /^(\d+): ?(.*)$/;
-const TRUNCATION_HINT_RE = /^\(.*(?:Showing lines|offset=)[^)]*\)$/;
+const TRUNCATION_HINT_RE = /^\(.*(?:Showing lines|offset=|End of file|entries)[^)]*\)$/;
 
 export function parseFileRead(raw: string): ParsedFileRead {
   if (!raw) return { content: "" };
 
-  // 1. Unwrap <content>…</content> when the envelope is present; otherwise drop
+  // 1. Unwrap <content>/<entries> when the envelope is present; otherwise drop
   //    any stray standalone <path>/<type>/<content> marker lines.
   let body: string;
   const m = raw.match(CONTENT_RE);
@@ -45,12 +46,12 @@ export function parseFileRead(raw: string): ParsedFileRead {
   } else {
     body = raw
       .split(/\r?\n/)
-      .filter((l) => !/^<\/?(path|type|content)\b[^>]*>?$/.test(l.trim()))
+      .filter((l) => !/^<\/?(path|type|content|entries)\b[^>]*>?$/.test(l.trim()))
       .join("\n");
   }
 
   // 2. Strip the per-line "N: " prefixes, capturing the real line range, and
-  //    drop the trailing "(Showing lines … offset=…)" hint.
+  //    drop the trailing "(Showing lines … / End of file / N entries)" hint.
   let startLine: number | undefined;
   let endLine: number | undefined;
   const out: string[] = [];

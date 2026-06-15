@@ -36,31 +36,30 @@ describe("ToolCard", () => {
     expect(screen.getByText(/[-−]1/)).toBeInTheDocument();
   });
 
-  it("renders a generic tool summary via the fallback/named renderer", () => {
+  it("renders a generic tool summary via the fallback renderer", () => {
     render(
       <ToolCard
         toolCallId="t3"
-        toolName="bash"
-        argsText={JSON.stringify({ command: "npm test" })}
+        toolName="customproc"
+        argsText={JSON.stringify({ pattern: "x" })}
         result="ok"
         status="complete"
       />,
     );
-    expect(screen.getByText(/bash/)).toBeInTheDocument();
-    expect(screen.getByText(/npm test/)).toBeInTheDocument();
+    expect(screen.getByText(/customproc/)).toBeInTheDocument();
   });
 
   it("expands to reveal detail content when a result is present", () => {
     render(
       <ToolCard
         toolCallId="t4"
-        toolName="bash"
-        argsText={JSON.stringify({ command: "echo hi" })}
+        toolName="customproc"
+        argsText={JSON.stringify({})}
         result="hello world output"
         status="complete"
       />,
     );
-    // Detail is hidden until expanded.
+    // Detail is hidden until expanded (generic ToolCard).
     expect(screen.queryByText("hello world output")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button"));
     expect(screen.getByText("hello world output")).toBeInTheDocument();
@@ -127,5 +126,100 @@ describe("ToolCard", () => {
     expect(screen.getByTitle("src/main.ts")).toBeInTheDocument();
     expect(screen.getByText(/\+2/)).toBeInTheDocument();
     expect(screen.getByText(/[-−]1/)).toBeInTheDocument();
+  });
+
+  it("routes a bash tool to the TerminalCard", () => {
+    render(
+      <ToolCard
+        toolCallId="b1"
+        toolName="bash"
+        argsText={JSON.stringify({ command: "pwd && ls -la", description: "list" })}
+        result={"/workspace\nREADME"}
+        status="complete"
+      />,
+    );
+    expect(screen.getByText("pwd && ls -la")).toBeInTheDocument();
+    expect(screen.getByText(/\/workspace/)).toBeInTheDocument();
+  });
+
+  it("routes a write tool to the FileCreateCard", () => {
+    render(
+      <ToolCard
+        toolCallId="w1"
+        toolName="write"
+        argsText={JSON.stringify({ filePath: "src/new.ts", content: "x" })}
+        result="Wrote file successfully."
+        status="complete"
+      />,
+    );
+    expect(screen.getByTitle("src/new.ts")).toBeInTheDocument();
+    expect(screen.getByText("created")).toBeInTheDocument();
+  });
+
+  it("routes a grep tool to the SearchResultCard with a parsed match count", () => {
+    render(
+      <ToolCard
+        toolCallId="g1"
+        toolName="grep"
+        argsText={JSON.stringify({ pattern: "the" })}
+        result={"Found 77 matches\n/a/b.ts:\n  Line 3: the thing"}
+        status="complete"
+      />,
+    );
+    expect(screen.getByText(/grep/)).toBeInTheDocument();
+    expect(screen.getByText(/· 77 matches/)).toBeInTheDocument();
+  });
+
+  it("routes a glob tool to the SearchResultCard counting result lines", () => {
+    render(
+      <ToolCard
+        toolCallId="gl1"
+        toolName="glob"
+        argsText={JSON.stringify({ pattern: "**/*.ts" })}
+        result={"/a/b.ts\n/a/c.ts\n/a/d.ts"}
+        status="complete"
+      />,
+    );
+    expect(screen.getByText(/glob/)).toBeInTheDocument();
+    expect(screen.getByText(/· 3 matches/)).toBeInTheDocument();
+  });
+
+  it("routes a webfetch tool to the WebResultCard", () => {
+    render(
+      <ToolCard
+        toolCallId="wf1"
+        toolName="webfetch"
+        argsText={JSON.stringify({ url: "https://example.com" })}
+        result={"<html>hi</html>"}
+        status="complete"
+      />,
+    );
+    expect(screen.getByText(/webfetch/)).toBeInTheDocument();
+  });
+
+  it("routes a task tool to the SubAgentCard", () => {
+    render(
+      <ToolCard
+        toolCallId="tk1"
+        toolName="task"
+        argsText={JSON.stringify({ subagent_type: "explore", description: "map the code" })}
+        status="complete"
+      />,
+    );
+    expect(screen.getByText("explore")).toBeInTheDocument();
+    expect(screen.getByText("map the code")).toBeInTheDocument();
+  });
+
+  it("routes a skill tool to the SkillLoadCard", () => {
+    render(
+      <ToolCard
+        toolCallId="sk1"
+        toolName="skill"
+        argsText={JSON.stringify({ name: "pdf" })}
+        status="complete"
+      />,
+    );
+    expect(screen.getByText("pdf")).toBeInTheDocument();
+    expect(screen.getByText("Loaded")).toBeInTheDocument();
   });
 });
