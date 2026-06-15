@@ -216,13 +216,28 @@ export function fallbackRenderer(
   tc: ToolCallPart,
   args: Record<string, unknown>,
 ): RenderResult {
-  const argSummary = Object.keys(args).length
-    ? truncate(JSON.stringify(args), 80)
-    : tc.argsText
-      ? truncate(tc.argsText, 80)
-      : "";
+  // Prefer a single human-meaningful arg over dumping the raw JSON blob.
+  const primary = asString(
+    args.filePath ??
+      args.path ??
+      args.file ??
+      args.command ??
+      args.pattern ??
+      args.query ??
+      args.url ??
+      args.description ??
+      args.prompt ??
+      args.name,
+  );
+  const label = primary
+    ? truncate(primary.replace(/\s+/g, " ").trim(), 80)
+    : Object.keys(args).length
+      ? truncate(Object.keys(args).join(", "), 60)
+      : tc.argsText
+        ? truncate(tc.argsText, 80)
+        : "";
   return {
-    summary: `${tc.toolName ?? "tool"}${argSummary ? `  ${argSummary}` : ""}`,
+    summary: `${tc.toolName ?? "tool"}${label ? `  ${label}` : ""}`,
     detail: tc.result ? { kind: "content", text: tc.result } : null,
   };
 }

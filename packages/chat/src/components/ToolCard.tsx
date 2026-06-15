@@ -41,28 +41,31 @@ export function ToolCard(props: Props) {
   const toolName = tc.toolName ?? "";
 
   if (toolName === "read" || toolName === "Read") {
-    const filePath = (args["file_path"] ?? args["file"] ?? args["path"] ?? props.argsText ?? "") as string;
-    const content = props.result ?? "";
-    const startLine = typeof args["offset"] === "number" ? args["offset"] : undefined;
-    return (
-      <FileReadCard
-        filePath={filePath}
-        content={content}
-        startLine={startLine}
-      />
+    const filePath = String(
+      args["filePath"] ?? args["file_path"] ?? args["file"] ?? args["path"] ?? "",
     );
+    return <FileReadCard filePath={filePath} content={props.result ?? ""} />;
   }
 
   if (toolName === "edit" || toolName === "Edit") {
-    const filePath = (args["file_path"] ?? args["file"] ?? args["path"] ?? "") as string;
-    const oldStr = (args["old_string"] ?? args["oldStr"] ?? args["old"] ?? "") as string;
-    const newStr = (args["new_string"] ?? args["newStr"] ?? args["new"] ?? "") as string;
-    const oldLines = String(oldStr).split(/\r?\n/);
-    const newLines = String(newStr).split(/\r?\n/);
-    const hunks: { type: "added" | "removed" | "context"; content: string }[] = [
-      ...oldLines.map((l) => ({ type: "removed" as const, content: l })),
-      ...newLines.map((l) => ({ type: "added" as const, content: l })),
-    ];
+    const filePath = String(
+      args["filePath"] ?? args["file_path"] ?? args["file"] ?? args["path"] ?? "",
+    );
+    const oldStr = String(
+      args["oldString"] ?? args["old_string"] ?? args["oldStr"] ?? args["old"] ?? "",
+    );
+    const newStr = String(
+      args["newString"] ?? args["new_string"] ?? args["newStr"] ?? args["new"] ?? "",
+    );
+    const oldLines = oldStr ? oldStr.split(/\r?\n/) : [];
+    const newLines = newStr ? newStr.split(/\r?\n/) : [];
+    const hunks: { type: "added" | "removed" | "context"; content: string }[] =
+      oldStr || newStr
+        ? [
+            ...oldLines.map((l) => ({ type: "removed" as const, content: l })),
+            ...newLines.map((l) => ({ type: "added" as const, content: l })),
+          ]
+        : [];
     return (
       <FileEditCard
         filePath={filePath}

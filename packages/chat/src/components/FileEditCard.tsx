@@ -34,28 +34,37 @@ function buildUnifiedPatch(filePath: string, hunks: Hunk[]): string {
 }
 
 export function FileEditCard({ filePath, addedCount, removedCount, hunks }: Props) {
-  const [expanded, setExpanded] = useState(hunks.length <= COLLAPSE_THRESHOLD);
+  const hasDiff = hunks.some((h) => h.content.length > 0);
+  const [expanded, setExpanded] = useState(hasDiff && hunks.length <= COLLAPSE_THRESHOLD);
   const pierreTheme = usePierreTheme();
-  const patch = buildUnifiedPatch(filePath, hunks);
+  const patch = hasDiff ? buildUnifiedPatch(filePath, hunks) : "";
+  const label = filePath || "(pending edit)";
 
   return (
     <div className="surface my-1.5 overflow-hidden">
       <button
         type="button"
-        onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center gap-2 border-b border-border/60 px-3 py-1.5 text-left"
+        onClick={() => hasDiff && setExpanded((v) => !v)}
+        disabled={!hasDiff}
+        className="flex w-full items-center gap-2 border-b border-border/60 px-3 py-1.5 text-left disabled:cursor-default"
       >
         <span className="text-xs text-muted-foreground">✏️</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={filePath}>
-          {filePath}
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={label}>
+          {label}
         </span>
-        <span className="shrink-0 font-mono text-xs text-emerald-400">+{addedCount}</span>
-        <span className="shrink-0 font-mono text-xs text-muted-foreground">/</span>
-        <span className="shrink-0 font-mono text-xs text-destructive">-{removedCount}</span>
-        <span className="shrink-0 text-xs text-muted-foreground">{expanded ? "▾" : "▸"}</span>
+        {hasDiff ? (
+          <>
+            <span className="shrink-0 font-mono text-xs text-emerald-400">+{addedCount}</span>
+            <span className="shrink-0 font-mono text-xs text-muted-foreground">/</span>
+            <span className="shrink-0 font-mono text-xs text-destructive">-{removedCount}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">{expanded ? "▾" : "▸"}</span>
+          </>
+        ) : (
+          <span className="shrink-0 text-xs text-muted-foreground">editing…</span>
+        )}
       </button>
 
-      {expanded && (
+      {expanded && hasDiff && (
         <div className="overflow-x-auto overflow-y-auto max-h-72 text-xs">
           <PatchDiff disableWorkerPool patch={patch} options={pierreTheme} />
         </div>

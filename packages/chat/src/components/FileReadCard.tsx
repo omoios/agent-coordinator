@@ -1,6 +1,7 @@
 import { useState, useRef } from "react";
 import { File } from "@pierre/diffs/react";
 import { usePierreTheme } from "../lib/use-pierre-theme.js";
+import { parseFileRead } from "../lib/parse-tool-output.js";
 
 interface Props {
   filePath: string;
@@ -13,8 +14,19 @@ interface Props {
 export function FileReadCard({ filePath, startLine, endLine, language, content }: Props) {
   const [copied, setCopied] = useState(false);
   const pierreTheme = usePierreTheme();
-  const contentRef = useRef<string>(content);
-  contentRef.current = content;
+
+  // OpenCode's Read tool wraps its result in an XML envelope with per-line
+  // "N: " prefixes. Strip both so the editor renders clean code with a single
+  // gutter (no double numbering), and surface the real path + line range in the
+  // header. Clean input round-trips unchanged.
+  const parsed = parseFileRead(content);
+  const code = parsed.content;
+  const displayPath = filePath || parsed.path || "";
+  const from = parsed.startLine ?? startLine;
+  const to = parsed.endLine ?? endLine;
+
+  const contentRef = useRef<string>(code);
+  contentRef.current = code;
 
   function handleCopy() {
     navigator.clipboard.writeText(contentRef.current);
@@ -26,12 +38,12 @@ export function FileReadCard({ filePath, startLine, endLine, language, content }
     <div className="surface my-1.5 overflow-hidden">
       <div className="flex items-center gap-2 border-b border-border/60 px-3 py-1.5">
         <span className="text-xs text-muted-foreground">📄</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={filePath}>
-          {filePath}
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={displayPath}>
+          {displayPath}
         </span>
-        {startLine != null && endLine != null && (
+        {from != null && to != null && (
           <span className="shrink-0 text-xs text-muted-foreground">
-            Lines {startLine}–{endLine}
+            Lines {from}–{to}
           </span>
         )}
         {language && (
@@ -53,11 +65,11 @@ export function FileReadCard({ filePath, startLine, endLine, language, content }
         <File
           disableWorkerPool
           file={{
-            name: filePath,
-            contents: content,
+            name: displayPath,
+            contents: code,
             ...(language ? { lang: language as never } : {}),
           }}
-          options={pierreTheme}
+          options={{ ...pierreTheme, disableFileHeader: true }}
         />
       </div>
     </div>

@@ -95,4 +95,37 @@ describe("ToolCard", () => {
     );
     expect(screen.getByText(/customThing/)).toBeInTheDocument();
   });
+
+  it("uses the camelCase filePath arg for a read tool (not the raw JSON)", () => {
+    render(
+      <ToolCard
+        toolCallId="t8"
+        toolName="read"
+        argsText={JSON.stringify({ filePath: "src/main.ts", limit: 12, offset: 0 })}
+        result={"1: const a = 1;"}
+        status="complete"
+      />,
+    );
+    expect(screen.getByTitle("src/main.ts")).toBeInTheDocument();
+    // The raw args JSON must NOT be used as the title.
+    expect(screen.queryByText(/"filePath"/)).not.toBeInTheDocument();
+  });
+
+  it("builds a diff for an edit tool from camelCase oldString/newString", () => {
+    render(
+      <ToolCard
+        toolCallId="t9"
+        toolName="edit"
+        argsText={JSON.stringify({
+          filePath: "src/main.ts",
+          oldString: "const a = 1;",
+          newString: "const a = 2;\nconst b = 3;",
+        })}
+        status="complete"
+      />,
+    );
+    expect(screen.getByTitle("src/main.ts")).toBeInTheDocument();
+    expect(screen.getByText(/\+2/)).toBeInTheDocument();
+    expect(screen.getByText(/[-−]1/)).toBeInTheDocument();
+  });
 });

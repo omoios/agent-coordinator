@@ -66,4 +66,12 @@ describe("FileEditCard", () => {
     const { container } = render(<FileEditCard {...defaultProps} />);
     expect(container.querySelector(".overflow-x-auto")).toBeInTheDocument();
   });
+
+  it("renders a placeholder (no empty diff) when there are no real hunks", () => {
+    render(<FileEditCard filePath="" addedCount={0} removedCount={0} hunks={[]} />);
+    // No broken "a/ → b/  +0/-0" diff — an 'editing…' placeholder instead.
+    expect(screen.getByText("editing…")).toBeInTheDocument();
+    expect(screen.queryByText("+0")).not.toBeInTheDocument();
+    expect(screen.getByRole("button")).toBeDisabled();
+  });
 });

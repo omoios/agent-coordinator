@@ -43,4 +43,15 @@ describe("FileReadCard", () => {
     render(<FileReadCard {...defaultProps} />);
     expect(screen.getByRole("button", { name: /copy/i })).toBeInTheDocument();
   });
+
+  it("strips the OpenCode envelope and surfaces the real path + range", () => {
+    const envelope =
+      "<path>/workspace/app/main.ts</path>\n<type>file</type>\n<content>\n" +
+      "10: export const x = 1;\n11: export const y = 2;\n</content>";
+    render(<FileReadCard filePath="" content={envelope} />);
+    // Path comes from the <path> tag when no filePath prop is given.
+    expect(screen.getByTitle("/workspace/app/main.ts")).toBeInTheDocument();
+    // Real line range surfaced from the "N:" prefixes.
+    expect(screen.getByText("Lines 10–11")).toBeInTheDocument();
+  });
 });
