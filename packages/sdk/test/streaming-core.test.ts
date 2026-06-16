@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AgentCoordinator } from "../src/index.js";
 import { runPromptCore, type WSFactory } from "../src/streaming-core.js";
-import { BridgeError } from "../src/errors.js";
+import { AgentCoordinatorError, BridgeError, RunTimeout } from "../src/errors.js";
 import type { StreamEvent } from "../src/types.js";
 
 // Regression lock for the load-bearing seam that surfaces a backend failure to
@@ -114,5 +114,86 @@ describe("runPromptCore wire-frame mapping", () => {
       ]),
     );
     expect(events.map((e) => e.type)).toEqual(["token", "done"]);
+  });
+});
+
+// A WSFactory that schedules frames (and an optional socket close) at real-time
+// offsets, so the inactivity-timeout behavior can be driven end-to-end.
+function timedFactory(
+  steps: Array<{ at: number; frame?: unknown; close?: boolean }>,
+): WSFactory {
+  return (_url, _apiKey, handlers) => {
+    queueMicrotask(() => handlers.onOpen());
+    for (const s of steps) {
+      setTimeout(() => {
+        if (s.close) handlers.onClose();
+        else handlers.onMessage(JSON.stringify(s.frame));
+      }, s.at);
+    }
+    return { close: () => {} };
+  };
+}
+
+function runTimed(
+  steps: Array<{ at: number; frame?: unknown; close?: boolean }>,
+  timeoutMs: number,
+) {
+  return runPromptCore(
+    timedFactory(steps),
+    fakeClient("m1"),
+    "s1",
+    "hi",
+    "author",
+    undefined,
+    timeoutMs,
+  );
+}
+
+describe("runPromptCore inactivity timeout", () => {
+  it("completes a run that outlives the timeout while frames keep arriving", async () => {
+    // Idle window 400ms; the run spans 500ms wall-clock (> the window) but every
+    // gap between frames is 250ms (< the window). A fixed-wall deadline would
+    // have fired at 400ms — before execution_complete at 500ms — which is the
+    // cold-spawn false-timeout. The idle reset must let it complete.
+    const events = await drain(
+      runTimed(
+        [
+          { at: 0, frame: { type: "prompt_queued", messageId: "m1" } },
+          { at: 250, frame: wrap({ type: "token", content: "Hi", messageId: "m1" }) },
+          { at: 500, frame: wrap({ type: "execution_complete", success: true, messageId: "m1" }) },
+        ],
+        400,
+      ),
+    );
+    expect(events.map((e) => e.type)).toEqual(["token", "done"]);
+  });
+
+  it("throws RunTimeout after the idle window of true silence", async () => {
+    const err = await drain(
+      runTimed([{ at: 0, frame: { type: "prompt_queued", messageId: "m1" } }], 120),
+    ).then(
+      () => null,
+      (e) => e,
+    );
+    expect(err).toBeInstanceOf(RunTimeout);
+    expect((err as Error).message).toMatch(/no activity for 120ms/);
+  });
+
+  it("surfaces a socket close before completion as a clear error, not a timeout", async () => {
+    const err = await drain(
+      runTimed(
+        [
+          { at: 10, frame: wrap({ type: "token", content: "Hi", messageId: "m1" }) },
+          { at: 40, close: true },
+        ],
+        5_000,
+      ),
+    ).then(
+      () => null,
+      (e) => e,
+    );
+    expect(err).toBeInstanceOf(AgentCoordinatorError);
+    expect(err).not.toBeInstanceOf(RunTimeout);
+    expect((err as Error).message).toMatch(/closed before completion/);
   });
 });

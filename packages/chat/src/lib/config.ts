@@ -38,7 +38,7 @@ export interface RealModeConfig {
   pendingPrompt?: string;
   /** Title for newly-created sessions. */
   title?: string;
-  /** Turn timeout in ms. Defaults to 180 000. */
+  /** Turn timeout in ms. Adapter default is 180 000; the SPA raises it (below) to absorb cold Modal spawns. */
   turnTimeoutMs?: number;
   /** Called once when the agent-coordinator session is created. */
   onSessionReady?: (sessionId: string) => void;
@@ -68,6 +68,14 @@ let currentConfig: ChatConfig = {
     branch: import.meta.env.VITE_BRANCH ?? undefined,
     title: import.meta.env.VITE_TITLE ?? undefined,
     sessionId: import.meta.env.VITE_SESSION_ID ?? undefined,
+    // 300s, not the 180s adapter default: a COLD Modal sandbox spawn (image
+    // pull + repo clone + opencode boot) can take ~200s, and the SDK turn
+    // deadline ticks from prompt-send while the prompt sits queued in the DO.
+    // A 180s wall fired ~19s before the sandbox was even ready, so the chat
+    // "timed out" though the run completed server-side. Env-overridable.
+    turnTimeoutMs: import.meta.env.VITE_TURN_TIMEOUT_MS
+      ? Number(import.meta.env.VITE_TURN_TIMEOUT_MS)
+      : 300_000,
   },
   demo: {
     partDelayMs: import.meta.env.VITE_DEMO_PART_DELAY_MS

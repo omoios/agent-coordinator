@@ -65,7 +65,9 @@ describe("assistant-adapter · createAdapter → ChatModelRunResult parts", () =
   });
 
   it("emits final text from done event when different from last token", async () => {
-    const { yields } = await driveAdapter([token("Hel"), done("Hello world")]);
+    const { yields } = await driveAdapter([token("Hel"), done("Hello world")], {
+      sessionId: "s-warm",
+    });
     const finalText = yields.at(-1)!.filter((p) => p.type === "text");
     expect(finalText[0]!.text).toBe("Hello world");
     expect(yields).toHaveLength(2);
@@ -205,7 +207,7 @@ describe("assistant-adapter · createAdapter → ChatModelRunResult parts", () =
       abortErr.name = "AbortError";
       throw abortErr;
     };
-    const { yields } = await driveAdapter(scripted, {}, { signal: ac.signal });
+    const { yields } = await driveAdapter(scripted, { sessionId: "s-warm" }, { signal: ac.signal });
     // The first token was yielded before the abort; nothing after.
     expect(yields).toHaveLength(1);
     expect(yields[0]!.find((p) => p.type === "text")!.text).toBe("Hel");
@@ -214,12 +216,15 @@ describe("assistant-adapter · createAdapter → ChatModelRunResult parts", () =
   // ── Group 5: Edge cases ──────────────────────────────────────────────────
 
   it("does NOT double-yield when done text equals last token accumulated", async () => {
-    const { yields } = await driveAdapter([
-      token("The"),
-      token("The user"),
-      token("The user wants"),
-      done("The user wants"),
-    ]);
+    const { yields } = await driveAdapter(
+      [
+        token("The"),
+        token("The user"),
+        token("The user wants"),
+        done("The user wants"),
+      ],
+      { sessionId: "s-warm" },
+    );
     // 3 token yields; done text matches, so no extra yield.
     expect(yields).toHaveLength(3);
     const finalText = yields.at(-1)!.filter((p) => p.type === "text");
@@ -263,5 +268,29 @@ describe("assistant-adapter · createAdapter → ChatModelRunResult parts", () =
     expect(tools[0]!.toolCallId).toBe("c1");
     expect(tools[0]!.status).toBe("output-available");
     expect(tools[0]!.result).toBe("final");
+  });
+
+  // ── Group 6: Spawn placeholder ───────────────────────────────────────────
+
+  it("surfaces a spawning placeholder first on the spawning turn, then real content", async () => {
+    // A created session triggers a Modal spawn; the placeholder is the first
+    // yield so a cold start shows progress, and the real reply overwrites it.
+    const { yields } = await driveAdapter([token("Hello"), done("Hello")]);
+    expect(yields[0]!).toHaveLength(1);
+    expect(yields[0]![0]!.type).toBe("text");
+    expect(yields[0]![0]!.text).toMatch(/Starting the sandbox/);
+    const finalText = yields.at(-1)!.filter((p) => p.type === "text");
+    expect(finalText[0]!.text).toBe("Hello");
+    expect(finalText[0]!.text).not.toMatch(/Starting the sandbox/);
+  });
+
+  it("does NOT surface the spawning placeholder for a reused (warm) session", async () => {
+    const { yields } = await driveAdapter([token("Hi"), done("Hi")], {
+      sessionId: "s-warm",
+    });
+    const sawPlaceholder = yields.some((parts) =>
+      parts.some((p) => p.type === "text" && /Starting the sandbox/.test(p.text ?? "")),
+    );
+    expect(sawPlaceholder).toBe(false);
   });
 });

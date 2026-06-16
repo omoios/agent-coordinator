@@ -4,7 +4,7 @@
 // lives here so the two entries stay one-liners.
 
 import type { AgentCoordinator } from "./client.js";
-import { BridgeError, RunTimeout } from "./errors.js";
+import { AgentCoordinatorError, BridgeError, RunTimeout } from "./errors.js";
 import type {
   MessageRow,
   SandboxEventData,
@@ -128,13 +128,25 @@ export async function* runPromptCore(
 
   let accumulatedText = "";
   let accumulatedReasoning = "";
-  const deadline = Date.now() + timeoutMs;
+  // Inactivity (idle) timeout, NOT a fixed wall: `deadline` is pushed forward on
+  // every frame the DO sends (prompt_queued, processing_status, sandbox_*), so a
+  // slow-but-alive turn — or a long COLD sandbox spawn while the prompt sits
+  // queued in the DO — never trips it. Only true silence for `timeoutMs`, or a
+  // dropped socket, ends the run. Before this, a fixed 180s wall fired ~19s
+  // before a ~200s cold spawn finished, so the chat "timed out" while the run
+  // actually completed server-side.
+  let deadline = Date.now() + timeoutMs;
 
   try {
     while (Date.now() < deadline) {
       if (signal?.aborted) return;
       const msg = await queue.next(deadline - Date.now());
-      if (msg === null) break;
+      if (msg === null) {
+        if (queue.isClosed())
+          throw new AgentCoordinatorError("agent stream closed before completion");
+        break; // idle window elapsed with the socket still open → RunTimeout below
+      }
+      deadline = Date.now() + timeoutMs; // any frame = liveness → reset idle window
 
       if (msg.type !== "sandbox_event") continue;
       const evt = (msg as SandboxEnvelope).event;
@@ -221,7 +233,7 @@ export async function* runPromptCore(
         );
       }
     }
-    throw new RunTimeout(`agent did not respond within ${timeoutMs}ms`);
+    throw new RunTimeout(`agent produced no activity for ${timeoutMs}ms`);
   } finally {
     signal?.removeEventListener("abort", onAbort);
     try {
@@ -249,6 +261,10 @@ class EventQueue<T> {
     this.closed = true;
     for (const w of this.waiters) w(null);
     this.waiters = [];
+  }
+
+  isClosed(): boolean {
+    return this.closed;
   }
 
   next(timeoutMs: number): Promise<T | null> {

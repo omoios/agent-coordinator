@@ -196,6 +196,15 @@ export function foldStreamEventsToParts(
   return builder.parts();
 }
 
+/** Shown as the assistant's first content on the turn that spawns the sandbox.
+ *  A cold Modal start (image pull + repo clone + opencode boot) can take a
+ *  minute or more, during which the DO holds the prompt and no tokens stream;
+ *  this placeholder gives progress instead of a dead screen and is overwritten
+ *  by the first real streamed content. Only the spawning turn shows it — warm
+ *  follow-up turns on the same session stream normally. */
+const SPAWNING_MESSAGE =
+  "_Starting the sandbox — on a first run this can take a minute or two while the repo is cloned and the agent boots…_";
+
 export function createAdapter(
   client: AgentCoordinator,
   opts: AdapterOptions = {},
@@ -221,7 +230,8 @@ export function createAdapter(
         session = await client.sessions.create(input);
         opts.onSessionReady?.(session.id);
       }
-      if (!sessionStarted) {
+      const spawnedThisTurn = !sessionStarted;
+      if (spawnedThisTurn) {
         // The SDK `Session` has no `ready()` / readiness gate — `start()` is a
         // fire-and-forget Modal spawn that resolves with `{ status: "spawning" }`
         // before the sandbox is live. Awaiting it is the only ordering guarantee
@@ -260,6 +270,18 @@ export function createAdapter(
         }) as AsyncGenerator<StreamEvent>;
       } catch (err) {
         throw new Error(`failed to open agent stream: ${describeError(err)}`);
+      }
+
+      // First turn only: the sandbox is spawning and the DO holds the prompt
+      // until it dials back, so nothing streams until then. Surface a placeholder
+      // so a cold start shows progress instead of a dead screen; the first real
+      // streamed content overwrites it.
+      if (spawnedThisTurn) {
+        yield {
+          content: [
+            { type: "text", text: SPAWNING_MESSAGE },
+          ] as readonly ThreadAssistantMessagePart[],
+        };
       }
 
       try {
