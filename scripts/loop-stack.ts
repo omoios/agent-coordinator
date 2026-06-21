@@ -125,8 +125,51 @@ async function api(method: string, path: string, opts: ApiOpts = {}): Promise<Re
   });
 }
 
-interface SandboxEvent { type: string; event?: { type?: string; text?: string }; }
+interface SandboxEvent { type: string; event?: { type?: string; text?: string; messageId?: string; seq?: number }; }
 interface Verdict { ok: boolean; detail: string; tokens: string[]; }
+
+// Two turns on the SAME session = two separate requests → two separate DO IO
+// contexts. This is what catches a Postgres connection wrongly reused across
+// IO contexts (the workerd stale-socket hang), which a single prompt cannot.
+const PROMPTS = ["echo me back now", "and one more turn"];
+
+// pg0 (the local dev DB wrangler dev's Hyperdrive binds to). Loopback-pinned,
+// matching db:reset:local / pg:migrate:local — never reads ambient DATABASE_URL.
+const PG0 = "postgresql://postgres:postgres@127.0.0.1:5440/agent_coordinator";
+
+/**
+ * Assert the run + its event log actually landed in Postgres. The controller's
+ * terminal flush is waitUntil/best-effort, so poll briefly. Proves the
+ * run-record path works end-to-end in controller mode (the durability promise),
+ * and that the on-start `running` row makes the run queryable.
+ */
+async function assertRunPersisted(runId: string): Promise<{ ok: boolean; detail: string }> {
+  const { Client } = await import("pg");
+  const client = new Client({ connectionString: PG0 });
+  try {
+    await client.connect();
+    for (let i = 0; i < 25; i++) {
+      const run = await client.query("SELECT status FROM agent_runs WHERE run_id = $1", [runId]);
+      if (run.rows.length > 0) {
+        const ev = await client.query(
+          "SELECT seq FROM agent_run_events WHERE run_id = $1 ORDER BY seq ASC",
+          [runId],
+        );
+        if (ev.rows.length === 0) return { ok: false, detail: "pg0 agent_runs row but 0 agent_run_events" };
+        const seqs = ev.rows.map((r) => Number(r.seq));
+        const ascending = seqs.every((s, j) => j === 0 || s > seqs[j - 1]);
+        if (!ascending) return { ok: false, detail: `pg0 event seq not ascending: [${seqs.join(",")}]` };
+        return { ok: true, detail: `pg0: agent_runs(${run.rows[0].status}) + ${ev.rows.length} events` };
+      }
+      await delay(200);
+    }
+    return { ok: false, detail: "no agent_runs row in pg0 within 5s" };
+  } catch (e) {
+    return { ok: false, detail: `pg0 query failed: ${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    try { await client.end(); } catch { /* noop */ }
+  }
+}
 
 /**
  * Drive one prompt end-to-end over the public surface. Returns a verdict.
@@ -165,57 +208,74 @@ async function drive(quiet: boolean): Promise<Verdict> {
   const sessionId = ((await cs.json()) as { id: string }).id;
   if (!quiet) log(`session ${sessionId.slice(0, 8)}… created (controller mode, no Modal)`);
 
-  // 4 — open a real client WebSocket through the live Worker route
+  // 4 — open a real client WebSocket through the live Worker route. Track
+  //     execution_complete per messageId so we can drive several turns.
   const ws = new WebSocket(
     `ws://localhost:${CP_PORT}/api/sessions/${sessionId}/ws?key=${encodeURIComponent(key)}`,
   );
   const frames: string[] = [];
+  const doneByMsg = new Set<string>();
+  const waiters = new Map<string, () => void>();
   const opened = new Promise<boolean>((resolve) => {
     const t = setTimeout(() => resolve(false), 8000);
     ws.addEventListener("open", () => { clearTimeout(t); resolve(true); });
     ws.addEventListener("error", () => { clearTimeout(t); resolve(false); });
   });
-  const completed = new Promise<boolean>((resolve) => {
-    const t = setTimeout(() => resolve(false), 15000);
-    ws.addEventListener("message", (ev: MessageEvent) => {
-      const data = typeof ev.data === "string" ? ev.data : "";
-      frames.push(data);
-      if (!quiet) process.stdout.write(`  ⟵ ${data.slice(0, 140)}\n`);
-      if (data.includes("sandbox_event") && data.includes("execution_complete")) {
-        clearTimeout(t);
-        resolve(true);
+  ws.addEventListener("message", (ev: MessageEvent) => {
+    const data = typeof ev.data === "string" ? ev.data : "";
+    frames.push(data);
+    if (!quiet) process.stdout.write(`  ⟵ ${data.slice(0, 140)}\n`);
+    try {
+      const p = JSON.parse(data) as SandboxEvent;
+      if (p.type === "sandbox_event" && p.event?.type === "execution_complete" && p.event.messageId) {
+        doneByMsg.add(p.event.messageId);
+        waiters.get(p.event.messageId)?.();
       }
-    });
+    } catch { /* non-JSON frame */ }
   });
   if (!(await opened)) return { ok: false, detail: "client WS did not open", tokens: [] };
   if (!quiet) log("client WS open");
   await delay(300); // let the client socket register on the DO before we prompt
 
-  // 5 — POST the prompt onto the session (public message route)
-  const mm = await api("POST", `/api/sessions/${sessionId}/messages`, {
-    key,
-    body: { author_id: "loop", content: "echo me back now" },
-  });
-  if (mm.status !== 201) {
-    try { ws.close(); } catch { /* noop */ }
-    return { ok: false, detail: `post message ${mm.status}: ${await mm.text()}`, tokens: [] };
-  }
-  if (!quiet) log(`prompt posted (${mm.status}) — waiting for the stream…`);
+  // 5 — drive each turn as its OWN request, waiting for that turn's
+  //     execution_complete before sending the next (separate IO contexts).
+  for (let i = 0; i < PROMPTS.length; i++) {
+    const mm = await api("POST", `/api/sessions/${sessionId}/messages`, {
+      key,
+      body: { author_id: "loop", content: PROMPTS[i] },
+    });
+    if (mm.status !== 201) {
+      try { ws.close(); } catch { /* noop */ }
+      return { ok: false, detail: `turn ${i + 1} post ${mm.status}: ${await mm.text()}`, tokens: [] };
+    }
+    const messageId = ((await mm.json()) as { id: string }).id;
+    if (!quiet) log(`turn ${i + 1} posted (msg ${messageId.slice(0, 8)}…) — waiting…`);
 
-  // 6 — wait for the terminal execution_complete to stream back
-  const reachedComplete = await completed;
+    const done = await new Promise<boolean>((resolve) => {
+      if (doneByMsg.has(messageId)) return resolve(true);
+      const t = setTimeout(() => resolve(false), 15000);
+      waiters.set(messageId, () => { clearTimeout(t); resolve(true); });
+    });
+    if (!done) {
+      try { ws.close(); } catch { /* noop */ }
+      return { ok: false, detail: `turn ${i + 1} no execution_complete within 15s`, tokens: [] };
+    }
+  }
   try { ws.close(); } catch { /* noop */ }
 
-  const sandboxEvents = frames
+  // 6 — verdict: every turn completed, and the per-run seq stayed ascending.
+  const events = frames
     .map((f) => { try { return JSON.parse(f) as SandboxEvent; } catch { return null; } })
     .filter((p): p is SandboxEvent => p?.type === "sandbox_event" && !!p.event);
-  const tokens = sandboxEvents.filter((e) => e.event!.type === "token").map((e) => e.event!.text ?? "");
-  const kinds = sandboxEvents.map((e) => e.event!.type);
-  const completeLast = kinds.at(-1) === "execution_complete";
+  const tokens = events.filter((e) => e.event!.type === "token").map((e) => e.event!.text ?? "");
+  const seqs = events.map((e) => e.event!.seq).filter((s): s is number => typeof s === "number");
+  const ascending = seqs.every((s, i) => i === 0 || s > seqs[i - 1]);
+  if (!ascending) return { ok: false, detail: `seq not strictly ascending across turns: [${seqs.join(",")}]`, tokens };
 
-  if (!reachedComplete) return { ok: false, detail: "no execution_complete within 15s", tokens };
-  if (!completeLast) return { ok: false, detail: `execution_complete not terminal: [${kinds.join(", ")}]`, tokens };
-  return { ok: true, detail: `streamed ${tokens.length} tokens → execution_complete`, tokens };
+  // 7 — durability: the run + its events must have landed in Postgres (pg0).
+  const pg = await assertRunPersisted(sessionId);
+  if (!pg.ok) return { ok: false, detail: pg.detail, tokens };
+  return { ok: true, detail: `${PROMPTS.length} turns → execution_complete; ${tokens.length} tokens; ${pg.detail}`, tokens };
 }
 
 /** One compact GREEN/RED line — used by drive-only and the watch loop. */
