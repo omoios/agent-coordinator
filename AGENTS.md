@@ -104,7 +104,7 @@ Bridge-protocol changes must land in **both** `packages/sandbox-runtime/` and `s
 
 - `wrangler.jsonc` `vars` — non-secret config (`BETTER_AUTH_URL`, `GITHUB_CLIENT_ID`, `GITHUB_APP_ID`, `ENCRYPTION_KEY`, `CONTROL_PLANE_URL`, `MODAL_API_URL`). The `ENCRYPTION_KEY` here is a **dev placeholder**; prod uses `wrangler secret put ENCRYPTION_KEY`.
 - Secrets — `BETTER_AUTH_SECRET`, `RESEND_API_KEY`, `GITHUB_CLIENT_SECRET`, `GITHUB_APP_PRIVATE_KEY`, `MODAL_API_SECRET`. Dev: `.dev.vars`. Prod: `wrangler secret put …`.
-- `drizzle.config.ts` — Drizzle `d1-http` driver; CLI needs `CLOUDFLARE_API_TOKEN`.
+- `drizzle.pg.config.ts` — Drizzle **Postgres** track (`dialect: "postgresql"`, schema `src/db/pg/index.ts`, emits `drizzle-pg/*.sql`); CLI reads `DATABASE_URL`. `pg:migrate:local` pins the loopback `DATABASE_URL` (ignores any ambient value); `pg:migrate:remote` uses the ambient `DATABASE_URL`. (D1 was removed 2026-06-12 — there is no `d1-http` track.)
 - `tsconfig.json` — `@/*` → `./src/*` (rare; most code uses relative imports).
 
 ## Repo conventions (beyond the always-on rule blocks)
