@@ -75,7 +75,8 @@ export async function fromResponse(
   } catch {
     // not JSON
   }
-  const message = parsedMessage ?? bodyText.slice(0, 200) ?? `${path} → ${res.status}`;
+  const message =
+    parsedMessage ?? (bodyText ? bodyText.slice(0, 200) : `${path} → ${res.status}`);
 
   if (res.status === 401) return new Unauthorized(message, path);
   if (res.status === 404) return new NotFound(message, path);
