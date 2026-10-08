@@ -1,0 +1,208 @@
+# Wave 3: Tool Card Rendering Verification
+
+## Mode: `demo` — start with `npm run dev:demo` (VITE_DEMO_MODE=true)
+> The demo adapter replays the full `SAMPLE_CONVERSATION` from `packages/chat/src/lib/sample-conversation.ts`. This is the ONLY mode that renders all 16 card types. The conversation replays sequentially with delays (100ms per part, 1500ms between messages) — the full replay takes ~45 seconds. Increase Playwright timeouts accordingly.
+>
+> The demo replay is handled by `pages/index.tsx` via `replayDemoConversation()` — it uses `runtime.thread.append()` + `runtime.thread.resumeRun()` to stream the sample conversation. The `demo-adapter.ts` provides an empty runtime; the actual content comes from the inline replay logic in `pages/index.tsx`.
+
+## Context
+You are verifying that all 16 tool card types defined in `packages/chat/src/lib/sample-conversation.ts` render correctly in the chat UI. This wave ensures every coding agent interaction type has a polished, informative visual representation.
+
+## Required Skills
+Load these skills before beginning:
+- `agent-browser` (OpenCode — Playwright-based browser automation, screenshots, waits)
+- `playwright-best-practices` (Currents-dev — Playwright selectors, interaction patterns)
+- `vitest` (project-local — test patterns for missing component tests)
+> Note: The `webapp-testing` skill from Anthropic is Claude Code-specific and not available in OpenCode. Use `agent-browser` instead.
+
+## Prerequisites
+- [ ] Wave 1 completed successfully (baselines in `.sisyphus/evidence/wave-1/`)
+- [ ] **READ `packages/chat/pages/index.tsx` first** — understand how `replayDemoConversation()` is triggered:
+  - `replayDemoConversation()` is called from two props: `onPromptSelect` and `onSubmitPrompt`
+  - `onPromptSelect` fires when a suggestion chip is clicked (e.g., "Reset demo" chip)
+  - `onSubmitPrompt` fires when the user types a prompt and clicks send (demo mode only)
+  - Verify: the `<Thread>` component receives `onSubmitPrompt={isDemo ? replayDemoConversation : undefined}`
+  - This means **typing any prompt and clicking send WILL trigger the full SAMPLE_CONVERSATION replay** in demo mode
+- [ ] Dev server running in demo mode: `cd packages/chat && npm run dev:demo`
+- [ ] Evidence directory: `mkdir -p .sisyphus/evidence/wave-3`
+
+## Outcomes
+1. Every tool card type in sample-conversation.ts renders correctly in demo mode
+2. Reasoning blocks expand/collapse with correct metadata
+3. File read/edit/create cards show correct line counts and diffs
+4. Terminal cards show stdout/stderr/exit codes correctly
+5. Interactive question cards render options with correct labels
+6. Error cards show message and optional stack traces
+7. Sub-agent and skill-load cards show correct status indicators
+
+## Criteria
+| # | Criterion | How to Verify | Expected |
+|---|-----------|---------------|----------|
+| C1 | Text messages render streamdown markdown | Wait for text part in demo replay | Bold, italic, code, lists render via streamdown |
+| C2 | Reasoning block collapses/expands | Wait for reasoning part in replay | "Line N · M chars" summary visible, content expandable |
+| C3 | Tool-call cards show args | Wait for tool-call part | Tool name + args visible (e.g. "edit" with file path) |
+| C4 | Tool-result cards show result | Wait for tool-result part | Result text visible, status badge (success/error) |
+| C5 | File-read card shows code | Wait for file-read part | File path, line range, syntax-highlighted content |
+| C6 | File-edit card shows diff | Wait for file-edit part | Green additions, red deletions, "+N / -M" line counts |
+| C7 | File-create card shows creation | Wait for file-create part | File path + language label visible |
+| C8 | Terminal card shows command output | Wait for terminal part | Command, stdout, exit code (0) visible |
+| C9 | Activity chip summarizes actions | Wait for activity part | Summary text + detail list visible |
+| C10 | Error card shows error info | Wait for error part | Error message visible, no layout collapse |
+| C11 | Skill-load card names skill | Wait for skill-load part | Skill name ("postgres-patterns") + description visible |
+| C12 | MCP-call card shows call details | Wait for mcp-call part | Server name, tool name, args, result visible |
+| C13 | Sub-agent card shows agent status | Wait for sub-agent part | Agent name, description, status badge ("running" or "complete") |
+| C14 | Question card is interactive | Wait for question part | Question text, radio/checkbox options with labels |
+| C15 | Search-result card shows search | Wait for search-result part | Tool name (grep/glob/list), pattern, result text, match count |
+| C16 | Web-result card shows fetched content | Wait for web-result part | URL, query, result text, byte count |
+
+## Heading Toward
+- Tool results that feel informative and professional
+- Collapsible sections for long tool output
+- Distinct visual treatment for each card type
+- Empty/null-safe rendering for optional fields (test with null stack, optional charCount)
+- Syntax highlighting where applicable (code blocks use streamdown's built-in highlighting)
+
+## Heading Against
+- Tool cards that look identical or generic
+- Missing data fields causing layout collapse (e.g. missing `endLine` crashes FileReadCard)
+- Long stdout/result text overflowing card boundaries
+- Missing or incorrect status badges
+- Raw JSON dumps instead of formatted output
+
+## Inputs
+- **Target**: `packages/chat/`
+- **Mode**: demo — `cd packages/chat && npm run dev:demo`
+- **Timeout**: 120s (full conversation replay takes ~45s)
+- **Evidence dir**: `.sisyphus/evidence/wave-3/`
+- **Reference**: `packages/chat/src/lib/sample-conversation.ts` — message part definitions and SAMPLE_CONVERSATION data
+- **Reference**: `packages/chat/src/components/MessageRenderer.tsx` — part→component mapping (186 lines, 16 type branches)
+- **Reference**: `packages/chat/src/components/ToolCard.tsx` — tool card routing hub (checks toolName string to dispatch)
+- **Reference**: `packages/chat/src/components/ReasoningBlock.tsx` — reasoning UI
+- **Reference**: `packages/chat/src/components/FileReadCard.tsx` — file display
+- **Reference**: `packages/chat/src/components/FileEditCard.tsx` — diff display
+- **Reference**: `packages/chat/src/components/FileCreateCard.tsx` — creation card
+- **Reference**: `packages/chat/src/components/TerminalCard.tsx` — terminal output
+- **Reference**: `packages/chat/src/components/ErrorCard.tsx` — error display
+- **Reference**: `packages/chat/src/components/SkillLoadCard.tsx` — skill invocation
+- **Reference**: `packages/chat/src/components/McpCallCard.tsx` — MCP calls
+- **Reference**: `packages/chat/src/components/SubAgentCard.tsx` — sub-agent tracking
+- **Reference**: `packages/chat/src/components/QuestionCard.tsx` — interactive questions
+- **Reference**: `packages/chat/src/components/SearchResultCard.tsx` — search results
+- **Reference**: `packages/chat/src/components/WebResultCard.tsx` — web fetch results
+- **Reference**: `packages/chat/src/components/ActivityChip.tsx` — activity summaries
+
+## Execution Instructions
+
+### Step 0: Verify the demo replay trigger mechanism
+```bash
+# READ the source code first to confirm how demo replay is triggered
+```
+Read `packages/chat/pages/index.tsx` and confirm:
+1. `isDemo` is `true` when `VITE_DEMO_MODE=true`
+2. The `<Thread>` component receives `onSubmitPrompt={isDemo ? replayDemoConversation : undefined}`
+3. `replayDemoConversation(prompt)` is called when the user clicks send (with any non-empty prompt)
+4. The replay iterates over `SAMPLE_CONVERSATION` and streams each message sequentially
+
+**If any of these conditions are not met, document the actual mechanism and adapt the test script accordingly.**
+
+### Step 1: Verify vitest tests pass for all card components
+```bash
+cd packages/chat && npm run test
+```
+Note which test files exist and pass for each card type. The existing test directory at `src/components/__tests__/` has 17 test files.
+
+### Step 2: List existing tests and identify gaps
+```bash
+ls packages/chat/src/components/__tests__/
+```
+Cross-reference against the missing test table below. Only write tests for components that truly lack them.
+
+### Step 3: Write missing component tests
+The following components lack dedicated test files — write vitest tests for each:
+
+| Missing Test | Component | Priority | Notes |
+|-------------|-----------|----------|-------|
+| `ToolCard.test.tsx` | `ToolCard.tsx` | CRITICAL | Routes to FileRead/FileEdit/tool-renderers by toolName string |
+| `ReasoningBlock.test.tsx` | `ReasoningBlock.tsx` | HIGH | Collapse/expand, metadata (lineCount, charCount) |
+| `MessageRenderer.test.tsx` | `MessageRenderer.tsx` | HIGH | Dispatch hub for ALL 16 part types |
+| `composer.test.tsx` | `composer.tsx` | MEDIUM | Send/cancel/input state machine |
+| `thread-welcome.test.tsx` | `thread-welcome.tsx` | MEDIUM | Suggestion chip random selection, onClick routing |
+
+Each test should:
+1. Render the component with sample data from `sample-conversation.ts`
+2. Verify key elements are present (labels, values, status indicators)
+3. Test edge cases: empty/null optional fields, long text, error states
+4. Follow existing test patterns in `__tests__/` (use `@testing-library/react`, `happy-dom`)
+
+### Step 4: Visual verification with Playwright
+Write a Playwright script that:
+1. Discover the actual dev server port (parse server output — do NOT hardcode 5174):
+   ```bash
+   lsof -ti:5174 | xargs kill -9 2>/dev/null
+   cd packages/chat && npm run dev:demo 2>&1 | tee /tmp/chat-demo-server.log &
+   sleep 5
+   PORT=$(grep -o 'localhost:[0-9]\+' /tmp/chat-demo-server.log | head -1 | cut -d: -f2)
+   ```
+2. Navigate to `http://localhost:$PORT`
+3. **Confirmed trigger**: In demo mode, typing any non-empty prompt and clicking send calls `replayDemoConversation()` which replays SAMPLE_CONVERSATION sequentially (verified in Step 0).
+4. Type a prompt (e.g. "demo") and click send
+5. Wait for the full conversation to replay (timeout: 120s). The replay emits 11 messages with delays (100ms per part, 1500ms between messages). Watch for the final assistant message containing "Note that D1 would require" as the completion signal.
+6. **As each card type appears**, capture a screenshot — use the conversation's natural progression to identify part types
+7. Test card interaction:
+   - Expand/collapse reasoning blocks (look for "Line N · M chars" headers)
+   - Click tool card expand/collapse toggles
+   - Verify copy button on code blocks
+   - Hover over status badges to verify tooltips
+8. Read `packages/chat/src/lib/sample-conversation.ts` first to understand the expected part types and their order in the conversation
+
+Start the server manually: `cd packages/chat && npm run dev:demo &`, capture PID, kill after tests.
+> The `with_server.py` helper is not available in OpenCode. Use direct server management.
+
+### Step 4: Document findings
+Save to `.sisyphus/evidence/wave-3/report.md`:
+```markdown
+# Wave 3: Tool Card Rendering Report
+## Summary
+[Pass/Fail] — [brief explanation]
+
+## Component Test Results
+| Component | Test File | Status | Notes |
+|-----------|-----------|--------|-------|
+| Text (streamdown) | markdown.test.tsx | ✓/✗ | |
+| ReasoningBlock | ReasoningBlock.test.tsx | ✓/✗ | |
+| ToolCard | ToolCard.test.tsx | ✓/✗ | NEW |
+| FileReadCard | FileReadCard.test.tsx | ✓/✗ | |
+| FileEditCard | FileEditCard.test.tsx | ✓/✗ | |
+| FileCreateCard | FileCreateCard.test.tsx | ✓/✗ | |
+| TerminalCard | terminal-card.test.tsx | ✓/✗ | |
+| ActivityChip | ActivityChip.test.tsx | ✓/✗ | |
+| ErrorCard | ErrorCard.test.tsx | ✓/✗ | |
+| SkillLoadCard | SkillLoadCard.test.tsx | ✓/✗ | |
+| McpCallCard | McpCallCard.test.tsx | ✓/✗ | |
+| SubAgentCard | SubAgentCard.test.tsx | ✓/✗ | |
+| QuestionCard | QuestionCard.test.tsx | ✓/✗ | |
+| SearchResultCard | search-result-card.test.tsx | ✓/✗ | |
+| WebResultCard | web-result-card.test.tsx | ✓/✗ | |
+| MessageRenderer | MessageRenderer.test.tsx | ✓/✗ | NEW |
+
+## Visual Verification Screenshots
+| Card Type | Screenshot | Status | Notes |
+|-----------|------------|--------|-------|
+| text | wave-3-text.png | ✓/✗ | |
+| reasoning | wave-3-reasoning.png | ✓/✗ | |
+| tool-call | wave-3-tool-call.png | ✓/✗ | |
+| ... | ... | ... | |
+
+## Issues Found
+1. [Issue with screenshot reference]
+
+## Recommendations
+1. [What to fix before Wave 4]
+```
+
+## Success Gate
+- ALL 16 card types render correctly in demo mode ✓
+- ALL existing component tests pass ✓
+- Missing tests (ToolCard, ReasoningBlock, MessageRenderer) written and passing ✓
+- Visual screenshots captured for each type ✓
+- → Proceed to Wave 4 OR → Report issues and halt

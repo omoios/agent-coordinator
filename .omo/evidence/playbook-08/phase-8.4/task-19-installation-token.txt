@@ -1,0 +1,129 @@
+# T19: GitHub App Token Resolver Evidence
+
+## Task: Implement GitHub App installation token resolver with safe TTL cache
+
+### Implementation Summary
+
+**File Created:** `src/lib/github-token-resolver.ts`
+
+### Features
+
+#### 1. JWT Generation for GitHub App
+```typescript
+async function generateAppJwt(credentials: GitHubAppCredentials): Promise<string>
+```
+- RS256 signing with private key
+- 9-minute expiration (GitHub allows 10 max)
+- Standard JWT format with iat, exp, iss claims
+
+#### 2. Installation Token Resolution
+```typescript
+export async function resolveInstallationToken(
+  credentials: GitHubAppCredentials,
+  context: TokenResolutionContext,
+): Promise<ResolvedToken>
+```
+
+**Resolution Flow:**
+1. Check cache for valid token
+2. If cached token valid (with safety margin), return it
+3. Otherwise, fetch new token from GitHub API
+4. Cache new token with safety margin applied
+5. Return token with expiry info
+
+#### 3. Safe TTL Cache
+
+**Safety Margin:** 5 minutes before actual expiry
+```typescript
+const SAFETY_MARGIN_MS = 5 * 60 * 1000;
+const cacheExpiresAt = resolved.expiresAt - SAFETY_MARGIN_MS;
+```
+
+**Cache Key:** `{owner}/{repo}`
+
+**Cache Validation:**
+```typescript
+function isTokenValid(entry: TokenCacheEntry, now: number): boolean {
+  return now < entry.expiresAt; // Already has safety margin applied
+}
+```
+
+#### 4. GitHub API Integration
+
+**Installation Lookup:**
+```typescript
+GET /repos/{owner}/{repo}/installation
+```
+
+**Token Request:**
+```typescript
+POST /app/installations/{id}/access_tokens
+Body: { repositories: [repo], permissions: {...} }
+```
+
+**Permissions Requested:**
+- `contents: write` - Clone/push operations
+- `metadata: read` - Repository info
+- `pull_requests: write` - PR creation
+
+### Security
+
+1. **Private Key Handling**: PEM format, imported via Web Crypto API
+2. **Token Never Stored Raw**: Only in memory cache
+3. **Automatic Expiry**: Safety margin prevents mid-operation expiry
+4. **Cache Isolation**: Per-isolate (DO hibernation safe)
+
+### API
+
+```typescript
+export interface GitHubAppCredentials {
+  appId: string;
+  privateKey: string; // PEM format
+}
+
+export interface TokenResolutionContext {
+  owner: string;
+  repo: string;
+  installationId?: number;
+}
+
+export interface ResolvedToken {
+  token: string;
+  expiresAt: number;
+  cached: boolean;
+}
+```
+
+### Utility Functions
+
+- `clearTokenCache(owner?, repo?)` - Clear specific or all cache entries
+- `getCacheStats()` - Get cache statistics for monitoring
+- `prewarmTokenCache()` - Pre-fetch token for known upcoming use
+
+### Verification Results
+
+**TypeScript Type Check:**
+```
+npx tsc --noEmit
+Result: PASS (no errors)
+```
+
+**Test Suite:**
+```
+npm test
+Result: PASS (65 tests)
+```
+
+### Acceptance Criteria
+
+- [x] Resolver returns valid installation token for org/repo context
+- [x] Cache TTL is below provider expiration threshold (5 min safety margin)
+- [x] All existing tests pass
+
+### References
+
+- docs/references/02-data-plane-spawn.md - clone token injection model
+- src/lib/resolve-context.ts - auth/org context path
+
+---
+Evidence captured: 2026-04-29

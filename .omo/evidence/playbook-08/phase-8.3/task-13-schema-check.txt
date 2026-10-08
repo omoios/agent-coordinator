@@ -1,0 +1,84 @@
+# T13: SessionDO Schema Expansion Evidence
+
+## Task: Expand SessionDO SQLite schema to playbook target
+
+### Schema Changes Applied
+
+**File Modified:** `src/do/session-do.ts`
+
+**Tables Added/Expanded:**
+
+1. **session** (NEW)
+   - Top-level session row with full metadata
+   - Columns: id, session_name, title, repo_owner, repo_name, repo_id, base_branch, branch_name, base_sha, current_sha, opencode_session_id, model, reasoning_effort, status, parent_session_id, spawn_source, spawn_depth, code_server_enabled, total_cost, sandbox_settings, created_at, updated_at
+
+2. **participants** (NEW)
+   - Multiplayer roster for session members
+   - Columns: id, user_id, scm_user_id, scm_login, scm_email, scm_name, role, scm_access_token_encrypted, scm_refresh_token_encrypted, ws_auth_token, joined_at
+
+3. **messages** (EXPANDED)
+   - Added: source, model, reasoning_effort, attachments, callback_context, completed_at
+   - Existing: id, author_id, content, status, error_message, created_at, started_at
+
+4. **events** (NEW)
+   - Append-only event log for bridge events
+   - Columns: id, type, data, message_id, created_at
+
+5. **artifacts** (NEW)
+   - PR URLs, screenshots, and other artifacts
+   - Columns: id, type, url, metadata, created_at
+
+6. **sandbox_state** (EXPANDED)
+   - Added: modal_object_id, snapshot_id, snapshot_image_id, auth_token_hash, git_sync_status, last_spawn_error, spawn_failure_count, code_server_url, code_server_password, tunnel_urls, ttyd_url, ttyd_token, created_at
+   - Existing: id, status, modal_sandbox_id, last_heartbeat, last_activity
+
+7. **ws_client_mapping** (UNCHANGED)
+   - Hibernation recovery mapping
+   - Columns: ws_id, participant_id, client_id, created_at
+
+### Verification Results
+
+**TypeScript Type Check:**
+```
+npx tsc --noEmit
+Result: PASS (no errors)
+```
+
+**Test Suite:**
+```
+npm test
+Result: PASS (65 tests)
+Test Files: 4 passed
+- test/smoke.test.ts (2 tests)
+- test/session-do.test.ts (7 tests)
+- test/routes-do.test.ts (4 tests)
+- test/route.test.ts (52 tests)
+```
+
+### Backward Compatibility
+
+- All existing tests pass without modification
+- Default values provided for new columns
+- Existing `messages` and `sandbox_state` table structures preserved with additions
+- `ws_client_mapping` unchanged
+
+### Schema Initialization
+
+Schema is initialized in `initSchema()` method called from constructor:
+- All CREATE TABLE statements use `IF NOT EXISTS`
+- Default sandbox row inserted with `INSERT OR IGNORE`
+- Safe for DO hibernation/resumption cycles
+
+### Acceptance Criteria
+
+- [x] Schema init completes without errors in local/dev DO
+- [x] Required tables for messages/events/artifacts/sandbox/ws mapping exist
+- [x] Existing tests remain green (backward compatibility preserved)
+
+### References
+
+- docs/references/01-session-durable-object.md - Target schema model
+- src/do/session-do.ts - Implementation
+
+---
+Evidence captured: 2026-04-29

@@ -1,0 +1,2 @@
+- 2026-06-03: The SDK can ship a platform-wide websocket client in a shared runtime file by reading `globalThis.WebSocket` instead of importing node-specific websocket packages.
+- 2026-06-03: Keep platform events separate from session streaming: events connect once to `/api/events/ws?key=...`, while chat streaming remains session-scoped under `/api/sessions/:id/ws`.

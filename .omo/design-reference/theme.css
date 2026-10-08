@@ -1,0 +1,283 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ──────────────────────────────────────────────────────────────────────────
+   Brown-red theme — built around the "Vertical sheen" surface.
+
+   Drop-in replacement for globals.css. Standard shadcn tokens are retuned to
+   the warm brown-red palette; everything below the tokens is the surface
+   system we designed.
+
+   Integration notes:
+   1. Uses oklch() and oklch(from …) relative color — needs a 2023+ engine
+      (Chrome 111+, Safari 16.4+, Firefox 113+). Literal fallbacks noted inline.
+   2. The grain rides on body::before at z-index 0. Give your app root
+      `position: relative; z-index: 1;` so content sits above it.
+   3. Apply: .surface → cards & user bubbles · .surface-elevated → composer/input
+      · .recessed-well → code blocks, tool args/results · .code-pill → inline code.
+   ────────────────────────────────────────────────────────────────────────── */
+
+:root {
+  /* light mode — warm cream counterpart */
+  --background: oklch(0.9850 0.0060 70);
+  --foreground: oklch(0.2550 0.0200 35);
+  --card: oklch(0.9950 0.0040 70);
+  --card-foreground: oklch(0.2550 0.0200 35);
+  --popover: oklch(0.9950 0.0040 70);
+  --popover-foreground: oklch(0.2550 0.0200 35);
+  --primary: oklch(0.5000 0.1700 28);
+  --primary-foreground: oklch(0.9900 0.0080 60);
+  --secondary: oklch(0.9550 0.0300 80);
+  --secondary-foreground: oklch(0.4500 0.1100 50);
+  --muted: oklch(0.9600 0.0100 70);
+  --muted-foreground: oklch(0.5000 0.0200 50);
+  --accent: oklch(0.9400 0.0450 70);
+  --accent-foreground: oklch(0.4200 0.1300 35);
+  --destructive: oklch(0.5000 0.1900 25);
+  --destructive-foreground: oklch(0.9900 0.0060 60);
+  --border: oklch(0.9000 0.0180 70);
+  --input: oklch(0.9000 0.0180 70);
+  --ring: oklch(0.5000 0.1700 28);
+  --chart-1: oklch(0.5800 0.2000 28);
+  --chart-2: oklch(0.6300 0.1750 45);
+  --chart-3: oklch(0.7000 0.1450 65);
+  --chart-4: oklch(0.5500 0.1850 16);
+  --chart-5: oklch(0.6000 0.1550 350);
+  --sidebar: oklch(0.9650 0.0080 70);
+  --sidebar-foreground: oklch(0.2550 0.0200 35);
+  --sidebar-primary: oklch(0.5000 0.1700 28);
+  --sidebar-primary-foreground: oklch(0.9900 0.0080 60);
+  --sidebar-accent: oklch(0.9400 0.0450 70);
+  --sidebar-accent-foreground: oklch(0.4200 0.1300 35);
+  --sidebar-border: oklch(0.9000 0.0180 70);
+  --sidebar-ring: oklch(0.5000 0.1700 28);
+
+  --font-sans: Poppins, sans-serif;
+  --font-serif: Libre Baskerville, serif;
+  --font-mono: IBM Plex Mono, monospace;
+  --radius: 0.5rem;
+  --shadow-x: 1px;
+  --shadow-y: 1px;
+  --shadow-blur: 16px;
+  --shadow-spread: -2px;
+  --shadow-opacity: 0.10;
+  --shadow-color: hsl(12 50% 22%);
+  --shadow-2xs: 1px 1px 16px -2px hsl(12 50% 22% / 0.05);
+  --shadow-xs: 1px 1px 16px -2px hsl(12 50% 22% / 0.05);
+  --shadow-sm: 1px 1px 16px -2px hsl(12 50% 22% / 0.10), 1px 1px 2px -3px hsl(12 50% 22% / 0.10);
+  --shadow: 1px 1px 16px -2px hsl(12 50% 22% / 0.10), 1px 1px 2px -3px hsl(12 50% 22% / 0.10);
+  --shadow-md: 1px 1px 16px -2px hsl(12 50% 22% / 0.10), 1px 2px 4px -3px hsl(12 50% 22% / 0.10);
+  --shadow-lg: 1px 1px 16px -2px hsl(12 50% 22% / 0.10), 1px 4px 6px -3px hsl(12 50% 22% / 0.10);
+  --shadow-xl: 1px 1px 16px -2px hsl(12 50% 22% / 0.10), 1px 8px 10px -3px hsl(12 50% 22% / 0.10);
+  --shadow-2xl: 1px 1px 16px -2px hsl(12 50% 22% / 0.25);
+  --tracking-normal: 0em;
+  --spacing: 0.25rem;
+
+  /* surface system */
+  --edge-highlight: oklch(1 0 0 / 0.55);
+  --elevate-shadow: 0 1px 2px hsl(12 45% 28% / 0.07), 0 8px 24px -6px hsl(12 45% 28% / 0.09);
+  --elevate-shadow-strong: 0 1px 2px hsl(12 45% 28% / 0.10), 0 12px 32px -8px hsl(12 45% 28% / 0.12);
+  --recessed: oklch(0.9550 0.0100 70);
+  --well-inset: hsl(12 30% 40% / 0.10);
+  --bg-glow: oklch(0.8800 0.0400 45 / 0.20);
+  --bg-vignette: oklch(0.7800 0.0200 45 / 0.10);
+}
+
+.dark {
+  /* dark mode — the brown-red room we designed */
+  --background: oklch(0.1650 0.0180 34);
+  --foreground: oklch(0.9150 0.0120 66);
+  --card: oklch(0.2200 0.0180 34);
+  --card-foreground: oklch(0.9150 0.0120 66);
+  --popover: oklch(0.2350 0.0200 34);
+  --popover-foreground: oklch(0.9150 0.0120 66);
+  --primary: oklch(0.5150 0.1650 28);
+  --primary-foreground: oklch(0.9850 0.0100 60);
+  --secondary: oklch(0.2700 0.0220 40);
+  --secondary-foreground: oklch(0.9000 0.0300 70);
+  --muted: oklch(0.2000 0.0120 34);
+  --muted-foreground: oklch(0.7300 0.0160 64);
+  --accent: oklch(0.3000 0.0450 45);
+  --accent-foreground: oklch(0.9300 0.0300 70);
+  --destructive: oklch(0.6000 0.2050 25);
+  --destructive-foreground: oklch(0.9900 0.0060 60);
+  --border: oklch(0.3300 0.0120 45);
+  --input: oklch(0.3400 0.0120 45);
+  --ring: oklch(0.5500 0.1600 28);
+  --chart-1: oklch(0.5500 0.1900 28);
+  --chart-2: oklch(0.6200 0.1800 42);
+  --chart-3: oklch(0.7200 0.1500 62);
+  --chart-4: oklch(0.5400 0.1800 16);
+  --chart-5: oklch(0.6500 0.1600 350);
+  --sidebar: oklch(0.1850 0.0160 34);
+  --sidebar-foreground: oklch(0.9150 0.0120 66);
+  --sidebar-primary: oklch(0.5150 0.1650 28);
+  --sidebar-primary-foreground: oklch(0.9850 0.0100 60);
+  --sidebar-accent: oklch(0.3000 0.0450 45);
+  --sidebar-accent-foreground: oklch(0.9300 0.0300 70);
+  --sidebar-border: oklch(0.3300 0.0120 45);
+  --sidebar-ring: oklch(0.5500 0.1600 28);
+
+  --font-sans: Poppins, sans-serif;
+  --font-serif: Libre Baskerville, serif;
+  --font-mono: IBM Plex Mono, monospace;
+  --radius: 0.5rem;
+  --shadow-x: 1px;
+  --shadow-y: 1px;
+  --shadow-blur: 16px;
+  --shadow-spread: -2px;
+  --shadow-opacity: 0.40;
+  --shadow-color: hsl(12 50% 6%);
+  --shadow-2xs: 1px 1px 16px -2px hsl(12 50% 6% / 0.20);
+  --shadow-xs: 1px 1px 16px -2px hsl(12 50% 6% / 0.20);
+  --shadow-sm: 1px 1px 16px -2px hsl(12 50% 6% / 0.40), 1px 1px 2px -3px hsl(12 50% 6% / 0.40);
+  --shadow: 1px 1px 16px -2px hsl(12 50% 6% / 0.40), 1px 1px 2px -3px hsl(12 50% 6% / 0.40);
+  --shadow-md: 1px 1px 16px -2px hsl(12 50% 6% / 0.40), 1px 2px 4px -3px hsl(12 50% 6% / 0.40);
+  --shadow-lg: 1px 1px 16px -2px hsl(12 50% 6% / 0.40), 1px 4px 6px -3px hsl(12 50% 6% / 0.40);
+  --shadow-xl: 1px 1px 16px -2px hsl(12 50% 6% / 0.40), 1px 8px 10px -3px hsl(12 50% 6% / 0.40);
+  --shadow-2xl: 1px 1px 16px -2px hsl(12 50% 6% / 0.55);
+
+  /* surface system */
+  --edge-highlight: oklch(0.96 0.04 66 / 0.07);
+  --elevate-shadow: 0 1px 2px oklch(0 0 0 / 0.35), 0 8px 24px -6px oklch(0 0 0 / 0.42);
+  --elevate-shadow-strong: 0 1px 2px oklch(0 0 0 / 0.45), 0 12px 32px -8px oklch(0 0 0 / 0.55);
+  --recessed: oklch(0.1440 0.0070 34);
+  --well-inset: oklch(0 0 0 / 0.45);
+  --bg-glow: oklch(0.3000 0.0500 31 / 0.30);
+  --bg-vignette: oklch(0.0800 0.0200 30 / 0.50);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-serif: var(--font-serif);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --shadow-2xs: var(--shadow-2xs);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow: var(--shadow);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --shadow-xl: var(--shadow-xl);
+  --shadow-2xl: var(--shadow-2xl);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    /* height-independent ambient floor: glow is a fixed-size blob anchored
+       above the top edge, so taller pages just reveal more calm base. */
+    background-image:
+      radial-gradient(880px 545px at 50% -120px, var(--bg-glow), transparent 72%),
+      radial-gradient(1300px 950px at 50% 28%, transparent 58%, var(--bg-vignette));
+    background-attachment: fixed;
+    background-repeat: no-repeat;
+  }
+
+  /* grain — dithers banding out of the dark gradient, adds quiet texture */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0.05;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+}
+
+@layer components {
+  /* RAISED — cards, user message bubbles. Vertical sheen: lit top → base. */
+  .surface {
+    background: linear-gradient(
+      180deg,
+      oklch(from var(--card) calc(l + 0.03) c h),
+      var(--card)
+    );
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow:
+      inset 0 1px 0 var(--edge-highlight),
+      var(--elevate-shadow);
+  }
+
+  /* RAISED++ — frontmost surface (composer / input bar). One notch lighter,
+     stronger highlight and lift so it reads as closest to the viewer. */
+  .surface-elevated {
+    background: linear-gradient(
+      180deg,
+      oklch(from var(--card) calc(l + 0.055) c h),
+      oklch(from var(--card) calc(l + 0.025) c h)
+    );
+    border: 1px solid var(--edge-highlight);
+    border-radius: var(--radius-xl);
+    box-shadow:
+      inset 0 1px 0 var(--edge-highlight),
+      var(--elevate-shadow-strong);
+  }
+
+  /* RECESSED — code blocks, tool args/results. Darker + desaturated, lit on
+     the bottom inner edge, no drop shadow: carved in, not floating. */
+  .recessed-well {
+    background: var(--recessed);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    box-shadow:
+      inset 0 2px 5px var(--well-inset),
+      inset 0 -1px 0 var(--edge-highlight);
+  }
+
+  /* inline code — a small recessed pill */
+  .code-pill {
+    background: oklch(from var(--card) calc(l - 0.005) calc(c * 0.5) h);
+    border-radius: calc(var(--radius) - 4px);
+    padding: 0.125rem 0.4375rem;
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    box-shadow: inset 0 1px 2px var(--well-inset);
+  }
+}

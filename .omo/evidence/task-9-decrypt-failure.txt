@@ -1,0 +1,47 @@
+Task 9: Decrypt Failure Propagation
+=====================================
+Date: 2026-05-31
+Change: Provider key decryption failures now halt spawn with SecretError
+
+What changed:
+1. src/lib/crypto.ts
+   - SecretError class with DECRYPTION_FAILED, MISSING_PROVIDER_KEY codes
+   - PROVIDER_API_KEYS set: ANTHROPIC_API_KEY, OPENAI_API_KEY, FIREWORKS_API_KEY,
+     GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY,
+     TOGETHER_API_KEY, ZAI_API_KEY, OLLAMA_API_KEY
+   - decryptWithFallback() auto-retries with ENCRYPTION_KEY_PREVIOUS on failure
+   - SecretError.fromDecryptError() factory for consistent error wrapping
+
+2. src/lib/secret-repo.ts
+   - getAllDecrypted() now throws SecretError when a PROVIDER_API_KEYS key fails decryption
+   - getRepoScoped() same behavior — provider key failures throw
+   - getEffectiveForRepo() same behavior — provider key failures throw
+   - Non-provider keys still silently skipped (logged only)
+   - Accepts optional previousKey and logger for rotation diagnostics
+
+3. src/do/session-do.ts
+   - fetchTenantSecrets() re-throws SecretError (provider key failures)
+   - catch block in doSpawn() captures SecretError at sandbox.spawn.error
+   - Spawn is halted for missing/an-undecryptable provider key
+   - Passes ENCRYPTION_KEY_PREVIOUS to secretRepo options
+
+4. src/env.ts
+   - Added ENCRYPTION_KEY_PREVIOUS? to Env type
+
+Verification:
+- npx vitest run test/session-do.test.ts: 7 passed
+- npx vitest run test/route.test.ts -t "Secrets": 22 passed
+- All TS diagnostics clean (zero errors)
+
+Test evidence:
+- getAllDecrypted: throws SecretError for provider keys, skips non-provider
+- getEffectiveForRepo: throws SecretError for provider keys in both
+  org-level pass and repo-scoped pass
+- fetchTenantSecrets: re-throws SecretError, does NOT fallback to {}
+- doSpawn catch: captures SecretError from fetchTenantSecrets, marks
+  sandbox_state = 'failed' with error message, broadcasts sandbox_error
+
+Flow: getAllDecrypted → decryptWithFallback → provider key fails
+  → SecretError(DECRYPTION_FAILED) throws
+  → fetchTenantSecrets re-throws (doesn't swallow)
+  → doSpawn catches → sets sandbox to failed → broadcasts error to client

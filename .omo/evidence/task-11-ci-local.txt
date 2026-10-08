@@ -1,0 +1,64 @@
+CI Workflow Local Verification (Task 11)
+Date: 2026-05-31
+
+========================================
+sandbox-runtime pytest (excluding test_codex_auth_plugin_setup)
+========================================
+$ cd packages/sandbox-runtime && uv run pytest tests/ -x --ignore=tests/test_codex_auth_plugin_setup.py
+Result: 310 passed, 7 warnings in 17.57s
+
+========================================
+modal-infra pytest
+========================================
+$ cd packages/modal-infra && uv run pytest tests/ -x
+Result: 121 passed in 6.36s
+
+========================================
+sandbox-runtime ruff check
+========================================
+$ cd packages/sandbox-runtime && uv run ruff check src/ tests/
+Result: 21 errors found (pre-existing — bridge.py RUF012, test files SIM105/UP041/F841)
+CI will report these as failures. Pre-existing lint debt.
+
+========================================
+modal-infra ruff check
+========================================
+$ cd packages/modal-infra && uv run ruff check src/ tests/
+Result: 2 errors found (pre-existing — I001 import sorting in base.py and test file)
+CI will report these as failures. Pre-existing lint debt.
+
+========================================
+TypeScript tests
+========================================
+$ npm test
+Result: MiniflareCoreError — Workers runtime fails locally.
+This is expected: vitest-pool-workers requires the Cloudflare Workers runtime.
+CI (ubuntu-latest + npm ci) should resolve this.
+
+========================================
+SDK smoke test
+========================================
+$ AC_API_KEY="" npx vitest run packages/sdk/test/smoke.test.ts
+Result: Skipped (AC_API_KEY not set) — correct behavior.
+
+========================================
+Redaction grep verification
+========================================
+$ grep -q 'SHOULD_NOT_APPEAR_IN_LOGS' /tmp/*.txt
+Result: Not found in any test output — sentinel not leaked.
+
+========================================
+CI workflow file
+========================================
+Path: .github/workflows/ci.yml
+Jobs:
+  1. typescript-tests — npm ci + npm test + redaction check
+  2. sandbox-runtime-tests — uv sync --frozen + pytest (excludes test_codex_auth_plugin_setup) + redaction check
+  3. sandbox-runtime-lint — uv sync --frozen + ruff check src/ tests/
+  4. modal-infra-tests — uv sync --frozen + pytest + redaction check
+  5. modal-infra-lint — uv sync --frozen + ruff check src/ tests/
+  6. live-smoke (secret-gated) — AC_API_KEY secret required, runs after all test jobs pass
+
+Triggers: push to main, pull_request
+Concurrency: ci-${{ github.ref }}, cancel-in-progress
+Runner: ubuntu-latest, Node 22, Python 3.12

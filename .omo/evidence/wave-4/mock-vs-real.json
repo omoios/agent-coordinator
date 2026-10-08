@@ -1,0 +1,42 @@
+{
+  "comparedAt": "2026-05-31",
+  "mock": {
+    "port": 5184,
+    "url": "http://localhost:5184/",
+    "hasComposer": true,
+    "hasThread": true,
+    "composerPlaceholder": "Send a message…",
+    "elementCount": 29,
+    "cssVariables": {
+      "accent": "oklch(0.78 0.16 250)"
+    },
+    "hasAuthUI": false,
+    "hasSidebar": false,
+    "hasSessionList": false
+  },
+  "real": {
+    "port": 5185,
+    "url": "http://localhost:5185/",
+    "hasComposer": true,
+    "hasThread": true,
+    "composerPlaceholder": "Send a message…",
+    "elementCount": 32,
+    "cssVariables": {
+      "accent": "oklch(0.78 0.16 250)"
+    },
+    "hasAuthUI": false,
+    "hasSidebar": false,
+    "hasSessionList": false,
+    "resolvedMode": "real",
+    "configMode": "real",
+    "apiKeyPresent": false,
+    "factoryResult": "threw: createRealRuntime requires an apiKey (fail-closed without VITE_API_KEY)"
+  },
+  "assertions": {
+    "hasComposer_match": true,
+    "hasThread_match": true,
+    "cssAccent_identical": true,
+    "comment_elementCount": "29 vs 32 differs only by welcome-suggestion button content (3 different prompt strings), not structural layout. Composer + thread + welcome shape identical."
+  },
+  "verdict": "STRUCTURAL MATCH: both modes expose composer+thread, identical --color-accent token, zero auth/sidebar/session-list UI. Content source differs (mock fixture vs real-adapter factory). Real-mode factory resolves to real and constructs/fail-closes correctly."
+}

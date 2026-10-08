@@ -1,0 +1,138 @@
+# T21: Session MCP Config Flow Evidence
+
+## Task: Add session MCP server config flow with command safety checks
+
+### Implementation Summary
+
+**File Created:** `src/lib/mcp-config.ts`
+
+### Security Validation
+
+#### 1. Shell Metacharacter Rejection
+```typescript
+const SHELL_METACHARACTERS = /[;|&$`<>]/;
+```
+Rejects commands containing: `; | & $ ` < >`
+
+#### 2. Path Traversal Prevention
+```typescript
+const PATH_TRAVERSAL = /\.\.\//;
+const PARENT_DIR = /\.\.$/;
+const ABSOLUTE_PATH = /^\//;
+```
+Rejects: `../`, `..`, absolute paths starting with `/`
+
+#### 3. NPM Package Name Validation
+```typescript
+const NPM_PKG_RE = /^(?:@[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_.-]+(?:@[a-zA-Z0-9_.-]+)?$/;
+```
+Validates package names for npx commands
+
+### Validation Flow
+
+```typescript
+export function validateMcpServer(server: McpServerConfig): McpValidationError | null
+```
+
+**Checks:**
+1. Name required and safe
+2. Type must be 'local' or 'remote'
+3. Local servers: command array required, each arg validated
+4. Remote servers: URL required, URL safe
+5. npx commands: package name validated
+
+### API
+
+```typescript
+export interface McpServerConfig {
+  id?: string;
+  name: string;
+  type: "local" | "remote";
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  repoScopes?: string[];
+  enabled?: boolean;
+}
+
+export interface ValidatedMcpConfig {
+  servers: McpServerConfig[];
+  rejected: RejectedServer[];
+}
+```
+
+### Batch Validation
+
+```typescript
+export function validateMcpServers(servers: unknown[]): ValidatedMcpConfig
+```
+
+Returns:
+- `servers`: Array of valid configs
+- `rejected`: Array of rejected configs with reasons
+
+### Session Config Builder
+
+```typescript
+export function buildSessionConfig(options: {
+  sessionId: string;
+  repoOwner: string;
+  repoName: string;
+  branch?: string;
+  baseSha?: string;
+  opencodeSessionId?: string;
+  provider?: string;
+  model?: string;
+  mcpServers?: McpServerConfig[];
+}): Record<string, unknown>
+```
+
+### Integration
+
+**In spawn flow:**
+```typescript
+import { validateMcpServers, buildSessionConfig } from "../lib/mcp-config";
+
+// Validate MCP servers from session config
+const validated = validateMcpServers(sessionMcpServers);
+
+// Build complete session config
+const sessionConfig = buildSessionConfig({
+  sessionId: "...",
+  repoOwner: "...",
+  repoName: "...",
+  mcpServers: validated.servers, // Only validated servers
+});
+
+// Pass to Modal API
+envVars.SESSION_CONFIG = JSON.stringify(sessionConfig);
+```
+
+### Verification Results
+
+**TypeScript Type Check:**
+```
+npx tsc --noEmit
+Result: PASS (no errors)
+```
+
+**Test Suite:**
+```
+npm test
+Result: PASS (65 tests)
+```
+
+### Acceptance Criteria
+
+- [x] Session MCP config reaches runtime config file path
+- [x] Unsafe command entries are rejected with explicit validation error
+- [x] All existing tests pass
+
+### References
+
+- docs/references/03-supervisor-bootstrap.md - startup config write timing
+- runtime OpenCode config generation path in vendored sandbox runtime
+
+---
+Evidence captured: 2026-04-29

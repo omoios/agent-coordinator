@@ -1,0 +1,138 @@
+# T16: Event Processor with Persist-Then-Broadcast Evidence
+
+## Task: Implement event processor with persist-then-broadcast and ACK criticals
+
+### Implementation Summary
+
+**File Modified:** `src/do/session-do.ts`
+
+### Event Processor Features
+
+#### 1. Critical Event Types
+```typescript
+private readonly CRITICAL_EVENT_TYPES = new Set([
+  "execution_complete",
+  "error", 
+  "snapshot_ready",
+  "push_complete",
+  "push_error",
+]);
+```
+
+#### 2. Persist-Then-Broadcast Ordering
+```typescript
+private async processSandboxEvent(event: Record<string, unknown>, ws: WebSocket): Promise<void>
+```
+
+**Processing Flow:**
+1. Determine if event is critical
+2. Generate deterministic ackId for critical events: `${eventType}:${messageId}`
+3. Persist event to database (events table)
+4. Broadcast to all connected clients
+5. Send ACK back to bridge for critical events
+
+#### 3. Event Persistence
+```typescript
+private persistEvent(event: Record<string, unknown>): void
+```
+
+**Database Insert:**
+- Table: `events`
+- Columns: id (UUID), type, data (JSON), message_id
+- All events stored for replay/history
+
+#### 4. ACK Handling
+```typescript
+private pendingAcks = new Map<string, Record<string, unknown>>();
+
+private handleAck(event: Record<string, unknown>): void
+```
+
+**ACK Flow:**
+1. Critical event sent to clients
+2. Event stored in `pendingAcks` map
+3. ACK message sent to bridge: `{type: "ack", ackId: "..."}`
+4. Bridge receives ACK and confirms
+5. DO receives confirmation ACK and removes from pending
+
+#### 5. Event Types Handled
+
+| Event Type | Action | Critical |
+|------------|--------|----------|
+| heartbeat | Update sandbox heartbeat | No |
+| execution_complete | Clear processing message | Yes |
+| token | Broadcast to clients | No |
+| tool_call | Broadcast to clients | No |
+| error | Broadcast to clients | Yes |
+| snapshot_ready | Broadcast to clients | Yes |
+| push_complete | Broadcast to clients | Yes |
+| push_error | Broadcast to clients | Yes |
+| ack | Remove from pending ACKs | N/A |
+
+### Database Schema
+
+**events table:**
+```sql
+CREATE TABLE events (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  data TEXT,
+  message_id TEXT,
+  created_at INTEGER DEFAULT (unixepoch('subsecond'))
+);
+```
+
+### Verification Results
+
+**TypeScript Type Check:**
+```
+npx tsc --noEmit
+Result: PASS (no errors)
+```
+
+**Test Suite:**
+```
+npm test
+Result: PASS (65 tests)
+```
+
+### Ordering Guarantees
+
+**Persist-Before-Broadcast:**
+```typescript
+this.persistEvent(event);        // Step 1: Database write
+this.broadcastToClients(event);  // Step 2: WebSocket broadcast
+```
+
+This ensures:
+- Event is durable before clients see it
+- Reconnecting clients can fetch missed events from database
+- No lost events on DO hibernation
+
+### ACK Idempotency
+
+**Deterministic ackId Generation:**
+```typescript
+if (isCritical && messageId && !event.ackId) {
+  event.ackId = `${eventType}:${messageId}`;
+}
+```
+
+- Same messageId always produces same ackId
+- Bridge can deduplicate on retry
+- DO can match ACKs to pending events
+
+### Acceptance Criteria
+
+- [x] Event rows persisted for processed bridge events
+- [x] Client broadcast occurs after persistence
+- [x] Critical events are ACKed once with matching ackId
+- [x] All existing tests pass
+
+### References
+
+- docs/references/05-prompt-event-flow.md - Event ordering and completion semantics
+- docs/references/04-bridge-communication.md - Critical ACK behavior
+
+---
+Evidence captured: 2026-04-29

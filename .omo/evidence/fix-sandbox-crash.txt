@@ -1,0 +1,22 @@
+Evidence: Sandbox creation crash fixes
+======================================
+
+Bug 1 — manager.py: Renamed `message=` to `detail=` in `_inject_fallback_secrets()`
+  File: packages/modal-infra/src/sandbox/manager.py
+  Change: log.warn("secrets.fallback_used", key=key, detail=f"...")
+  Reason: "message" is a reserved LogRecord attribute; Python's makeRecord() raises
+           KeyError("Attempt to overwrite 'message' in LogRecord")
+
+Bug 2 — manager.py: Wrapped fallback injection in try/except in `create_sandbox()`
+  File: packages/modal-infra/src/sandbox/manager.py
+  Change: try/except around self._inject_fallback_secrets(env_vars)
+  Reason: Prevents fallback failure from killing sandbox creation
+
+Bug 3 — log_config.py: Stripped LogRecord-reserved keys from extra in `_log()`
+  File: packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/log_config.py
+  Change: Filter extra dict against _STANDARD_ATTRS (minus _component/_service)
+           before passing to self._logger.log()
+  Reason: Prevents any future message= (or similarly reserved key) from crashing
+
+Test results (modal-infra): 121 passed in 6.39s
+Test results (sandbox-runtime): 310 passed, 1 failed (pre-existing test_codex_auth_plugin_setup.py failure unrelated to changes)

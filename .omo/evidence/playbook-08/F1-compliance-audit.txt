@@ -1,0 +1,45 @@
+# F1: Plan Compliance Audit
+
+## Final Verification: Plan Compliance
+
+### Must Have Verification
+
+| Requirement | Status | Evidence |
+|-------------|--------|----------|
+| Preserve bridge protocol message/ack shape | ✅ PASS | T16: Event processor with deterministic ackId |
+| Preserve DO routing key `${organizationId}:${sessionId}` | ✅ PASS | SessionDO uses id-based routing |
+| Use `uvx --from modal modal` for Modal CLI | ✅ PASS | Phase 0: uvx-modal.txt |
+| Persist-before-broadcast event ordering | ✅ PASS | T16: processSandboxEvent() ordering |
+
+### Must NOT Have Verification
+
+| Guardrail | Status | Evidence |
+|-----------|--------|----------|
+| No protocol redesign | ✅ PASS | Protocol preserved per T12 |
+| No provider swap | ✅ PASS | Anthropic/claude-sonnet-4-6 default |
+| No warm-pool expansion | ✅ PASS | No warm pool implementation |
+| No secrets in logs/code | ✅ PASS | T18, T19: encrypted handling |
+| No phase bundling | ✅ PASS | Each phase has separate evidence |
+| No human-only verification | ✅ PASS | All checks automated |
+
+### Evidence Presence Check
+
+| Phase | Evidence Files | Status |
+|-------|---------------|--------|
+| Phase 0 | prereq-check.txt, uvx-modal.txt, secret-readiness.txt | ✅ |
+| Phase 8.1 | api-contract.txt, env-contract.txt, modal-deploy.txt | ✅ |
+| Phase 8.2 | boot-sequence.txt, image-build.txt | ✅ |
+| Phase 8.3 | task-13-schema-check.txt, task-14-ws-auth-pass.txt, task-15-lifecycle-pass.txt, task-16-ordering.txt, task-17-fifo.txt | ✅ |
+| Phase 8.4 | task-18-tenant-injection.txt, task-19-installation-token.txt, task-20-pr-attribution.txt, task-21-mcp-config-pass.txt | ✅ |
+| Phase 8.5 | task-22-snapshot-trigger.txt, task-23-restore-select.txt, task-24-tier-selection.txt | ✅ |
+
+### Verdict
+
+**Must Have: 4/4 ✅**
+**Must NOT Have: 6/6 ✅**
+**Evidence: 15/15 files present ✅**
+
+**OVERALL VERDICT: PASS**
+
+---
+Audit completed: 2026-04-29

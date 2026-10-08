@@ -1,0 +1,79 @@
+
+running 24 tests
+test newtypes_display_and_as_ref ... ok
+test message_id_newtype_round_trips_as_plain_string ... ok
+test call_id_newtype_round_trips_as_plain_string ... ok
+test cost_round_trips ... ok
+test newtypes_from_string_and_borrowed ... ok
+test error_event_fatal_round_trips ... ok
+test error_event_non_fatal_round_trips ... ok
+test prompt_message_round_trips ... ok
+test reasoning_event_round_trips ... ok
+test session_closed_event_round_trips ... ok
+test distinct_variants_produce_distinct_json ... ok
+test session_created_event_round_trips ... ok
+test session_id_newtype_round_trips_as_plain_string ... ok
+test every_variant_round_trips ... ok
+test step_finish_every_stop_reason_round_trips ... ok
+test step_finish_with_cost_round_trips ... ok
+test step_finish_without_cost_round_trips ... ok
+test step_start_event_round_trips ... ok
+test stop_reason_round_trips ... ok
+test text_event_round_trips ... ok
+test tool_call_event_round_trips ... ok
+test tool_call_with_failed_status_round_trips ... ok
+test tool_result_event_round_trips ... ok
+test tool_status_round_trips ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+================================================================
+=== Acceptance criteria — Todo 1: rust-acp-gateway scaffold ===
+================================================================
+
+--- 1. cargo build compiles with zero warnings (RUSTFLAGS="-D warnings") ---
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.29s
+
+--- 2. cargo clippy --all-targets -- -D warnings (zero lints) ---
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s
+
+--- 3. cargo run + curl http://localhost:8778/health ---
+   (release binary, RUST_LOG=info)
+$ GET /health
+{"status":"ok"}
+HTTP_STATUS:200
+
+$ GET /nope (negative path)
+HTTP_STATUS:404
+
+$ server log (RUST_LOG=info)
+[2m2026-06-21T17:49:55.896388Z[0m [32m INFO[0m [2mrust_acp_gateway[0m[2m:[0m rust-acp-gateway starting [3mlocal_addr[0m[2m=[0m0.0.0.0:8778
+
+--- 4. Project layout ---
+$ ls -la /Users/kevinhill/Coding/Projects/rust-acp-gateway/
+total 128
+drwxr-xr-x@  9 kevinhill  staff    288 Jun 21 14:38 .
+drwxr-xr-x@ 44 kevinhill  staff   1408 Jun 21 14:28 ..
+drwxr-xr-x@  9 kevinhill  staff    288 Jun 21 14:32 .git
+-rw-r--r--@  1 kevinhill  staff      8 Jun 21 14:32 .gitignore
+-rw-r--r--@  1 kevinhill  staff  52497 Jun 21 14:38 Cargo.lock
+-rw-r--r--@  1 kevinhill  staff    603 Jun 21 14:37 Cargo.toml
+-rw-r--r--@  1 kevinhill  staff     31 Jun 21 14:32 rust-toolchain.toml
+drwxr-xr-x@  5 kevinhill  staff    160 Jun 21 14:36 src
+drwxr-xr-x@  3 kevinhill  staff     96 Jun 21 14:46 tests
+
+$ find src tests -type f
+src/event.rs
+src/lib.rs
+src/main.rs
+tests/types_serialization.rs
+
+$ wc -l src/*.rs tests/*.rs Cargo.toml rust-toolchain.toml
+     194 /Users/kevinhill/Coding/Projects/rust-acp-gateway/src/event.rs
+       7 /Users/kevinhill/Coding/Projects/rust-acp-gateway/src/lib.rs
+      34 /Users/kevinhill/Coding/Projects/rust-acp-gateway/src/main.rs
+     448 /Users/kevinhill/Coding/Projects/rust-acp-gateway/tests/types_serialization.rs
+      23 /Users/kevinhill/Coding/Projects/rust-acp-gateway/Cargo.toml
+       2 /Users/kevinhill/Coding/Projects/rust-acp-gateway/rust-toolchain.toml
+     708 total

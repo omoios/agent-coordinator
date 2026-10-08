@@ -1,0 +1,155 @@
+# T15: Sandbox Lifecycle Coordinator Evidence
+
+## Task: Integrate sandbox lifecycle coordinator
+
+### Implementation Summary
+
+**Files Modified:**
+- `src/do/session-do.ts` - Lifecycle coordinator methods added
+- `src/env.ts` - Added CONTROL_PLANE_URL, MODAL_API_URL, MODAL_API_TOKEN
+
+### Lifecycle Coordinator Features
+
+#### 1. Circuit Breaker Pattern
+```typescript
+private circuitBreakerFailures = 0;
+private readonly CIRCUIT_BREAKER_THRESHOLD = 3;
+private readonly CIRCUIT_BREAKER_RESET_MS = 5 * 60 * 1000;
+```
+- Tracks consecutive spawn failures
+- Opens after 3 failures, preventing retry storms
+- Auto-resets after 5 minutes
+- Returns explicit error to clients when open
+
+#### 2. Spawn Flow with Status Transitions
+
+**Status Path:** `spawning -> connecting -> ready`
+
+```typescript
+async spawnSandbox(env: Env): Promise<void>
+private async doSpawn(env: Env): Promise<void>
+```
+
+**Spawn Sequence:**
+1. Check in-flight guard (isSpawningSandbox)
+2. Check circuit breaker state
+3. Generate auth token and hash (SHA-256)
+4. Reserve sandbox slot in database (status='spawning')
+5. Broadcast status update to clients
+6. Call Modal API to create sandbox
+7. Store returned metadata (modal_object_id, URLs)
+8. Update status to 'connecting'
+9. Schedule connecting timeout alarm
+10. Reset circuit breaker on success
+
+**Error Handling:**
+- Spawn failures recorded in `last_spawn_error`
+- `spawn_failure_count` incremented
+- Circuit breaker incremented on permanent failures
+- Status set to 'failed'
+- Error broadcast to clients
+
+#### 3. Stop Flow
+
+```typescript
+async stopSandbox(env: Env): Promise<void>
+```
+
+**Stop Sequence:**
+1. Check if sandbox exists and is not already stopped
+2. Call Modal API stop endpoint
+3. Update database status to 'stopped'
+4. Broadcast status update to clients
+
+#### 4. Database Schema Updates
+
+**sandbox_state table fields used:**
+- `status` - Current lifecycle state
+- `auth_token_hash` - SHA-256 of auth token
+- `modal_sandbox_id` - Modal sandbox identifier
+- `modal_object_id` - Modal object identifier
+- `code_server_url` - Code server URL
+- `code_server_password` - Code server password
+- `ttyd_url` - Terminal URL
+- `last_spawn_error` - Last error message
+- `spawn_failure_count` - Consecutive failures
+- `created_at` - Spawn timestamp
+
+#### 5. Modal API Integration
+
+```typescript
+private async callModalCreateSandbox(
+  config: Record<string, unknown>,
+  env: Env
+): Promise<{ providerObjectId?, codeServerUrl?, codeServerPassword?, ttydUrl? }>
+```
+
+**API Endpoints:**
+- `POST /api_create_sandbox` - Create new sandbox
+- `POST /api_stop_sandbox` - Stop existing sandbox
+
+**Configuration passed to Modal:**
+- sessionId, sandboxId
+- repoOwner, repoName, branch
+- controlPlaneUrl, sandboxAuthToken
+- provider, model
+
+### Status Transitions
+
+```
+[pending] --spawn()--> [spawning] --Modal API--> [connecting] --bridge connect--> [ready]
+   |                      |                           |                    |
+   |                      |                           |                    |
+   |                      v                           v                    v
+   |                   [failed]                   [failed]             [stale]
+   |                      ^                           ^                    |
+   |                      |                           |                    |
+   +----------------------+---------------------------+--------------------+
+                          |                                                |
+                          +----------------stop()---------------------------> [stopped]
+```
+
+### Verification Results
+
+**TypeScript Type Check:**
+```
+npx tsc --noEmit
+Result: PASS (no errors)
+```
+
+**Test Suite:**
+```
+npm test
+Result: PASS (65 tests)
+Test Files: 4 passed (4)
+```
+
+### Race Condition Prevention
+
+**In-Flight Guard:**
+```typescript
+if (this.isSpawningSandbox) {
+  return; // Prevent duplicate spawn calls
+}
+```
+
+**Duplicate Spawn Suppression:**
+- Boolean flag set at spawn start
+- Cleared in finally block
+- Prevents parallel spawn requests for same session
+
+### Acceptance Criteria
+
+- [x] Status path observed: spawning -> connecting -> ready
+- [x] Stop path updates status and invokes provider stop
+- [x] Circuit breaker prevents retry storms
+- [x] Race condition prevention (in-flight guard)
+- [x] All existing tests pass
+
+### References
+
+- docs/references/02-data-plane-spawn.md - Lifecycle and provider calls
+- src/do/session-do.ts - Implementation
+
+---
+Evidence captured: 2026-04-29

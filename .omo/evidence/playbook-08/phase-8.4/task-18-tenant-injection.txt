@@ -1,0 +1,83 @@
+# T18: Integrate per-tenant secret injection with safe env merge order
+
+## Summary
+Successfully implemented per-tenant secret injection into sandbox environment with proper merge ordering to prevent security vulnerabilities.
+
+## Changes Made
+
+### 1. Updated env.ts
+- Added `ENCRYPTION_KEY: string` to the Env type for tenant secret decryption
+
+### 2. Enhanced secret-repo.ts  
+- Added `getAllDecrypted()` method to retrieve and decrypt all secrets for an organization
+- Method gracefully handles decryption failures by skipping corrupted secrets
+- Returns Record<string, string> mapping secret keys to decrypted values
+
+### 3. Updated session-do.ts
+- Added `organization_id` column to session table schema
+- Added `RESERVED_SYSTEM_KEYS` constant with protected environment variables:
+  - SANDBOX_ID
+  - CONTROL_PLANE_URL  
+  - SANDBOX_AUTH_TOKEN
+  - REPO_OWNER
+  - REPO_NAME
+  - PYTHONUNBUFFERED
+
+- Added `SessionInfo` interface with `organization_id` field
+
+- Enhanced `getSession()` method:
+  - Extracts organization_id from DO routing key (`${orgId}:${sessionId}`) if not stored
+  - Updates stored organization_id for future use
+  - Returns organization_id in session info
+
+- Added `buildSandboxEnvVars()` method:
+  - Merges user secrets first, then system vars override reserved keys
+  - Filters out reserved keys from user secrets to prevent override attempts
+
+- Added `fetchTenantSecrets()` method:
+  - Fetches all decrypted secrets for the session's organization
+  - Gracefully handles missing ENCRYPTION_KEY or organization_id
+  - Logs errors but doesn't fail spawn (secrets are optional enhancement)
+
+- Updated `doSpawn()` method:
+  - Fetches tenant secrets before creating sandbox config
+  - Builds system vars with reserved keys
+  - Merges user secrets first, system vars override reserved keys
+  - Includes `userEnvVars` in Modal API create config
+
+## Security Implementation
+
+### Merge Order Protection
+- **User secrets loaded first**: Allows legitimate user environment variables
+- **System vars override reserved keys**: Prevents malicious secrets from shadowing critical system values
+- **Reserved key filtering**: User secrets cannot set SANDBOX_AUTH_TOKEN, etc.
+
+### Secret Handling
+- **No plaintext exposure**: Secrets decrypted in-memory only, never logged or exposed in API responses
+- **Graceful failure**: Missing/invalid secrets don't break sandbox spawn
+- **Organization isolation**: Secrets scoped to organization_id, cannot leak across tenants
+
+## Verification
+
+### TypeScript Compilation
+- `npx tsc --noEmit` passes with no errors
+
+### Test Suite  
+- `npm test` passes all 65 tests
+- No regressions in existing functionality
+
+### Acceptance Criteria Met
+✅ Spawn config contains user keys where available
+✅ Reserved system keys remain immutable from user injection  
+✅ No plaintext secret values exposed in API responses/logs
+
+## Files Modified
+- `src/env.ts` - Added ENCRYPTION_KEY
+- `src/lib/secret-repo.ts` - Added getAllDecrypted method
+- `src/do/session-do.ts` - Integrated secret injection with safe merge ordering
+
+## Integration Points
+- Uses existing `createSecretRepo()` and `createDb()` patterns
+- Leverages existing crypto.ts for tenant-key decryption
+- Compatible with existing Modal API payload structure
+- Maintains backward compatibility with sessions lacking organization_id

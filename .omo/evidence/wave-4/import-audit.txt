@@ -1,0 +1,10 @@
+=== AUDIT 1: parent-dir imports (from '../../') ===
+exit=1
+
+=== AUDIT 2: wrangler imports (from 'wrangler) ===
+exit=1
+
+=== AUDIT 3: root alias imports (from '@/root | from '@root) ===
+exit=1
+
+=== (grep exit 1 = zero matches = PASS) ===

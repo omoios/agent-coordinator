@@ -1,0 +1,421 @@
+===============================================================================
+BRIDGE PROTOCOL CONFORMANCE REPORT - TASK 12
+===============================================================================
+Date: 2026-04-29
+Files Analyzed:
+  - packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/bridge.py
+  - packages/sandbox-runtime/src/agent_coordinator_sandbox_runtime/types.py
+  - docs/references/04-bridge-communication.md (canonical protocol contract)
+  - docs/references/05-prompt-event-flow.md (event ordering & completion)
+  - tests/test_bridge_ack.py (ACK mechanism tests)
+
+===============================================================================
+SECTION 1: CRITICAL EVENT TYPES
+===============================================================================
+
+Reference (04-bridge-communication.md line 52-58):
+    CRITICAL_EVENT_TYPES = {
+        'execution_complete', 'error', 'snapshot_ready',
+        'push_complete', 'push_error',
+    }
+
+Implementation (bridge.py line 144-150):
+    CRITICAL_EVENT_TYPES: ClassVar[set[str]] = {
+        "execution_complete",
+        "error",
+        "snapshot_ready",
+        "push_complete",
+        "push_error",
+    }
+
+Result: ✅ IDENTICAL - All 5 critical event types match exactly
+
+===============================================================================
+SECTION 2: ACK ID GENERATION (Deterministic ackId)
+===============================================================================
+
+Reference (04-bridge-communication.md line 213-218):
+    def _make_ack_id(event):
+        if event.get('messageId'):
+            return f"{event['type']}:{event['messageId']}"
+        return f"{event['type']}:{secrets.token_hex(8)}"
+
+Implementation (bridge.py line 478-490):
+    @staticmethod
+    def _make_ack_id(event: dict[str, Any]) -> str:
+        event_type = event.get("type", "unknown")
+        message_id = event.get("messageId")
+        if message_id:
+            return f"{event_type}:{message_id}"
+        return f"{event_type}:{secrets.token_hex(8)}"
+
+Result: ✅ IDENTICAL - Format, fallback, and token_hex(8) match exactly
+
+-----------------------------------------------------------------------
+ACK ID GENERATION TESTS (test_bridge_ack.py):
+-----------------------------------------------------------------------
+✓ test_deterministic_ack_id_with_message_id:
+  input: {"type": "execution_complete", "messageId": "msg-1"}
+  output: "execution_complete:msg-1"
+✓ test_random_ack_id_without_message_id:
+  input: {"type": "snapshot_ready"}
+  output: starts with "snapshot_ready:" + 16 hex chars
+✓ test_random_ack_ids_are_unique: 10 calls produce 10 unique IDs
+
+===============================================================================
+SECTION 3: _send_event - ACK Attachment & Pending Tracking
+===============================================================================
+
+Reference (04-bridge-communication.md line 192-211):
+    async def _send_event(event):
+        event['sandboxId'] = sandbox_id
+        event['timestamp'] = event.get('timestamp', time.time())
+        is_critical = event['type'] in CRITICAL_EVENT_TYPES
+        if is_critical and 'ackId' not in event:
+            event['ackId'] = _make_ack_id(event)
+        if not ws or ws.state != OPEN:
+            _buffer_event(event)
+            return
+        try:
+            await ws.send(json.dumps(event))
+            if is_critical:
+                pending_acks[event['ackId']] = event
+        except Exception:
+            _buffer_event(event)
+
+Implementation (bridge.py line 400-420):
+    async def _send_event(self, event: dict[str, Any]) -> None:
+        event_type = event.get("type", "unknown")
+        event["sandboxId"] = self.sandbox_id
+        event["timestamp"] = event.get("timestamp", time.time())
+        is_critical = event_type in self.CRITICAL_EVENT_TYPES
+        if is_critical and "ackId" not in event:
+            event["ackId"] = self._make_ack_id(event)
+        if not self.ws or self.ws.state != State.OPEN:
+            self._buffer_event(event)
+            return
+        try:
+            await self.ws.send(json.dumps(event))
+            if is_critical:
+                self._pending_acks[event["ackId"]] = event
+        except Exception as e:
+            self.log.warn("bridge.send_error", event_type=event_type, exc=e)
+            self._buffer_event(event)
+
+Result: ✅ IDENTICAL - Same flow: add sandboxId/timestamp, assign ackId for
+  critical, check WS state, send, track in pending_acks, buffer on failure
+
+Deviation: Added logging on send error (additive, non-breaking)
+
+-----------------------------------------------------------------------
+SEND EVENT TESTS (test_bridge_ack.py):
+-----------------------------------------------------------------------
+✓ test_send_critical_event_attaches_ack_id
+✓ test_send_critical_event_tracked_in_pending_acks
+✓ test_send_non_critical_event_no_ack_id
+✓ test_send_failure_buffers_not_pending
+✓ test_existing_ack_id_not_overwritten
+
+===============================================================================
+SECTION 4: ACK COMMAND HANDLING
+===============================================================================
+
+Reference (04-bridge-communication.md line 256-258, 301-305):
+    DO replies with {type:'ack', ackId} and the bridge drops it from pending_acks.
+
+    elif cmd_type == 'ack':
+        ack_id = cmd.get('ackId')
+        if ack_id in pending_acks:
+            del pending_acks[ack_id]
+
+Implementation (bridge.py line 579-585):
+    elif cmd_type == "ack":
+        ack_id = cmd.get("ackId")
+        if ack_id and ack_id in self._pending_acks:
+            del self._pending_acks[ack_id]
+            self.log.debug("bridge.ack_received", ack_id=ack_id)
+
+Result: ✅ MATCHES - Same delete-from-pending_acks pattern
+  Deviation: Added null-safety check on ack_id (additive, safe)
+
+-----------------------------------------------------------------------
+ACK COMMAND TESTS (test_bridge_ack.py):
+-----------------------------------------------------------------------
+✓ test_ack_command_clears_pending: matching ackId removes from _pending_acks
+✓ test_ack_command_unknown_id_ignored: non-matching ackId does nothing
+✓ test_ack_command_missing_ack_id_ignored: no ackId field does nothing
+
+===============================================================================
+SECTION 5: EVENT BUFFER (FIFO, Capped, Eviction)
+===============================================================================
+
+Reference (04-bridge-communication.md line 220-231):
+    def _buffer_event(event):
+        if len(event_buffer) >= MAX_EVENT_BUFFER_SIZE:
+            for i, buffered in enumerate(event_buffer):
+                if buffered['type'] not in CRITICAL_EVENT_TYPES:
+                    event_buffer.pop(i)
+                    break
+            else:
+                event_buffer.pop(0)
+        event_buffer.append(event)
+
+Implementation (bridge.py line 458-476):
+    def _buffer_event(self, event: dict[str, Any]) -> None:
+        if len(self._event_buffer) >= self.MAX_EVENT_BUFFER_SIZE:
+            evicted = False
+            for i, buffered in enumerate(self._event_buffer):
+                if buffered.get("type") not in self.CRITICAL_EVENT_TYPES:
+                    self._event_buffer.pop(i)
+                    evicted = True
+                    break
+            if not evicted:
+                self._event_buffer.pop(0)
+        self._event_buffer.append(event)
+
+Result: ✅ IDENTICAL - Same eviction strategy: non-critical first, then oldest
+
+-----------------------------------------------------------------------
+EVENT BUFFER TESTS (test_bridge_event_buffer.py):
+-----------------------------------------------------------------------
+✓ test_send_event_buffers_when_ws_none
+✓ test_send_event_buffers_when_ws_not_open
+✓ test_send_event_buffers_on_send_exception
+✓ test_buffer_overflow_evicts_non_critical_first
+✓ test_buffer_overflow_evicts_oldest_critical_if_all_critical
+✓ test_flush_sends_all_and_clears_buffer
+✓ test_flush_stops_on_send_failure
+✓ test_flush_noop_when_buffer_empty
+✓ test_prompt_task_survives_ws_disconnect
+✓ test_prompt_task_cancelled_on_run_exit
+✓ test_execution_complete_buffered_and_flushed
+
+===============================================================================
+SECTION 6: FLUSH ON RECONNECT
+===============================================================================
+
+Reference (04-bridge-communication.md line 236-254):
+    _flush_event_buffer: sends buffered events, adds critical ones to pending_acks
+    _flush_pending_acks: re-sends unACKed events, skips those just flushed
+
+Implementation (bridge.py line 422-522):
+    _flush_event_buffer: ✅ MATCHES - sends buffer, adds critical to pending_acks
+    _flush_pending_acks: ✅ MATCHES - re-sends, skips by ackId set
+
+-----------------------------------------------------------------------
+FLUSH TESTS (test_bridge_ack.py):
+-----------------------------------------------------------------------
+✓ test_flush_pending_acks_resends
+✓ test_flush_pending_acks_noop_when_empty
+✓ test_flush_pending_acks_stops_on_ws_failure
+✓ test_buffer_flush_adds_critical_to_pending_acks
+✓ test_buffer_flush_returns_empty_set_for_non_critical
+✓ test_skip_ack_ids_prevents_double_send
+
+===============================================================================
+SECTION 7: CONNECTION LIFE-CYCLE
+===============================================================================
+
+Reference (04-bridge-communication.md line 126-179):
+    _connect_and_run: connects WS, sends 'ready', flushes buffers, heartbeats
+
+Implementation (bridge.py line 319-383):
+    async def _connect_and_run(self) -> None:
+        ...
+        await self._send_event({
+            "type": "ready",
+            "sandboxId": self.sandbox_id,
+            "opencodeSessionId": self.opencode_session_id,
+        })
+        just_flushed = await self._flush_event_buffer()
+        await self._flush_pending_acks(skip_ack_ids=just_flushed)
+        heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+        ...
+
+Result: ✅ MATCHES - Same connect sequence: ready → flush buffer → flush acks
+  → heartbeat loop → message loop
+
+Reference: HEARTBEAT_INTERVAL = 30.0
+Implementation: HEARTBEAT_INTERVAL = 30.0 ✅
+
+Reference: RECONNECT_BACKOFF_BASE = 2.0, RECONNECT_MAX_DELAY = 60.0
+Implementation: RECONNECT_BACKOFF_BASE = 2.0, RECONNECT_MAX_DELAY = 60.0 ✅
+
+===============================================================================
+SECTION 8: COMMAND HANDLING
+===============================================================================
+
+Reference (04-bridge-communication.md line 265-307):
+    prompt → background task with execution_complete done callback
+    stop → cancel prompt task
+    snapshot → send snapshot_ready event
+    shutdown → cancel prompt task, set shutdown event
+    push → git push with timeout
+    git_sync_complete → set event
+    ack → remove from pending_acks
+
+Implementation (bridge.py line 524-588):
+    prompt: ✅ background task with done callback that emits execution_complete
+    stop: ✅ cancels prompt task
+    snapshot: ✅ sends snapshot_ready event
+    shutdown: ✅ cancels prompt task, sets shutdown_event
+    push: ✅ git push with timeout and error handling
+    git_sync_complete: ✅ sets event
+    ack: ✅ removes from pending_acks
+
+Result: ✅ ALL COMMANDS MATCH REFERENCE
+
+===============================================================================
+SECTION 9: EVENT TRANSFORMATION (SSE → Bridge Events)
+===============================================================================
+
+Reference (04-bridge-communication.md line 384-407) and (05-prompt-event-flow.md):
+    text → { type:'token', content, messageId }
+    tool → { type:'tool_call', tool, args, callId, status, output, messageId }
+    step-finish → { type:'step_finish', cost, tokens, reason, messageId }
+    step-start → { type:'step_start', messageId }
+    execution_complete → { type:'execution_complete', messageId, success[, error] }
+
+Implementation (bridge.py line 697-750, 630-652):
+    text: ✅ token event with content + messageId
+    tool: ✅ tool_call event with tool, args, callId, status, output, messageId
+    step-finish: ✅ step_finish event with cost, tokens, reason, messageId
+    step-start: ✅ step_start event with messageId
+    execution_complete: ✅ with messageId + success + optional error
+
+Result: ✅ ALL EVENT SHAPES MATCH REFERENCE DOCUMENTATION
+
+===============================================================================
+SECTION 10: PUSH EVENTS (CRITICAL, ACKED)
+===============================================================================
+
+Reference (04-bridge-communication.md line 177):
+    emit {type:'push_complete', branchName} OR {type:'push_error', error}
+    (both critical events, ACKed)
+
+Implementation (bridge.py line 1553-1559, 1541-1550):
+    push_complete: ✅ { type: "push_complete", branchName, timestamp }
+    push_error: ✅ { type: "push_error", error, branchName, timestamp }
+
+Both are in CRITICAL_EVENT_TYPES set, so they receive ackId tracking. ✅
+
+===============================================================================
+SECTION 11: HEARTBEAT SHAPE
+===============================================================================
+
+Reference (04-bridge-communication.md line 414-424):
+    { type:'heartbeat', sandboxId, status:'ready', timestamp }
+
+Implementation (bridge.py line 386-398):
+    { "type": "heartbeat", "sandboxId": self.sandbox_id,
+      "status": "ready", "timestamp": time.time() }
+
+Result: ✅ IDENTICAL
+
+===============================================================================
+SECTION 12: FATAL ERROR HANDLING
+===============================================================================
+
+Reference (04-bridge-communication.md line 118-122):
+    HTTP 401/403/404/410 → fatal, exit cleanly, returncode 0
+    Exponential backoff: 2s, 4s, 8s, 16s, 32s, 60s...
+
+Implementation (bridge.py line 298-317, 240-288):
+    _is_fatal_connection_error: ✅ checks 401, 403, 404, 410
+    run() backoff: ✅ min(2^attempts, 60) — matches reference
+
+===============================================================================
+SECTION 13: TYPES.PY - ackId FIELD ANALYSIS
+===============================================================================
+
+types.py EventPydantic models (SandboxEvent, ExecutionCompleteEvent, etc.):
+  - None of these models include an "ackId" field.
+  - ackId is injected at runtime by _send_event using dict manipulation,
+    not through the type system.
+  - This is correct behavior: ackId is a transport-level concern, not
+    part of the application-layer event model.
+
+Result: ✅ CORRECT - No spurious ackId field in type definitions
+
+===============================================================================
+SECTION 14: EXECUTION_COMPLETE GUARANTEES
+===============================================================================
+
+Reference (04-bridge-communication.md):
+  - "Always emit execution_complete (critical event, ACKed)" (line 342-348)
+  - Done callback on prompt task emits execution_complete on cancel/exception (line 277-281)
+
+Implementation:
+  ✓ _handle_prompt: Always sends execution_complete in try block (line 633-640)
+  ✓ _handle_prompt: Sends execution_complete in except block (line 645-652)
+  ✓ handle_task_exception: Sends execution_complete on cancel (line 544-553)
+  ✓ handle_task_exception: Sends execution_complete on exception (line 554-564)
+  ✓ _handle_stop: Cancel triggers done callback → execution_complete (line 1378-1379)
+
+Result: ✅ 4 SEPARATE CODE PATHS GUARANTEE execution_complete DELIVERY
+
+===============================================================================
+SECTION 15: FULL TEST SUITE RESULTS
+===============================================================================
+
+Bridge ACK tests: 17/17 PASSED
+Bridge event buffer tests: 11/11 PASSED
+Bridge stop tests: 7/7 PASSED
+Bridge SSE tests: 37/37 PASSED
+Bridge reconnection tests: 7/7 PASSED
+Bridge push tests: 4/4 PASSED
+Bridge message tracking tests: 17/17 PASSED
+Bridge git identity tests: 6/6 PASSED
++ all other sandbox-runtime tests
+
+Total: 269/269 PASSED (0 failures)
+
+===============================================================================
+SECTION 16: DEVIATIONS SUMMARY
+===============================================================================
+
+FINDING-1 [INFO]: Additional logging added to _send_event on exception
+  - bridge.py emits "bridge.send_error" log when send fails
+  - Additive only, does NOT change protocol behavior
+  - Action: None required
+
+FINDING-2 [INFO]: ack_id null-guard in ACK handler
+  - bridge.py checks `if ack_id and ack_id in self._pending_acks`
+  - Reference checks only `if ack_id in pending_acks`
+  - Safer variant, prevents false match on None key
+  - Action: None required
+
+FINDING-3 [INFO]: types.py does not model ackId in Pydantic events
+  - ackId is injected dynamically by _send_event
+  - Transport concern, correctly excluded from types
+  - Action: None required
+
+FINDING-4 [INFO]: prompt_task done callback uses create_task for async send
+  - Reference shows synchronous _send_event in done callback
+  - Implementation correctly uses asyncio.create_task since done callbacks
+    can't be async
+  - Action: None required
+
+===============================================================================
+CONCLUSION
+===============================================================================
+
+PROTOCOL CONFORMANCE: ✅ FULLY CONFORMANT
+ACK CONTRACT: ✅ VALIDATED
+CRITICAL DRIFT: 0
+
+Summary:
+  - All 5 critical event types match reference exactly
+  - Deterministic ackId generation matches reference exactly
+  - ACK command handling matches reference exactly
+  - Event buffering and eviction strategy matches reference exactly
+  - Flush-on-reconnect semantics match reference exactly
+  - Connection lifecycle matches reference exactly
+  - Command dispatch matches reference exactly
+  - Event transformation shapes match reference exactly
+  - Heartbeat shape matches reference exactly
+  - Fatal error handling matches reference exactly
+  - execution_complete guaranteed via 4 separate code paths
+  - All 269 tests pass
+
+===============================================================================

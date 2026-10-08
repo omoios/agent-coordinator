@@ -1,0 +1,97 @@
+{
+  "generated_at": "2026-06-02",
+  "note": "Status snapshot so a coding agent can be deployed without colliding with in-flight work. Maps active/done/open items to the design directories. boulder.json is STALE (points at multi-tenant-backend-confidence-plan; the real recent work is secrets-and-environments-scoping, Phase 4 + follow-ups #1/#3 + team-threading, all DONE this session, uncommitted).",
+
+  "active_right_now": {
+    "task": "none — the secrets/scope thread (Phase 4 scope model -> access-policy enforcement -> team/env persistence -> team-context threading) is complete and verified. Awaiting next direction.",
+    "status": "idle",
+    "do_not_send_a_coding_agent_here": false
+  },
+
+  "done_this_session_uncommitted": [
+    {
+      "item": "Phase 4 generalized secret scope model: tenant_secret scope tuple (scope_type/scope_id/exclusions), getEffectiveSecrets precedence org->team->repo->environment->user->run, secret_versions + rollback, secret_access_policies, migration 0013_goofy_eternity",
+      "verified": "typecheck clean; adversarial review = ship; full suite green",
+      "files": ["src/db/app-schema.ts", "src/lib/secret-repo.ts", "drizzle/0013_goofy_eternity.sql", "test/secret-scope-model.test.ts", "test/secret-versions.test.ts"]
+    },
+    {
+      "item": "Phase 4 follow-up #1 — access-policy allowlist enforcement (was dead code) wired into getEffectiveSecrets, PER-CAPABILITY (read_metadata policy does not gate use_runtime); spawn threads [user, role, team] principals",
+      "verified": "4 new tests; typecheck clean; full suite green",
+      "files": ["src/lib/secret-repo.ts", "src/do/session-do.ts", "test/secret-access-policy.test.ts"]
+    },
+    {
+      "item": "Phase 4 follow-up #3 — persist team_id + environment_profile_id on the DO session record; thread POST /api/sessions -> /init -> getSession -> spawn fetchTenantSecrets so team/environment-scoped secrets RESOLVE into a run",
+      "verified": "typecheck clean; full suite green; /init INSERT path exercised by tracing.test.ts",
+      "files": ["src/index.ts", "src/do/session-do.ts"]
+    },
+    {
+      "item": "Team-context threading — resolveContext now receives session.activeTeamId at the two requireAuth call sites (index.ts:302 Bearer fast-path, :349 full session) + c.set('teamId'); so c.get('teamId') populates and flows into team-scoped secret resolution. FAIL-CLOSED: a stale activeTeamId 403s the user until they switch/clear the active team.",
+      "verified": "resolveContext team logic unit-tested (test/teams-rbac.test.ts); typecheck clean",
+      "files": ["src/index.ts"]
+    },
+    {
+      "item": "Secret WRITE path for non-org/repo scopes — set() takes scope:{type,id} and upserts on the full scope tuple (fixes a latent org/team same-key collision bug); PUT /api/secrets/:key?scope=team|environment|user&scope_id=<id> validates the id belongs to the org (run-scope rejected). team/environment/user secrets now create + resolve end-to-end.",
+      "verified": "3 new tests (incl. collision-fix); typecheck clean; full suite green (31 files / 328 tests)",
+      "files": ["src/lib/secret-repo.ts", "src/index.ts", "test/secret-write-scopes.test.ts"]
+    }
+  ],
+
+  "design_dir_mapping": {
+    "docs/design/background-agent-platform/": {
+      "04-secrets-byok-litellm/secrets-management.md": "MOSTLY DONE — scope tuple/versions/policies/precedence built (Phase 4); access policies enforced; team/env/user create+resolve end-to-end (write path added). Remaining: external-vault split, lifecycle status column, run-needed-only delivery, MCP env/headers protection.",
+      "04-secrets-byok-litellm/byok-and-litellm.md": "DEFERRED — model-gateway layer (LiteLLM+Bifrost adapters, src/lib/model-gateway/) BUILT but BYOK parked; Phase 5.",
+      "06-environments-and-docker/": "PARTIAL/OPEN — environment_profile entity + CRUD + SDK + page merged (PR#20); env-scoped SECRETS now resolve at spawn, but profiles still have ZERO runtime effect (doSpawn never reads them; no base_image/repo_image_id to Modal); warm repo-images + autodiscovery unbuilt.",
+      "12-data-models/conceptual-schema.md": "PARTIAL — agent_runs/events/approvals, tenant_secret (+scope tuple/versions/policies), environment_profile(_version/_issue), teams/members exist; secret external-vault + run-scope rows not built.",
+      "03-api-keys/key-scopes-and-restrictions.md": "MOSTLY DONE for identity — API-key scopes enforced; team-context threading NOW WIRED (AppContext.teamId populates in prod). Remaining: restrictions_json/limits_json, GitHub-action scopes, ordered safety gate.",
+      "CURRENT-STATE-secrets-scopes-environments.md": "Authoritative fresh audit (verified vs merged code). Read this first; it supersedes the stale README/tracker."
+    },
+    "docs/design/agent-architecture-review/": {
+      "recommended-next-slices.md#slice-6": "LiteLLM gateway + run-scoped virtual keys — BUILT (gateway layer) but BYOK DEFERRED.",
+      "recommended-next-slices.md#slice-7": "SandboxProvider adapter interface — NOT started (open).",
+      "recommended-next-slices.md#slice-1": "GitHub org->repo entitlement gate — DONE (shadow mode; ENTITLEMENT_ENFORCE toggles).",
+      "recommended-next-slices.md#slice-2": "debug-action prod gate + secret-mutation audit — DONE.",
+      "recommended-next-slices.md#slice-4": "Durable run record + event sink — DONE (agent_runs/events).",
+      "gaps-and-risks.md / _agent-notes/4-security.md": "Reference for the secrets/scope hardening; not independently re-verified in this snapshot."
+    }
+  },
+
+  "open_good_for_a_coding_agent": [
+    {
+      "item": "Secret lifecycle status column (active/disabled/revoked) — small slice of the versions design; disable/revoke without delete",
+      "size": "small",
+      "collides_with_active": "NONE (active is idle) — touches src/db/app-schema.ts + src/lib/secret-repo.ts reads",
+      "refs": ["docs/design/secrets-and-environments/target-architecture.md", "CURRENT-STATE recommended step 4"]
+    },
+    {
+      "item": "Environments runtime effect: have doSpawn read the session's environment_profile and thread base_image/repo_image_id to Modal; build warm repo-images + autodiscovery (gap-analysis Phase 2.1/2.2)",
+      "size": "large",
+      "collides_with_active": "NONE — independent of secret-repo; touches session-do spawn + Modal infra",
+      "refs": ["docs/design/background-agent-platform/06-environments-and-docker/", "docs/design/environments-implementation-plan.md"]
+    },
+    {
+      "item": "RBAC requireCapability on session/run/key/audit routes (only secret + environment routes gated today)",
+      "size": "medium",
+      "collides_with_active": "LOW — touches src/index.ts route gates",
+      "refs": ["docs/design/background-agent-platform/10-security/permission-model.md"]
+    },
+    {
+      "item": "SandboxProvider adapter interface (Slice 7) — abstract the Modal-hardwired spawn path",
+      "size": "large",
+      "collides_with_active": "MEDIUM — refactors doSpawn",
+      "refs": ["docs/design/agent-architecture-review/recommended-next-slices.md"]
+    }
+  ],
+
+  "product_decisions_pending": [
+    "secret:use_runtime is owner-only (admin/member-initiated runs inject ZERO tenant secrets, fail-closed) — src/lib/permissions.ts:39. Flip use_runtime onto the admin role if admins should run agents with secrets.",
+    "Team-context threading is fail-closed on a STALE session.activeTeamId (403s the user until they switch/clear the active team). Confirm Better Auth clears activeTeamId on team deletion, or add a softer fallback if lockouts are a concern."
+  ],
+
+  "stale_files_needing_update": [
+    ".sisyphus/boulder.json — active_plan points at multi-tenant-backend-confidence-plan; should be secrets-and-environments-scoping-plan with Phase 4 + follow-ups complete",
+    ".sisyphus/plans/secrets-and-environments-scoping-plan.md — shows 0/41 checkboxes; Phases 1-4 + follow-ups are done, none ticked",
+    "docs/design/secrets-and-environments/README.md — says 'teams disabled' and 'no code changed yet'; both false since PR#20 merged + this session's work"
+  ],
+
+  "caveat": "agent-architecture-review/ mappings are inferred from recommended-next-slices.md headers + known build state, not a full re-read of every note file; treat as a pointer, not authoritative. Nothing is committed — all changes are in the working tree."
+}

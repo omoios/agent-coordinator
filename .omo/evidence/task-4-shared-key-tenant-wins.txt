@@ -1,0 +1,44 @@
+Task 4: Shared llm-secrets no longer overrides tenant provider keys
+====================================================================
+Date: 2026-05-31
+Verified by: pytest (121 passed), ruff (clean)
+
+## Changes Made
+
+### 1. src/app.py — llm_secrets required_keys relaxed
+- Changed `required_keys=["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]` → `required_keys=[]`
+- The Modal secret still exists and can hold non-provider keys or fallback values
+- Provider keys are tenant-specific and come via user_env_vars from D1
+
+### 2. src/sandbox/manager.py — Fallback mechanism + removed unconditional secrets injection
+- Added `PROVIDER_FALLBACK_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]` constant
+- Added `_inject_fallback_secrets(env_vars)` static method:
+  - Checks each fallback key against current env_vars (tenant keys already populated)
+  - Only injects from os.environ (Modal function-level secrets) if key is MISSING
+  - Logs `secrets.fallback_used` with key name for auditability
+- Changed `create_sandbox()`:
+  - Added `_inject_fallback_secrets(env_vars)` call after user_env_vars + system vars merge
+  - Changed `secrets=[llm_secrets]` → `secrets=[]` in Sandbox.create()
+  - Tenant keys from user_env_vars win over shared fallback
+- Changed `restore_from_snapshot()`:
+  - Same pattern: `_inject_fallback_secrets(env_vars)` + `secrets=[]`
+- Removed unused `llm_secrets` import from manager.py
+
+### 3. src/web_api.py — llm_secrets bound to function endpoints
+- Added `llm_secrets` to imports
+- Added `llm_secrets` to `api_create_sandbox` function decorator secrets list
+- Added `llm_secrets` to `api_restore_sandbox` function decorator secrets list
+- This ensures `_inject_fallback_secrets` can read shared keys via os.environ
+- Warm sandbox path (create_sandbox with no user_env_vars) unaffected:
+  fallback injects shared keys as before; no behavior change
+
+## Verification
+- Tests: 121/121 passed
+- Lint: ruff clean on all changed files
+- Warm path test: existing tests confirm env vars populated correctly without user_env_vars
+
+## Resolution
+Modal's `secrets` parameter injects at infrastructure level and would shadow
+`env` with the same key name. By removing `secrets=[llm_secrets]` and instead
+reading shared keys via os.environ + explicit fallback check, tenant-owned
+keys always win and the fallback is opt-in (only when key absent from tenant).

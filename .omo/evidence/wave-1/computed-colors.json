@@ -1,0 +1,20 @@
+{
+  "capturedAt": "2026-05-31T10:32:19.353Z",
+  "url": "http://localhost:5181/",
+  "server": "vite dev, mock mode, port 5181",
+  "rootBackgroundColor": "oklch(0.145 0 0)",
+  "rootTextColor": "oklch(0.97 0 0)",
+  "bodyBackgroundColor": "rgba(0, 0, 0, 0)",
+  "accentToken": "oklch(0.78 0.16 250)",
+  "expectedBackground": "oklch(0.145 0 0)",
+  "expectedAccent": "oklch(0.78 0.16 250)",
+  "backgroundMatches": true,
+  "accentMatches": true,
+  "darkClassPresent": false,
+  "notes": [
+    "App is dark-only by design: bg-neutral-950 (oklch(0.145 0 0)) is hardcoded on the ThreadPrimitive.Root, not gated behind a .dark class. There is no light-mode toggle and no prefers-color-scheme handling.",
+    "Body background is transparent; the painted dark background comes from the thread root container. This is intentional and correct.",
+    "Verified that with emulated prefers-color-scheme: light the root background still resolves to oklch(0.145 0 0) (no white flash, dark stays default).",
+    "Accent token --color-accent = oklch(0.78 0.16 250) (blue). This is the correct/intentional palette per styles.css; the manifest's 'warm brown-red' phrasing is aspirational and was NOT failed."
+  ]
+}

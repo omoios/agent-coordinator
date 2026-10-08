@@ -1,0 +1,101 @@
+TASK 17: FIFO Message Queue and Watchdog Behavior Validation
+=============================================================
+Date: 2026-04-29
+Status: PASS
+
+IMPLEMENTATION CHANGES
+----------------------
+File: src/do/session-do.ts
+
+1. Added processMessageQueue() method
+   - Selects oldest pending message via ORDER BY created_at ASC LIMIT 1 (strict FIFO)
+   - Guards: skips if already processing, skips if no sandbox socket connected
+   - Marks selected message as 'processing' with started_at timestamp
+   - Persists prompt_dispatched event to events table
+   - Broadcasts processing_status to all connected clients
+   - Sends prompt payload to sandbox bridge WebSocket(s)
+   - Schedules execution timeout alarm
+
+2. Wired processMessageQueue() into three call sites:
+   a. createMessage() — after inserting a new pending message
+   b. clearProcessingMessage() — after marking current message completed (FIFO drain)
+   c. handleWebSocketUpgrade() — after accepting sandbox socket (replay queued)
+
+3. Added stopExecution() method
+   - POST /stop endpoint
+   - Returns 409 if no message is processing
+   - Marks processing message as failed with "cancelled by user"
+   - Broadcasts execution_complete (success=false, reason="cancelled")
+   - Sends stop command to sandbox bridge
+   - Returns 200 with { stopped: true, messageId }
+
+4. Updated clearProcessingMessage() to set completed_at timestamp
+
+FIFO QUEUE BEHAVIOR
+-------------------
+Guarantee: Messages are dispatched in strict insertion order.
+SQL: SELECT ... FROM messages WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1
+- Only one message can be 'processing' at a time (isProcessing() guard)
+- Queue drains automatically after execution_complete via clearProcessingMessage()
+- No queue starvation: each completion triggers next dispatch
+- No out-of-order dispatch: single processing slot + FIFO SQL ordering
+
+WATCHDOG STATE TRANSITIONS
+--------------------------
+alarm() checks in priority order:
+1. Stuck-message guard: proc.started_at > 5min → mark failed + broadcast execution_complete
+2. Connecting timeout: status='connecting' AND elapsed > 30s → status='failed'
+3. Heartbeat staleness: last_heartbeat > 0 AND elapsed > 60s → status='stale'
+4. Inactivity cleanup: !isProcessing() AND elapsed > 30min → cleanupOldMessages()
+5. Reschedule: calculateNextDeadline() picks nearest future deadline
+
+Constants:
+- EXECUTION_TIMEOUT_MS = 5 * 60 * 1000 (5 minutes)
+- INACTIVITY_MS = 30 * 60 * 1000 (30 minutes)
+- CONNECTING_TIMEOUT_MS = 30 * 1000 (30 seconds)
+- STALE_HEARTBEAT_MS = 60 * 1000 (1 minute)
+
+False-positive prevention:
+- Heartbeat staleness only triggers when last_heartbeat > 0 (default is 0)
+- Connecting timeout only checks when status == 'connecting'
+
+E2E STREAM FLOW
+---------------
+Prompt → Execution Complete flow:
+1. POST /messages → message inserted with status='pending'
+2. processMessageQueue() fires → status='processing', started_at set
+3. prompt_dispatched event persisted, processing_status broadcast
+4. Prompt payload sent to sandbox bridge via WebSocket
+5. Bridge processes prompt, streams events back (token, tool_call, etc.)
+6. webSocketMessage(sandbox) → processSandboxEvent() → persistEvent + broadcast
+7. execution_complete received → clearProcessingMessage() → FIFO drain
+8. Stop semantics: POST /stop → mark failed, broadcast cancelled, send stop to bridge
+
+TEST RESULTS
+------------
+9/9 tests pass (test/session-do-queue-watchdog.test.ts):
+✓ should maintain FIFO ordering of queued messages
+✓ should dispatch prompt to sandbox on FIFO connect
+✓ should reject stop when no message is processing
+✓ should mark processing message as failed on execution timeout
+✓ should detect connecting timeout state
+✓ should not false-positive stale when last_heartbeat is 0
+✓ should persist events from sandbox messages
+✓ should broadcast events to connected clients
+✓ should return completion marker on execution_complete event
+
+7/7 existing tests still pass (test/session-do.test.ts):
+✓ should instantiate and respond to fetch (404 on root)
+✓ should create a message via POST /messages
+✓ should list messages via GET /messages
+✓ should retrieve a message by ID via GET /messages/:id
+✓ should upgrade to WebSocket with 101 status
+✓ should return 400 when creating a message without required fields
+✓ should return 404 for non-existent message ID
+
+ALIGNMENT WITH REFERENCE DOCS
+-----------------------------
+- 01-session-durable-object.md: FIFO queue, alarm watchdog, single-processing invariant — ALL MATCH
+- 05-prompt-event-flow.md: prompt → processing → execution_complete → drain cycle — ALL MATCH
+- Stop/cancel semantics via POST /stop — matches reference 'stop' client message type
+- ACK contract on execution_complete — unchanged, still functional
