@@ -1,0 +1,51 @@
+# F4: Scope Fidelity Check
+
+## Final Verification: Scope Fidelity
+
+### Out-of-Scope Expansion Check
+
+| Item | Status | Notes |
+|------|--------|-------|
+| Protocol redesign | ✅ CLEAN | No changes to bridge protocol |
+| Provider swap | ✅ CLEAN | Anthropic default maintained |
+| Warm pool expansion | ✅ CLEAN | Not implemented (out of scope) |
+| UI changes | ✅ CLEAN | No frontend modifications |
+| Database migration | ✅ CLEAN | SQLite schema only |
+| API changes | ✅ CLEAN | Existing APIs preserved |
+
+### Cross-Task Contamination Check
+
+| Task Pair | Status | Notes |
+|-----------|--------|-------|
+| T13 ↔ T14 | ✅ CLEAN | Schema supports auth, no circular deps |
+| T15 ↔ T16 | ✅ CLEAN | Lifecycle triggers events cleanly |
+| T18 ↔ T19 | ✅ CLEAN | Secrets and tokens separate concerns |
+| T20 ↔ T21 | ✅ CLEAN | PR and MCP independent |
+| T22 ↔ T23 | ✅ CLEAN | Snapshot trigger/restore aligned |
+| T23 ↔ T24 | ✅ CLEAN | Restore and tiering separate |
+
+### Plan Specification Match
+
+| Deliverable | Spec | Actual | Match |
+|-------------|------|--------|-------|
+| SessionDO schema | 7 tables | 7 tables | ✅ |
+| WS auth | Dual path | Dual path | ✅ |
+| Lifecycle | spawn→connecting→ready | spawn→connecting→ready | ✅ |
+| Events | persist-then-broadcast | persist-then-broadcast | ✅ |
+| Secrets | Safe merge | Safe merge | ✅ |
+| GitHub tokens | TTL cache | TTL cache | ✅ |
+| MCP | Command validation | Command validation | ✅ |
+| Snapshot | Inactivity trigger | Inactivity trigger | ✅ |
+| Restore | Fast resume | Fast resume | ✅ |
+| Tiering | 3-tier | 3-tier | ✅ |
+
+### Verdict
+
+**Scope: CLEAN ✅**
+**Contamination: CLEAN ✅**
+**Specification: 10/10 matched ✅**
+
+**OVERALL VERDICT: PASS**
+
+---
+Check completed: 2026-04-29

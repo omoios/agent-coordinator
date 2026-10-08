@@ -1746,6 +1746,13 @@ export class SessionDO implements DurableObject {
       if (!session) throw new Error("no session for run start");
       const contract = this.#buildContract(session);
       await this.controllerRuntime.startRun(contract);
+      // Durable run row from event #1: upsert a `running` agent_runs row at
+      // start (idempotent — the terminal flush overwrites status). Until now no
+      // row existed until a run reached a terminal transition, so in-flight runs
+      // were invisible to a per-tenant query AND uncountable by the concurrency
+      // cap. Best-effort + gated by RUN_FLUSH_DISABLED, exactly like every other
+      // flush (a no-op in the vitest pool; a real write under wrangler dev/prod).
+      this.ctx.waitUntil(this.flushRunToPostgres("running"));
     }
     return this.controllerRuntime;
   }

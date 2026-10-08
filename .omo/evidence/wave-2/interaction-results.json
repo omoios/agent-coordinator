@@ -1,0 +1,30 @@
+{
+  "wave": 2,
+  "mode": "mock",
+  "port": 5182,
+  "session": "wave2",
+  "gate": "PASS",
+  "criteria": {
+    "C1_send_starts_generation": { "status": "pass", "notes": "User message appears, composer clears, Cancel button + typing dots show, Send disabled." },
+    "C2_streaming_incremental": { "status": "pass", "notes": "2 distinct states: empty-running placeholder (t=0..720ms, dots visible) -> complete full text (t>=780ms). Mock runtime (useChatRuntime) replaces text atomically after wait(800); no token-by-token growth. mock-adapter.ts tokenDelayMs path is NOT the runtime used by the page." },
+    "C3_completes_cleanly": { "status": "partial", "notes": "Loading indicator (dots) disappears on completion. Action buttons (copy/download/refresh) do NOT appear -- AssistantBubble renders only MessagePrimitive.Parts with no action bar. Not a regression; action bar is not implemented in current components." },
+    "C4_cancel_stops_generation": { "status": "pass", "notes": "BUG FOUND AND FIXED: onNew mock path ignored abort and wrote the response ~800ms after cancel. Fixed by adding abort-token check after wait(800) mirroring replayDemo. After fix: cancelled response no longer lands, no error." },
+    "C5_cancel_ui_resets": { "status": "pass", "notes": "After cancel: dots gone, Cancel gone, Send button present, composer enabled+focusable, no dangling spinner." },
+    "C6a_double_send_instant_50ms": { "status": "pass", "notes": "First click fires; second click (50ms later) finds no enabled Send (replaced by Cancel via AuiIf isRunning). Exactly 1 user bubble." },
+    "C6b_double_send_delayed_200ms": { "status": "pass", "notes": "First click fires; second click (200ms later) finds no enabled Send during the running window. Exactly 1 user bubble." },
+    "C7_empty_submit_blocked": { "status": "pass", "notes": "Empty composer -> Send disabled. Click no-ops (0->0 bubbles). Composer stays focused. No error." },
+    "C8_scroll_to_bottom_on_new_message": { "status": "pass", "notes": "Scrolled to top, sent message -> viewport auto-scrolled to bottom (scrollTop 0 -> maxScroll 1462). Scroll button also re-disabled at bottom." },
+    "C9_scroll_to_bottom_button_works": { "status": "pass", "notes": "At bottom button is disabled; scroll up enables it; clicking returns viewport to bottom (scrollTop -> max, atBottom true)." },
+    "C10_multiple_consecutive_sends": { "status": "pass", "notes": "3 sequential sends -> 3 user bubbles + 3 assistant responses, monotonic, no corruption." }
+  },
+  "streaming_intermediate_states": 2,
+  "double_send": { "instant_50ms": "single message", "delayed_200ms": "single message" },
+  "cancel_state": "stable; composer re-enabled; no dangling spinner; response no longer lands after fix",
+  "vitest": { "files": 25, "tests": 163, "passed": 163, "failed": 0, "note": "baseline was 128; sibling Wave 3 added tests; suite fully green" },
+  "console_errors": "none (excluding react-devtools info)",
+  "fix_applied": {
+    "file": "packages/chat/src/lib/chat-runtime-store.ts",
+    "function": "onNew (mock branch)",
+    "change": "Added abort-token capture before send and abort check after wait(800) so a cancelled mock generation does not write its result."
+  }
+}

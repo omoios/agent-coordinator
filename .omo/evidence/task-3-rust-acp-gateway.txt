@@ -1,0 +1,28 @@
+   Compiling rust-acp-gateway v0.1.0 (/Users/kevinhill/Coding/Projects/rust-acp-gateway)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.53s
+     Running tests/core_services.rs (/Users/kevinhill/.cargo/build-cache/debug/deps/core_services-a4068fb84f885d34)
+
+running 20 tests
+test queue_capacity_zero_rejects_everything ... ok
+test queue_complete_with_wrong_id_is_no_op ... ok
+test event_bus_publish_to_nonexistent_session_is_no_op ... ok
+test event_bus_remove_drops_channel_and_silences_publish ... ok
+test event_bus_subscribe_creates_channel_on_first_call ... ok
+test event_bus_fans_out_to_multiple_subscribers ... ok
+test queue_dequeue_on_empty_returns_none ... ok
+test event_bus_resubscribe_after_remove_allocates_fresh_channel ... ok
+test queue_enqueue_assigns_unique_ids_and_starts_pending ... ok
+test queue_fail_clears_processing_slot ... ok
+test queue_fifo_order_and_at_most_one_processing_invariant ... ok
+test session_create_generates_unique_ids_and_ready_status ... ok
+test queue_rejects_beyond_capacity ... ok
+test session_close_is_terminal ... ok
+test session_get_returns_none_for_unknown_id ... ok
+test session_manager_is_clone_and_shares_state ... ok
+test session_set_processing_rejects_already_processing ... ok
+test session_transitions_on_unknown_id_return_not_found ... ok
+test session_transitions_ready_processing_ready ... ok
+test event_bus_publish_with_no_subscribers_is_silently_dropped ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+

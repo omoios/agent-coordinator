@@ -1,0 +1,38 @@
+Bare Model Rejection Verification
+===================================
+Date: 2026-05-31
+
+ENTRYPOINT (entrypoint.py lines 653-670)
+=========================================
+When model lacks "/" prefix:
+1. Logs warning: "opencode.bare_model" with the bare model name
+2. Sets canonical_model = None
+3. OpenCode config does NOT receive a model key
+4. OpenCode falls back to its own built-in default
+
+Evidence from test_codex_auth_plugin_setup.py log output:
+  {"event": "openai_oauth.skip", "reason": "model is not OpenAI/Codex"}
+  → Correctly skipped OAuth setup for non-openai/ model
+
+BRIDGE (bridge.py lines 876-887)
+=================================
+When model lacks "/" prefix:
+1. Logs warning: "bridge.model_missing_provider" with the model name
+2. provider_id set to "unknown" (NOT "anthropic")
+3. model_id set to the bare model string
+4. Request proceeds with providerID="unknown" in model spec
+
+Test verification:
+  test_with_model_bare_form: model="claude-haiku-4-5" → providerID="unknown", modelID="claude-haiku-4-5"
+  test_bare_model_logs_unknown: model="my-custom-model" → providerID="unknown", modelID="my-custom-model"
+
+OAUTH GATE (entrypoint.py lines 696-705)
+=========================================
+uses_openai = canonical_model is not None and canonical_model.startswith("openai/")
+
+Only activates when:
+1. canonical_model is NOT None (i.e., model had "/" prefix)
+2. canonical_model starts with "openai/"
+
+Bare models → canonical_model=None → uses_openai=False → OAuth never activates
+Non-openai/ qualified models → uses_openai=False → OAuth never activates

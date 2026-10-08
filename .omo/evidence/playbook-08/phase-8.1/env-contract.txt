@@ -1,0 +1,263 @@
+================================================================================
+ENV CONTRACT — Control Plane (Cloudflare Worker) ↔ Modal Infra (Data Plane)
+================================================================================
+Task: T6 — Wire Modal secret/env contract for control plane + infra
+Date: 2026-04-29
+Status: DEFINED
+================================================================================
+
+1. SHARED INTERNAL AUTH SECRET CONTRACT
+================================================================================
+
+The control plane and data plane share TWO secrets for bidirectional auth:
+
+  ┌──────────────────────────┐          ┌──────────────────────────┐
+  │  Control Plane (Worker)  │          │  Data Plane (Modal)      │
+  │                          │          │                          │
+  │  MODAL_API_SECRET  ──────┼── HMAC ──┼──▶ verify_internal_token │
+  │                          │  header  │                          │
+  │  INTERNAL_CALLBACK_      │          │                          │
+  │  SECRET ◄────────────────┼── HMAC ──┼── generate_internal_token│
+  │                          │  header  │                          │
+  └──────────────────────────┘          └──────────────────────────┘
+
+  MODAL_API_SECRET:
+    - Direction: Control Plane → Modal (inbound to Modal)
+    - Purpose: Control plane signs outbound requests to Modal Web API
+    - Mechanism: HMAC token in Authorization header
+    - Verification: Modal web_api.py calls verify_internal_token(authorization)
+    - Modal Secret Group: "internal-api" (required_key)
+    - Worker Binding: CF Worker secret (wrangler secret put MODAL_API_SECRET)
+
+  INTERNAL_CALLBACK_SECRET:
+    - Direction: Modal → Control Plane (outbound from Modal)
+    - Purpose: Modal signs callbacks to control plane (e.g., build results)
+    - Mechanism: HMAC token in Authorization header on POST callbacks
+    - Verification: Control plane verifies HMAC on incoming Modal callbacks
+    - Modal Secret Group: "internal-api" (required_key)
+    - Worker Binding: CF Worker secret (wrangler secret put INTERNAL_CALLBACK_SECRET)
+
+  CRITICAL: Both secrets MUST have the same value on both sides.
+  Generate once, set in both platforms:
+    openssl rand -hex 32
+    → Set in Modal:  modal secret create internal-api \
+                       MODAL_API_SECRET="<value>" \
+                       INTERNAL_CALLBACK_SECRET="<value>"
+    → Set in Worker: wrangler secret put MODAL_API_SECRET
+                     wrangler secret put INTERNAL_CALLBACK_SECRET
+
+================================================================================
+
+2. WORKER (CONTROL PLANE) — ENV VARIABLE CONTRACT
+================================================================================
+
+Source of truth: src/env.ts, worker-configuration.d.ts
+
+Current bindings (existing auth/auth stack):
+  ┌──────────────────────────┬───────────────┬──────────────────────────────┐
+  │ Variable                 │ Type          │ Purpose                      │
+  ├──────────────────────────┼───────────────┼──────────────────────────────┤
+  │ DB                       │ D1Database    │ Cloudflare D1 database       │
+  │ SESSION_DO               │ DurableObject │ Session Durable Object ns    │
+  │ ENVIRONMENT              │ string        │ Deployment env label         │
+  │ BETTER_AUTH_SECRET       │ string        │ Better Auth session signing  │
+  │ BETTER_AUTH_URL          │ string        │ Public origin URL            │
+  │ RESEND_API_KEY           │ string        │ Email delivery API key       │
+  │ GITHUB_CLIENT_ID         │ string        │ GitHub OAuth client ID       │
+  │ GITHUB_CLIENT_SECRET     │ string        │ GitHub OAuth client secret   │
+  └──────────────────────────┴───────────────┴──────────────────────────────┘
+
+NEW bindings required for Modal integration (NOT yet in src/env.ts):
+  ┌──────────────────────────┬───────────────┬──────────────────────────────┐
+  │ Variable                 │ Type          │ Purpose                      │
+  ├──────────────────────────┼───────────────┼──────────────────────────────┤
+  │ MODAL_API_SECRET         │ string        │ Sign requests TO Modal       │
+  │ INTERNAL_CALLBACK_SECRET │ string        │ Verify requests FROM Modal   │
+  │ MODAL_WORKSPACE          │ string        │ Modal workspace name for URL │
+  └──────────────────────────┴───────────────┴──────────────────────────────┘
+
+  MODAL_WORKSPACE:
+    - Used to construct Modal endpoint URLs
+    - Pattern: https://{MODAL_WORKSPACE}--agent-coordinator-api-{endpoint}.modal.run
+    - NOT a secret — but must be set consistently
+    - Set via wrangler secret put MODAL_WORKSPACE (or as env var)
+
+  Secret setting (Worker):
+    wrangler secret put MODAL_API_SECRET
+    wrangler secret put INTERNAL_CALLBACK_SECRET
+    wrangler secret put MODAL_WORKSPACE
+
+================================================================================
+
+3. MODAL INFRA (DATA PLANE) — SECRET/ENV CONTRACT
+================================================================================
+
+Source of truth: packages/modal-infra/src/app.py
+
+Modal Secret Groups:
+  ┌─────────────────────┬─────────────────────────────────────────────────────┐
+  │ Secret Group Name   │ Keys                                                 │
+  ├─────────────────────┼─────────────────────────────────────────────────────┤
+  │ llm-api-keys        │ ANTHROPIC_API_KEY (required)                        │
+  ├─────────────────────┼─────────────────────────────────────────────────────┤
+  │ github-app          │ GITHUB_APP_ID (required)                            │
+  │                     │ GITHUB_APP_PRIVATE_KEY (required)                   │
+  │                     │ GITHUB_APP_INSTALLATION_ID (required)               │
+  ├─────────────────────┼─────────────────────────────────────────────────────┤
+  │ internal-api        │ MODAL_API_SECRET (required)                         │
+  │                     │ INTERNAL_CALLBACK_SECRET (required)                  │
+  │                     │ ALLOWED_CONTROL_PLANE_HOSTS (optional)              │
+  │                     │ SCM_PROVIDER (optional, default="github")           │
+  │                     │ GITLAB_ACCESS_TOKEN (optional, if SCM_PROVIDER=gitlab)│
+  └─────────────────────┴─────────────────────────────────────────────────────┘
+
+Key purposes:
+  ┌──────────────────────────┬──────────────┬─────────────────────────────────┐
+  │ Variable                 │ Secret Group │ Purpose                         │
+  ├──────────────────────────┼──────────────┼─────────────────────────────────┤
+  │ ANTHROPIC_API_KEY        │ llm-api-keys │ Claude API key for sandboxes   │
+  │ GITHUB_APP_ID            │ github-app   │ GitHub App identity             │
+  │ GITHUB_APP_PRIVATE_KEY   │ github-app   │ GitHub App auth (PKCS#8 PEM)   │
+  │ GITHUB_APP_INSTALLATION_ID│ github-app  │ Installation for token gen     │
+  │ MODAL_API_SECRET         │ internal-api │ Verify inbound CP requests      │
+  │ INTERNAL_CALLBACK_SECRET │ internal-api │ Sign outbound CP callbacks     │
+  │ ALLOWED_CONTROL_PLANE_   │ internal-api │ SSRF protection — comma list   │
+  │ HOSTS                    │              │ of allowed callback hosts       │
+  │ SCM_PROVIDER             │ internal-api │ "github" or "gitlab"           │
+  │ GITLAB_ACCESS_TOKEN      │ internal-api │ GitLab PAT (if gitlab provider)│
+  └──────────────────────────┴──────────────┴─────────────────────────────────┘
+
+Secret setting (Modal CLI):
+  modal secret create llm-api-keys \
+    ANTHROPIC_API_KEY="<value>"
+
+  modal secret create github-app \
+    GITHUB_APP_ID="<value>" \
+    GITHUB_APP_PRIVATE_KEY="$(cat private-key-pkcs8.pem)" \
+    GITHUB_APP_INSTALLATION_ID="<value>"
+
+  modal secret create internal-api \
+    MODAL_API_SECRET="<same-as-worker>" \
+    INTERNAL_CALLBACK_SECRET="<same-as-worker>" \
+    ALLOWED_CONTROL_PLANE_HOSTS="<worker-host>"
+
+================================================================================
+
+4. SANDBOX RUNTIME ENV VARS (injected per-sandbox)
+================================================================================
+
+Source: packages/modal-infra/src/sandbox/manager.py, docs/references/02-data-plane-spawn.md
+
+These are set per-sandbox by SandboxManager, NOT via Modal secrets:
+
+  ┌──────────────────────────┬────────────────────────────────────────────────┐
+  │ Variable                 │ Purpose                                       │
+  ├──────────────────────────┼────────────────────────────────────────────────┤
+  │ SANDBOX_ID              │ Pre-allocated sandbox ID from control plane    │
+  │ CONTROL_PLANE_URL       │ WebSocket backconnect target                   │
+  │ SANDBOX_AUTH_TOKEN      │ One-shot bearer token (hashed by DO)           │
+  │ REPO_OWNER              │ GitHub org/owner                               │
+  │ REPO_NAME               │ Repository name                               │
+  │ PYTHONUNBUFFERED        │ Force unbuffered Python output                 │
+  │ CODE_SERVER_PASSWORD    │ Per-sandbox random password (if enabled)       │
+  │ SESSION_CONFIG          │ JSON-encoded session configuration             │
+  │ FROM_REPO_IMAGE         │ "true" if booting from pre-built image         │
+  │ REPO_IMAGE_SHA          │ Base SHA of the repo image                     │
+  │ RESTORED_FROM_SNAPSHOT  │ "true" if restoring from snapshot              │
+  │ TERMINAL_ENABLED        │ "true" if ttyd terminal is enabled             │
+  └──────────────────────────┴────────────────────────────────────────────────┘
+
+  User env vars (AES-GCM encrypted in D1, decrypted at spawn time) are
+  merged FIRST, then system vars override — preventing credential shadowing.
+
+================================================================================
+
+5. AUTH FLOW SUMMARY
+================================================================================
+
+  Control Plane → Modal Web API:
+    1. CP generates HMAC token using MODAL_API_SECRET
+    2. Sends as Authorization: Bearer <token> header
+    3. Modal verify_internal_token() validates HMAC
+    4. Modal also validates control_plane_url against ALLOWED_CONTROL_PLANE_HOSTS
+
+  Modal → Control Plane (callbacks):
+    1. Modal generates HMAC token using INTERNAL_CALLBACK_SECRET
+    2. Sends as Authorization: Bearer <token> header
+    3. CP validates HMAC against INTERNAL_CALLBACK_SECRET
+
+  Sandbox → Control Plane (WebSocket):
+    1. CP pre-generates sandbox_auth_token, stores SHA-256 hash in D1
+    2. Token injected as env var in sandbox
+    3. Bridge sends token via X-Sandbox-ID + Bearer auth on WSS connect
+    4. CP compares hash — never compares plaintext
+
+================================================================================
+
+6. EXISTING SECRET MAPPING
+================================================================================
+
+  ┌────────────────────────┬──────────────────────────────────────────────────┐
+  │ Secret Name            │ Purpose & Location                              │
+  ├────────────────────────┼──────────────────────────────────────────────────┤
+  │ cds-api (CF Worker)    │ Pre-existing Worker secret (currently unused by  │
+  │                        │ Modal integration — may be legacy or for CDS    │
+  │                        │ API access. NOT part of Modal auth contract.     │
+  ├────────────────────────┼──────────────────────────────────────────────────┤
+  │ github-app (Modal)     │ GitHub App credentials for git clone/push in    │
+  │                        │ sandboxes. Separate from GITHUB_CLIENT_ID/SECRET │
+  │                        │ which is for OAuth login on the control plane.  │
+  ├────────────────────────┼──────────────────────────────────────────────────┤
+  │ alternative-llms       │ Referenced in task context but not yet defined  │
+  │                        │ in any source. Future: additional LLM provider  │
+  │                        │ keys in llm-api-keys secret group.              │
+  └────────────────────────┴──────────────────────────────────────────────────┘
+
+================================================================================
+
+7. SECRET LEAKAGE SCAN RESULTS
+================================================================================
+
+  Scanned files:
+    - src/env.ts: NO secret values (type definitions only)
+    - worker-configuration.d.ts: NO secret values (auto-generated types)
+    - packages/modal-infra/src/app.py: NO secret values (references env vars)
+    - packages/modal-infra/src/web_api.py: NO secret values (references via secret groups)
+    - packages/modal-infra/src/auth/__init__.py: NO secret values (re-exports functions)
+    - packages/modal-infra/src/sandbox/manager.py: NO secret values (reads from env)
+    - packages/modal-infra/src/scheduler/image_builder.py: NO secret values (reads from env)
+    - packages/modal-infra/.env.example: NO secret values (empty placeholders)
+
+  RESULT: CLEAN — no plaintext secret values found in any source files.
+
+================================================================================
+
+8. ACTION ITEMS FOR WORKER INTEGRATION
+================================================================================
+
+  To complete the wiring (blocked tasks T8, T10, T18):
+
+  1. Add to src/env.ts:
+     MODAL_API_SECRET: string;
+     INTERNAL_CALLBACK_SECRET: string;
+     MODAL_WORKSPACE: string;
+
+  2. Run `wrangler types` to regenerate worker-configuration.d.ts
+
+  3. Set CF Worker secrets:
+     wrangler secret put MODAL_API_SECRET
+     wrangler secret put INTERNAL_CALLBACK_SECRET
+     wrangler secret put MODAL_WORKSPACE
+
+  4. Set Modal secrets (if not already):
+     modal secret create internal-api \
+       MODAL_API_SECRET="<value>" \
+       INTERNAL_CALLBACK_SECRET="<value>" \
+       ALLOWED_CONTROL_PLANE_HOSTS="<control-plane-url-host>"
+
+  5. Build Modal API URL pattern in Worker code:
+     https://{MODAL_WORKSPACE}--agent-coordinator-api-{endpoint}.modal.run
+
+================================================================================
+END OF CONTRACT
+================================================================================

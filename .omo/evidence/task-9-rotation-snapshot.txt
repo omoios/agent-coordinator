@@ -1,0 +1,64 @@
+Task 9: ENCRYPTION_KEY_PREVIOUS Rotation + Snapshot Cleanup
+=============================================================
+Date: 2026-05-31
+
+Part A: Key Rotation (decryptWithFallback)
+-------------------------------------------
+Added to src/lib/crypto.ts:
+- decryptWithFallback(encryptionKeyHex, previousKeyHex, organizationId, payload)
+  → Returns DecryptResult { value, usedKey: "current" | "previous" }
+  → Tries primary key first
+  → On failure, if previousKeyHex is set, retries with previous key
+  → Only throws SecretError if BOTH keys fail
+  → Logged via options.logger when "previous" key succeeds
+
+Used in secret-repo.ts:
+- getAllDecrypted() passes previousKey through
+- getEffectiveForRepo() passes previousKey through
+- getRepoScoped() passes previousKey through
+- Each decrypt call logs "secrets.key_rotation_fallback" when
+  fallback key is used
+
+session-do.ts integration:
+- fetchTenantSecrets() passes ENCRYPTION_KEY_PREVIOUS from env to
+  createSecretRepo options and to method calls
+- Rotation usage is logged via the structured logger
+
+Part B: write-auth --cleanup on startup
+-----------------------------------------
+entrypoint.py change:
+- write-auth now always receives --cleanup (every boot mode)
+- Previously: only snapshot_restore mode passed --cleanup
+- Now: fresh, snapshot_restore, repo_image all pass --cleanup
+- This ensures stale provider entries from previous tenants
+  are always removed before OpenCode starts
+
+Test evidence:
+- test_write_auth.py::TestEntrypointIntegration::test_always_calls_write_auth_with_cleanup
+  → Validates --cleanup is passed for fresh, snapshot_restore, repo_image modes
+- test_write_auth.py::TestCleanup::test_removes_stale_api_entry
+  → Confirms --cleanup removes API entries not backed by env vars
+- test_write_auth.py::TestCleanup::test_preserves_oauth_on_cleanup
+  → Confirms OAuth entries survive cleanup
+- 21/21 write-auth tests pass
+
+Part C: Provider 401/403 surfacing
+------------------------------------
+Added to bridge.py:
+- AgentBridge._PROVIDER_AUTH_PATTERNS: matches 401, 403, Unauthorized,
+  Forbidden, invalid_api_key, authentication_error, etc.
+- AgentBridge._detect_provider_auth_error(): checks error messages for
+  auth failure patterns, returns structured event with:
+  - type: "provider_auth_error"
+  - provider (e.g., "anthropic")
+  - model (e.g., "claude-sonnet-4-6")
+  - expectedSecret (e.g., "ANTHROPIC_API_KEY")
+  - remediation text with 3 action steps
+- _handle_prompt() calls _detect_provider_auth_error() on both
+  the streaming error path and the exception path
+- Emits prompt.provider_error log with full context
+- _PROVIDER_SECRET_MAP maps provider names to expected env var names
+
+All tests pass: npx vitest run test/session-do.test.ts ✓
+                  npx vitest run test/route.test.ts -t "Secrets" ✓
+                  uv run pytest tests/test_write_auth.py ✓ (21/21)

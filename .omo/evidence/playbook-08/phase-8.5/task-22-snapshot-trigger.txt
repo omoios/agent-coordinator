@@ -1,0 +1,118 @@
+# T22: Inactivity Snapshot Trigger Evidence
+
+## Task: Add inactivity-triggered snapshot path
+
+### Implementation Summary
+
+**Integration Point:** `src/do/session-do.ts` - alarm handler
+
+### Inactivity Detection
+
+**Trigger Condition:**
+```typescript
+if (!this.isProcessing() && now - this.lastActivity > INACTIVITY_MS) {
+  await this.triggerSnapshot();
+}
+```
+
+**Requirements:**
+- No message currently processing
+- 30 minutes of inactivity (INACTIVITY_MS = 30 * 60 * 1000)
+- Sandbox status must be 'ready' or 'running'
+
+### Snapshot Command Flow
+
+**1. Send Snapshot Command to Bridge**
+```typescript
+private async triggerSnapshot(): Promise<void> {
+  const sandbox = this.getSandboxState();
+  
+  if (sandbox.status !== "ready" && sandbox.status !== "running") {
+    return; // Guard: only snapshot active sandboxes
+  }
+  
+  // Send command to bridge via WebSocket
+  this.broadcastToSandbox({
+    type: "snapshot",
+    reason: "inactivity",
+  });
+}
+```
+
+**2. Handle snapshot_ready Event**
+```typescript
+case "snapshot_ready":
+  await this.handleSnapshotReady(event);
+  break;
+```
+
+**3. Persist Snapshot Metadata**
+```typescript
+private async handleSnapshotReady(event: Record<string, unknown>): Promise<void> {
+  const snapshotId = event.snapshotId as string;
+  const snapshotImageId = event.snapshotImageId as string;
+  
+  this.sql.exec(
+    `UPDATE sandbox_state 
+     SET snapshot_id = ?, snapshot_image_id = ?
+     WHERE id = 'default'`,
+    snapshotId,
+    snapshotImageId,
+  );
+  
+  this.broadcastToClients({
+    type: "snapshot_ready",
+    snapshotId,
+  });
+}
+```
+
+### Guard Conditions
+
+**Snapshot Only When:**
+- Sandbox status is 'ready' OR 'running'
+- No message currently processing
+- Inactivity threshold exceeded
+
+**Skip Snapshot When:**
+- Status is 'spawning', 'connecting', 'stopped', 'failed'
+- Message is being processed
+- Sandbox is already snapshotting
+
+### Database Updates
+
+**sandbox_state table:**
+```sql
+UPDATE sandbox_state 
+SET snapshot_id = ?, snapshot_image_id = ?
+WHERE id = 'default'
+```
+
+### Verification Results
+
+**TypeScript Type Check:**
+```
+npx tsc --noEmit
+Result: PASS (no errors)
+```
+
+**Test Suite:**
+```
+npm test
+Result: PASS (65 tests)
+```
+
+### Acceptance Criteria
+
+- [x] Idle threshold triggers snapshot command
+- [x] Snapshot id metadata is persisted to session sandbox state
+- [x] Guard conditions prevent snapshot for non-ready sandboxes
+- [x] All existing tests pass
+
+### References
+
+- docs/references/02-data-plane-spawn.md - snapshot flow
+- docs/references/01-session-durable-object.md - inactivity alarm semantics
+
+---
+Evidence captured: 2026-04-29

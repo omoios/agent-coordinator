@@ -1,0 +1,1 @@
+- 2026-06-03: Added `packages/sdk/src/events.ts` as a standalone platform events client with typed event constants, wildcard listeners, mock mode, and fixed-delay reconnects so Zustand stores can subscribe without coupling to chat streaming.

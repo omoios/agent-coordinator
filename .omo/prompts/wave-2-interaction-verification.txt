@@ -1,0 +1,154 @@
+# Wave 2: Interaction Verification
+
+## Mode: `mock` — start with `npm run dev` (no env vars needed)
+> The mock adapter streams text, reasoning, and agentctl-tool parts with configurable token delay (`tokenDelayMs: 30`). This wave verifies core interaction flows: send, cancel, scroll. Edit and branch navigation are NOT currently implemented in the codebase — they are deferred to a future verification wave.
+
+## Context
+You are verifying user interaction flows in the `@agent-coordinator/chat` package. Wave 1 must be complete (baseline screenshots exist). This wave tests core user-initiated actions and state transitions in mock mode.
+
+## Required Skills
+Load these skills before beginning:
+- `agent-browser` (OpenCode — Playwright-based browser automation for interaction testing)
+- `playwright-best-practices` (Currents-dev — Playwright selectors, timing assertions, async patterns)
+> Note: The `webapp-testing` skill from Anthropic is Claude Code-specific and not available in OpenCode. Use `agent-browser` instead.
+
+## Prerequisites
+- [ ] Wave 1 completed successfully (baselines in `.sisyphus/evidence/wave-1/`)
+- [ ] Dev server running in mock mode: `cd packages/chat && npm run dev`
+- [ ] Evidence directory: `mkdir -p .sisyphus/evidence/wave-2`
+
+## Outcomes
+1. Send message → stream response flow verified end-to-end
+2. Cancel mid-stream behavior verified (UI returns to stable state)
+3. Double-send prevention verified
+4. Scroll-to-bottom behavior verified on message arrival
+
+## Criteria
+| # | Criterion | How to Verify | Expected |
+|---|-----------|---------------|----------|
+| C1 | Send starts generation | Type message, click send | Composer clears, user message appears, dots indicator shows |
+| C2 | Streaming content arrives incrementally | Poll assistant message text content every 100ms during streaming | At least 2 distinct intermediate states before completion (content arrives progressively, not all at once). Accept partial growth even with short responses. |
+| C3 | Generation completes cleanly | Wait for response to finish (dots indicator gone) | Loading indicator disappears, action buttons (copy/download/refresh) appear |
+| C4 | Cancel stops generation | Send message, click Cancel button after ~500ms | Generation halts, partial content preserved, no error state |
+| C5 | Cancel UI resets to ready state | After cancel | Composer re-enabled, send button active, no spinner |
+| C6a | Double-send: instant | Programmatic double-click send within 50ms | Only one message submitted (catches render-batch issues) |
+| C6b | Double-send: delayed | Click send, wait 200ms, click send again | Only one message submitted (catches real-world race conditions) |
+| C7 | Empty submit blocked | Click send with empty composer | Nothing happens, no error, composer stays focused |
+| C8 | Scroll-to-bottom on new message | Fill viewport with messages, scroll up, send another | Auto-scrolls to bottom OR scroll-to-bottom button appears |
+| C9 | Scroll-to-bottom button works | Click the scroll-to-bottom button | Viewport scrolls to latest message |
+| C10 | Multiple consecutive sends work | Send 3 messages in sequence | Each triggers a response, no state corruption between sends |
+
+## Heading Toward
+- Real-time streaming feel (token-by-token arrival)
+- Responsive controls that react to generation state
+- Smooth scroll anchoring that keeps user oriented
+- Deterministic test outcomes for every interaction path
+
+## Heading Against
+- Stale UI state after cancel (dangling spinners, partial content)
+- Double-send or duplicate message bugs
+- Scroll position jumping on new messages
+- Hidden error states that should surface to user
+- Empty state after error — partial content should persist
+
+## Inputs
+- **Target**: `packages/chat/`
+- **Mode**: mock (default — `npm run dev`)
+- **Evidence dir**: `.sisyphus/evidence/wave-2/`
+- **Reference**: `packages/chat/src/components/composer.tsx` for send/cancel logic
+- **Reference**: `packages/chat/src/components/thread.tsx` for scroll-to-bottom and loading states
+- **Reference**: `packages/chat/src/lib/mock-adapter.ts` for expected mock behavior
+- **Baselines**: `.sisyphus/evidence/wave-1/` for visual comparison
+
+## Execution Instructions
+
+### Step 0: Discover DOM selectors from source code
+Before writing Playwright tests, read these source files to determine actual element selectors:
+- `packages/chat/src/components/composer.tsx` — find the send button, cancel button, and composer textarea selectors
+- `packages/chat/src/components/thread.tsx` — find the scroll-to-bottom button, loading indicator, and message container selectors
+- `packages/chat/src/components/message.tsx` — find user and assistant message bubble selectors
+
+Use the actual `aria-label`, `data-testid`, `className`, or `role` attributes found in the source. Do NOT guess selectors.
+
+### Step 1: Start the dev server and discover port
+```bash
+lsof -ti:5174 | xargs kill -9 2>/dev/null
+cd packages/chat && npm run dev 2>&1 | tee /tmp/chat-dev-server.log &
+sleep 5
+PORT=$(grep -o 'localhost:[0-9]\+' /tmp/chat-dev-server.log | head -1 | cut -d: -f2)
+echo "Dev server running on port: $PORT"
+```
+If no port is found, halt and report.
+
+### Step 2: Interaction test script
+Write a Playwright script using `agent-browser` that tests each flow using the actual selectors discovered in Step 0:
+```python
+# Pseudocode structure:
+1. Launch browser, navigate to http://localhost:$PORT
+2. Wait for networkidle
+3. Test: Send message (fill composer, click send)
+   - Use selectors from source code (not guesses)
+   - Verify user message appears
+   - Verify dots indicator visible during streaming
+   - Poll message content every 100ms, capture at least 2 distinct states
+   - Wait for response to complete (dots gone)
+   - Screenshot completed conversation
+4. Test: Cancel mid-stream
+   - Send another message using actual send selector
+   - Wait 500ms
+   - Click cancel button — use the actual selector from composer.tsx source
+   - Verify composer re-enabled, partial content present
+   - Screenshot cancelled state
+5. Test: Double-send prevention (TWO scenarios)
+   - 5a: Instant double-click within 50ms — verify single message
+   - 5b: Click, wait 200ms, click again — verify single message (real-world race condition)
+6. Test: Empty submit
+   - Clear composer completely
+   - Attempt to click send
+   - Verify no user message created, no error
+7. Test: Scroll-to-bottom
+   - Send several messages to fill viewport (3-5 messages minimum)
+   - Scroll up to hide bottom
+   - Identify scroll-to-bottom button from thread.tsx source
+   - Click it, verify scrolls to latest message
+
+Start the server manually: `cd packages/chat && npm run dev &`, capture PID, kill after tests. Wait for `networkidle` before each interaction.
+> The `with_server.py` helper is not available in OpenCode. Use direct server management.
+
+### Step 2: Run Vitest component tests
+Run existing component tests and verify they pass:
+```bash
+cd packages/chat && npm run test
+```
+All tests must pass. Note any failures.
+
+### Step 3: Document findings
+Save to `.sisyphus/evidence/wave-2/report.md`:
+```markdown
+# Wave 2: Interaction Verification Report
+## Summary
+[Pass/Fail] — [brief explanation]
+
+## Test Results
+| Test | Status | Screenshot | Notes |
+|------|--------|------------|-------|
+| Send | ✓/✗ | file.png | |
+| Cancel | ✓/✗ | file.png | |
+| Double-send | ✓/✗ | file.png | |
+| Empty submit | ✓/✗ | file.png | |
+| Scroll-to-bottom | ✓/✗ | file.png | |
+| Vitest suite | ✓/✗ | terminal.txt | |
+
+## Issues Found
+1. [Issue description with evidence]
+
+## Recommendations
+1. [What to fix before Wave 3]
+```
+
+## Success Gate
+- ALL 10 criteria pass ✓
+- NO crashes or unhandled errors ✓
+- Cancel produces stable state (composer re-enabled) ✓
+- Double-send prevention works ✓
+- → Proceed to Wave 3 OR → Report issues and halt

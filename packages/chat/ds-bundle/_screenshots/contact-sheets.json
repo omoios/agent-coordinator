@@ -1,0 +1,77 @@
+[
+  {
+    "sheet": 1,
+    "components": [
+      "Accordion",
+      "Alert",
+      "AlertDialog",
+      "AspectRatio",
+      "Avatar",
+      "Badge",
+      "Breadcrumb",
+      "Button",
+      "ButtonGroup",
+      "Calendar",
+      "Card",
+      "Carousel",
+      "ChartContainer",
+      "Checkbox",
+      "Collapsible",
+      "Combobox"
+    ]
+  },
+  {
+    "sheet": 2,
+    "components": [
+      "Command",
+      "ContextMenu",
+      "Dialog",
+      "Drawer",
+      "DropdownMenu",
+      "Empty",
+      "Field",
+      "Form",
+      "HoverCard",
+      "Input",
+      "InputGroup",
+      "InputOTP",
+      "Item",
+      "Kbd",
+      "Label",
+      "Menubar"
+    ]
+  },
+  {
+    "sheet": 3,
+    "components": [
+      "NativeSelect",
+      "NavigationMenu",
+      "Pagination",
+      "Popover",
+      "Progress",
+      "RadioGroup",
+      "ResizablePanelGroup",
+      "ScrollArea",
+      "Select",
+      "Separator",
+      "Sheet",
+      "Sidebar",
+      "Skeleton",
+      "Slider",
+      "Spinner",
+      "Switch"
+    ]
+  },
+  {
+    "sheet": 4,
+    "components": [
+      "Table",
+      "Tabs",
+      "Textarea",
+      "Toaster",
+      "Toggle",
+      "ToggleGroup",
+      "Tooltip"
+    ]
+  }
+]

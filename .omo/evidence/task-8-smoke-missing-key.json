@@ -1,0 +1,87 @@
+{
+  "task": "T8",
+  "description": "POST /api/sessions/:id/smoke-test — missing provider key returns structured error",
+  "timestamp": "2026-05-31T20:35:30Z",
+  "scenarios": [
+    {
+      "name": "missing groq key",
+      "request": {
+        "method": "POST",
+        "path": "/api/sessions/:id/smoke-test",
+        "body": { "model": "groq/llama-3" }
+      },
+      "expected_status": 422,
+      "expected_body": {
+        "success": false,
+        "provider": "groq",
+        "expected_secret": "GROQ_API_KEY",
+        "error_class": "missing_provider_key"
+      }
+    },
+    {
+      "name": "missing fireworks-ai key",
+      "request": {
+        "method": "POST",
+        "path": "/api/sessions/:id/smoke-test",
+        "body": { "model": "fireworks-ai/llama-v3" }
+      },
+      "expected_status": 422,
+      "expected_body": {
+        "success": false,
+        "provider": "fireworks-ai",
+        "expected_secret": "FIREWORKS_API_KEY",
+        "error_class": "missing_provider_key"
+      }
+    },
+    {
+      "name": "session model fallback",
+      "request": {
+        "method": "POST",
+        "path": "/api/sessions/:id/smoke-test",
+        "session_model": "anthropic/claude-sonnet-4-6",
+        "body": {}
+      },
+      "expected_status": 422,
+      "expected_body": {
+        "success": false,
+        "provider": "anthropic",
+        "expected_secret": "ANTHROPIC_API_KEY",
+        "error_class": "missing_provider_key"
+      }
+    },
+    {
+      "name": "no model available",
+      "request": {
+        "method": "POST",
+        "path": "/api/sessions/:id/smoke-test",
+        "body": {}
+      },
+      "expected_status": 400,
+      "expected_body": {
+        "success": false,
+        "error_class": "no_model"
+      }
+    },
+    {
+      "name": "cross-org forbidden",
+      "request": {
+        "method": "POST",
+        "path": "/api/sessions/:id/smoke-test",
+        "body": { "model": "groq/llama-3" }
+      },
+      "expected_status": 404
+    }
+  ],
+  "tests_passed": 91,
+  "provider_key_map": {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "fireworks-ai": "FIREWORKS_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "together": "TOGETHER_API_KEY",
+    "zai": "ZAI_API_KEY"
+  }
+}

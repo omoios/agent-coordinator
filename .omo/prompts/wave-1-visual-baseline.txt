@@ -1,0 +1,159 @@
+# Wave 1: Visual Baseline Verification
+
+## Mode: `mock` — start with `npm run dev` (no env vars needed)
+> The mock adapter produces text, reasoning, and agentctl-tool parts. This wave captures the core UI shell — empty state, message bubbles, dark/light themes, responsive layout. Rich tool cards are verified in Wave 3 (demo mode).
+
+## Context
+You are verifying the `@agent-coordinator/chat` package in `packages/chat/`. This is a Void React Pages app (Cloudflare SPA target) with React 19, Tailwind v4, assistant-ui v0.12.28, and streamdown v2.5.0 markdown rendering (see `packages/chat/src/components/markdown-renderer.tsx` — it imports from `streamdown`, not "deltakit"). The app has been scaffolded with a polished dark-first chat interface. This wave establishes visual baselines and catalogs deviations from the desired polished-agent look.
+
+## Required Skills
+Load these skills before beginning:
+- `agent-browser` (OpenCode — Playwright-based browser automation, handles dev server lifecycle, navigation, screenshots, network monitoring)
+- `playwright-best-practices` (Currents-dev — Playwright selectors, waiting strategies, fixture patterns)
+> Note: The `webapp-testing` skill from Anthropic is Claude Code-specific and not available in OpenCode. Use `agent-browser` instead — it provides the same Playwright capabilities.
+
+## Prerequisites
+- [ ] The chat package builds: `cd packages/chat && npm run build`
+- [ ] The dev server starts: `cd packages/chat && npm run dev`
+- [ ] The evidence directory exists: `mkdir -p .sisyphus/evidence/wave-1`
+
+## Outcomes
+1. Baseline screenshots of all component states saved to `.sisyphus/evidence/wave-1/`
+2. Catalog of visual regressions from expected polished-agent look
+3. Dark mode / light mode rendering verification
+4. Confirmation that streamdown markdown renders correctly
+
+## Criteria
+| # | Criterion | How to Verify | Expected |
+|---|-----------|---------------|----------|
+| C1 | Welcome/empty state renders | Navigate to root URL, screenshot | Centered greeting ("Start a conversation") with 3 suggestion chips visible |
+| C2 | Dark mode is the default | Screenshot initial load | Neutral-950 background (`oklch(0.145 0 0)`), accent-colored elements |
+| C3 | Message bubble styling | Send a message, wait for response, screenshot | User bubble right-aligned with accent background, assistant left-aligned |
+| C4 | Welcome suggestion chips | Inspect welcome state | 3 random suggestion chips from PROMPT_POOL, clickable |
+| C5 | Responsive layout | Screenshot at 375px, 768px, 1280px, 1440px widths | No overflow, no broken layouts |
+| C6 | No sidebar/extra chrome | Inspect page structure | Single chat thread only — no sidebar, no header nav, no settings panels |
+| C7 | Composer styling | Focus on composer input | Bordered container with rounded border, placeholder "Send a message…" visible |
+| C8 | Loading/streaming indicator | Send message, observe during generation | dots animation visible during streaming |
+| C9 | Dark token consistency | Verify CSS variables | `--color-accent` token uses `oklch(0.78 0.16 250)` per styles.css |
+| C10 | No console errors | Capture ALL error channels: `page.on('console')` (type=='error'), `page.on('pageerror')`, `page.on('crash')`, and check for React error boundaries in DOM | Zero errors across all channels |
+| C11 | Programmatic color verification | Use `page.evaluate()` to read computed backgroundColor and `--color-accent` CSS variable | Dark mode: `backgroundColor` matches `oklch(0.145 0 0)` range. `--color-accent` value matches styles.css |
+
+## Heading Toward
+- Polished agent-chat feel (Claude/Codex/OpenCode-like)
+- Dark-first design with neutral-950 background
+- Clean message bubbles with proper alignment
+- Graceful empty/welcome state with suggestions
+- Scrollbar styling that blends with dark theme
+- Focus states visible on interactive elements
+
+## Heading Against
+- Unstyled raw HTML or unstyled text blocks
+- Broken layouts at common viewport sizes
+- CSS-in-JS hacks or inline style soup
+- White flash on load (wrong default theme)
+- Console errors during render
+- Mismatched token values (e.g. hardcoded colors instead of CSS variables)
+
+## Inputs
+- **Target**: `packages/chat/`
+- **Mode**: mock (default — `npm run dev`)
+- **Evidence dir**: `.sisyphus/evidence/wave-1/`
+- **Reference**: `packages/chat/src/styles.css` for expected token values
+- **Reference**: `packages/chat/pages/index.tsx` for page structure and runtime wiring
+- **Reference**: `packages/chat/src/components/thread.tsx` for component hierarchy
+- **Reference**: `packages/chat/src/components/thread-welcome.tsx` for welcome state
+- **Reference**: `packages/chat/src/components/composer.tsx` for input styling
+- **Reference**: `packages/chat/src/components/markdown-renderer.tsx` for streamdown setup
+
+## Execution Instructions
+
+### Step 1: Build and verify the package
+```bash
+cd packages/chat && npm run build
+```
+If build fails, halt and report. Do not proceed.
+
+### Step 2: Start the dev server and discover port
+```bash
+# Kill any previous servers first
+lsof -ti:5174 | xargs kill -9 2>/dev/null
+# Start the dev server and capture output to get the actual port
+cd packages/chat && npm run dev 2>&1 | tee /tmp/chat-dev-server.log &
+```
+Wait 3-5 seconds, then parse the port from the log:
+```bash
+sleep 5
+PORT=$(grep -o 'localhost:[0-9]\+' /tmp/chat-dev-server.log | head -1 | cut -d: -f2)
+echo "Dev server running on port: $PORT"
+```
+If no port is found (server failed to start), check the log for errors and halt.
+
+**All subsequent steps should use `http://localhost:$PORT` — never hardcode 5174.**
+
+### Step 3: Visual baseline capture with Playwright
+Use `agent-browser` to write a Playwright script that:
+1. Launches Chromium at 1280x800 viewport (dark mode default)
+2. **Discover the actual port** first (use the `$PORT` variable or parse server output)
+3. Navigates to `http://localhost:$PORT`
+4. Waits for `networkidle`
+5. **Capture ALL error channels**:
+   ```javascript
+   const errors = [];
+   page.on('console', msg => { if (msg.type() === 'error') errors.push({source: 'console', text: msg.text()}); });
+   page.on('pageerror', err => errors.push({source: 'page', text: err.message}));
+   // Also scan DOM for React error boundaries: document.querySelector('[data-error]')
+   ```
+6. **Capture computed colors programmatically** (not visual inspection):
+   ```javascript
+   const bgColor = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+   const accentVar = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--color-accent'));
+   console.log('Background:', bgColor, 'Accent var:', accentVar);
+   ```
+7. Screenshot the welcome/empty state
+8. Type "What does this codebase do?" into the composer
+9. Click send
+10. Wait for assistant response to complete (text appears, loading indicator gone)
+11. Screenshot the conversation state (user + assistant bubbles)
+12. Repeats at 375px, 768px, 1440px viewports (resize page, screenshot)
+
+Start the dev server manually: `cd packages/chat && npm run dev &` and kill it after tests.
+> The `with_server.py` helper from Anthropic's webapp-testing is not available in OpenCode. Use direct server management: start with `&`, capture PID, kill after tests.
+
+### Step 3: Verify dark/light themes
+- Use Playwright to toggle `.dark` class on `<html>` or pass `colorScheme: 'light'` to browser context
+- Screenshot both modes
+- Verify the default is dark (no `colorScheme` override)
+
+### Step 4: Document findings
+For each screenshot, note:
+- What looks polished and matches the desired agent-chat look
+- What looks broken, unstyled, or incomplete
+- Specific CSS tokens or classes that differ from expected values
+
+### Step 5: Produce structured output
+Save to `.sisyphus/evidence/wave-1/report.md`:
+```markdown
+# Wave 1: Visual Baseline Report
+## Summary
+[Pass/Fail] — [brief explanation]
+
+## Screenshots
+| File | Viewport | Mode | Status | Notes |
+|------|----------|------|--------|-------|
+
+## Console Errors
+[List any errors captured during the session]
+
+## Issues Found
+1. [Issue description with screenshot reference]
+
+## Recommendations
+1. [What to fix before Wave 2]
+```
+
+## Success Gate
+- ALL screenshots captured without errors ✓
+- NO console errors in browser log ✓
+- Dark mode renders as the default ✓
+- Layout works at all 4 viewports ✓
+- → Proceed to Wave 2 OR → Report blockers and halt

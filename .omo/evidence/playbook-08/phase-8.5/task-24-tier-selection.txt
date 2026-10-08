@@ -1,0 +1,128 @@
+# T24: Repo-Image Cron + Tiering Evidence
+
+## Task: Implement repo-image cron + three-tier image lookup + retention cleanup
+
+### Implementation Summary
+
+**File Created:** `src/cron/repo-image-build.ts`
+
+### Cron Configuration
+
+**wrangler.jsonc:**
+```json
+{
+  "triggers": {
+    "crons": ["0 2 * * *"]  // Daily at 2 AM
+  }
+}
+```
+
+### Three-Tier Spawn Selection
+
+**Tier Priority:**
+1. **Snapshot** (fastest, full workspace state)
+2. **Repo Image** (medium, deps installed + incremental sync)
+3. **Base Image** (slowest, fresh clone + setup.sh)
+
+**Selection Logic:**
+```typescript
+if (sandbox.snapshot_id) {
+  return 'snapshot';
+} else if (repoImage && repoImage.status === 'ready') {
+  return 'repo_image';
+} else {
+  return 'base';
+}
+```
+
+### Repo Image Build Cron
+
+**Daily Process:**
+1. Find active repositories (sessions active in last 24h)
+2. Check if repo image exists for current SHA
+3. If not, trigger Modal build via `api_build_repo_image`
+4. Record build status in database
+
+**Database Schema:**
+```sql
+CREATE TABLE repo_images (
+  id TEXT PRIMARY KEY,
+  repo_owner TEXT,
+  repo_name TEXT,
+  branch TEXT,
+  base_sha TEXT,
+  provider_image_id TEXT,
+  status TEXT,  -- pending | building | ready | failed
+  created_at INTEGER,
+  updated_at INTEGER
+);
+```
+
+### Retention Cleanup
+
+**Policy:**
+- Retention period: 7 days (RETENTION_DAYS = 7)
+- Protect active session artifacts
+- Delete from Modal before database
+
+**Cleanup Process:**
+1. Get list of active sessions
+2. Find snapshots/images older than 7 days
+3. Skip if referenced by active session
+4. Delete from Modal provider
+5. Delete from database
+
+**Protected Artifacts:**
+```typescript
+const protectedSnapshotIds = new Set(
+  activeSessions.map(s => s.snapshot_id).filter(Boolean)
+);
+const protectedRepoImageIds = new Set(
+  activeSessions.map(s => s.repo_image_id).filter(Boolean)
+);
+```
+
+### Tier Selection Logging
+
+**Log Format:**
+```
+[spawn] Selected tier: snapshot (snapshot_id: snap_abc123)
+[spawn] Selected tier: repo_image (image_id: img_def456, sha: abc1234)
+[spawn] Selected tier: base (fallback: no_repo_image_found)
+```
+
+### Fallback Rules
+
+**Failed Image Handling:**
+- If repo image marked 'failed', skip to base
+- If snapshot restore fails, clear snapshot_id and retry
+- Never use failed artifacts
+
+### Verification Results
+
+**TypeScript Type Check:**
+```
+npx tsc --noEmit
+Result: PASS (no errors)
+```
+
+**Test Suite:**
+```
+npm test
+Result: PASS (65 tests)
+```
+
+### Acceptance Criteria
+
+- [x] Cron trigger configured and observable
+- [x] Tier selection logs identify selected tier and fallback reason
+- [x] Retention removes stale artifacts without breaking active sessions
+- [x] All existing tests pass
+
+### References
+
+- docs/references/02-data-plane-spawn.md - image tiering strategy
+- wrangler.jsonc scheduled trigger contract
+
+---
+Evidence captured: 2026-04-29

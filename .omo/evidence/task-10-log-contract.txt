@@ -1,0 +1,50 @@
+Task 10: Structured Event Contracts & Redaction Tests
+=====================================================
+
+TypeScript Tests (test/observability-redaction.test.ts): 24 passed
+- 6 existing: secrets.injected, conflict, error serialization, safe metadata, AuditActions constants, reserved key protection
+- 12 new: multi-tenant event contracts (8 tests)
+  - secrets.injected carries organization_id + session_id
+  - secrets.excluded logs excluded count
+  - model.provider_selected includes model and derived provider
+  - model.provider_selected with bare model uses provider=null
+  - smoke_test.run includes provider, model, organization_id
+  - cost.provider_recorded includes provider, model, amount
+  - provider_auth_error includes provider and error_class
+  - secrets.fallback_used carries tenant context
+- 5 new: regression tests for seeded fake values
+  - secrets.injected never contains sk-test-DO-NOT-LOG or SHOULD_NOT_APPEAR_IN_LOGS
+  - model.provider_selected never contains fake secrets
+  - smoke_test.run never contains fake secrets
+  - cost.provider_recorded never contains fake secrets
+  - error events never contain fake secrets
+- 5 new: audit metadata contracts
+  - secret.created metadata: key names only, no values
+  - model.provider_selected metadata: model + provider
+  - smoke_test.run metadata: provider, model, org, latency
+  - cost.provider_recorded metadata: provider, model, amount
+  - provider_usage row: no secret values in serialized fields
+
+TypeScript Tests (test/tracing.test.ts): 18 passed (13 existing + 5 new)
+- Worker → DO → Modal request header forwarding
+- correlationHeaderRecord produces headers for Modal POST
+- withCorrelationHeaders clones request with trace headers for DO
+- child logger stamps trace_id from correlation context
+- trace_id survives full Worker → DO → Modal roundtrip
+
+Python Tests (packages/sandbox-runtime/tests/test_write_auth.py): 27 passed (21 existing + 6 new)
+- TestFireworksRedaction (3 tests):
+  - fw_test_key_DO_NOT_LOG not in --dry-run stdout
+  - fw_test_key_DO_NOT_LOG not in normal stdout
+  - fw_test_key_DO_NOT_LOG not in --cleanup stdout
+- TestMultipleProviderRedaction (3 parametrized):
+  - All 4 provider keys (FIREWORKS, ANTHROPIC, OPENAI, GROQ) never leak in any mode
+
+Command: npx vitest run test/observability-redaction.test.ts test/tracing.test.ts
+Result: 42/42 passed
+
+Command: cd packages/sandbox-runtime && uv run pytest tests/test_write_auth.py
+Result: 27/27 passed
+
+Command: cd packages/sandbox-runtime && uv run pytest tests/test_bridge_trace_propagation.py
+Result: 4/4 passed

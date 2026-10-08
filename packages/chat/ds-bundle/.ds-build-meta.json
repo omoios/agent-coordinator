@@ -1,0 +1,13 @@
+{
+  "namespace": "AgentPlatformUI",
+  "source": "@agent-coordinator/chat@0.1.0",
+  "shape": "package",
+  "provider": null,
+  "componentCount": 55,
+  "skippedStoryIds": [],
+  "runtimeFontPrefixes": [
+    "Hanken Grotesk",
+    "Lora",
+    "JetBrains Mono"
+  ]
+}

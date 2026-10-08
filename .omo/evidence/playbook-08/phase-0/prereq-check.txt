@@ -1,0 +1,197 @@
+================================================================================
+PLAYBOOK 8 - PHASE 0 PREREQUISITE VERIFICATION PACK
+Generated: 2026-04-28
+================================================================================
+
+PREREQUISITE CHECK SUMMARY
+==========================
+
+[PASS] SessionDO presence in src/do/session-do.ts
+[PASS] DO binding exists in wrangler.jsonc (SESSION_DO -> SessionDO)
+[PASS] Reference docs exist (docs/references/01..05)
+[PASS] Reference repo exists at ~/Code/background-agents-reference/
+[PASS] TypeScript typecheck (npx tsc --noEmit)
+[PASS] Test suite baseline (npm test)
+
+OVERALL STATUS: ALL PREREQUISITES MET - READY TO PROCEED
+
+================================================================================
+DETAILED CHECK OUTPUTS
+================================================================================
+
+1. SESSIONDO FILE CHECK
+-----------------------
+Command: test -f src/do/session-do.ts
+Result: [PASS] SessionDO exists: src/do/session-do.ts
+
+File verified at: /Users/kevinhill/Coding/Projects/agent-coordinator/src/do/session-do.ts
+
+---
+
+2. WRANGLER.JSONC DO BINDING CHECK
+----------------------------------
+Command: cat wrangler.jsonc | grep -A5 "durable_objects"
+Result: [PASS] DO binding configured
+
+Binding Details:
+  - Name: SESSION_DO
+  - Class: SessionDO
+  - Migration: v1 (new_sqlite_classes: SessionDO)
+
+Full durable_objects config:
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SESSION_DO",
+        "class_name": "SessionDO"
+      }
+    ]
+  }
+
+---
+
+3. REFERENCE DOCS CHECK
+-----------------------
+Command: ls -la docs/references/
+Result: [PASS] All reference docs present
+
+Found files:
+  ✓ 01-session-durable-object.md (12,982 bytes)
+  ✓ 02-data-plane-spawn.md (17,504 bytes)
+  ✓ 03-supervisor-bootstrap.md (15,823 bytes)
+  ✓ 04-bridge-communication.md (19,181 bytes)
+  ✓ 05-prompt-event-flow.md (11,504 bytes)
+  ✓ background-agents-architecture.html (41,953 bytes)
+
+---
+
+4. REFERENCE REPO PATH CHECK
+--------------------------
+Command: ls -la ~/Code/background-agents-reference/
+Result: [PASS] Reference repo exists
+
+Repository contents:
+  - .claude/
+  - .git/
+  - .github/
+  - .husky/
+  - .openinspect/
+  - docs/
+  - package.json
+  - AGENTS.md / CLAUDE.md
+  - LICENSE
+  - eslint.config.js
+  - And 15+ other files
+
+Path verified: /Users/kevinhill/Code/background-agents-reference/
+
+---
+
+5. TYPESCRIPT TYPECHECK
+-----------------------
+Command: npx tsc --noEmit
+Result: [PASS] No type errors
+
+Output: (no errors - clean exit)
+
+---
+
+6. TEST SUITE BASELINE
+----------------------
+Command: npm test
+Result: [PASS] All tests passing
+
+Test Summary:
+  Test Files: 4 passed (4)
+  Tests:      65 passed (65)
+  Duration:   6.60s
+
+Breakdown by file:
+  ✓ test/smoke.test.ts (2 tests) 29ms
+  ✓ test/session-do.test.ts (7 tests) 335ms
+  ✓ test/routes-do.test.ts (4 tests) 354ms
+  ✓ test/route.test.ts (52 tests) 1224ms
+
+Notes:
+  - Some warnings about @opentelemetry optional peer dep (non-blocking)
+  - All functional tests passing
+
+================================================================================
+VERIFICATION COMMANDS (REPRODUCIBLE)
+================================================================================
+
+# 1. SessionDO file check
+test -f src/do/session-do.ts && echo "[PASS] SessionDO exists" || echo "[FAIL] SessionDO missing"
+
+# 2. DO binding check
+grep -q "SESSION_DO" wrangler.jsonc && echo "[PASS] DO binding exists" || echo "[FAIL] DO binding missing"
+
+# 3. Reference docs check
+for doc in docs/references/0{1..5}*.md; do test -f "$doc" && echo "[PASS] $doc" || echo "[FAIL] $doc missing"; done
+
+# 4. Reference repo check
+test -d ~/Code/background-agents-reference/ && echo "[PASS] Reference repo exists" || echo "[FAIL] Reference repo missing"
+
+# 5. Typecheck
+npx tsc --noEmit && echo "[PASS] Typecheck clean" || echo "[FAIL] Type errors found"
+
+# 6. Test baseline
+npm test && echo "[PASS] Tests passing" || echo "[FAIL] Tests failing"
+
+================================================================================
+PHASE 0 RUNBOOK
+================================================================================
+
+PRE-REQUISITES FOR PLAYBOOK 8: Data Plane Integration (UVX + Modal)
+
+Before proceeding with Phase 1, verify:
+
+□ 1. SessionDO Implementation
+   - File: src/do/session-do.ts exists
+   - Class SessionDO exported
+   - Implements DurableObject interface
+
+□ 2. Wrangler Configuration
+   - File: wrangler.jsonc exists
+   - durable_objects.bindings includes SESSION_DO
+   - migrations include SessionDO sqlite class
+
+□ 3. Reference Documentation
+   - docs/references/01-session-durable-object.md
+   - docs/references/02-data-plane-spawn.md
+   - docs/references/03-supervisor-bootstrap.md
+   - docs/references/04-bridge-communication.md
+   - docs/references/05-prompt-event-flow.md
+
+□ 4. External Reference Repository
+   - Path: ~/Code/background-agents-reference/
+   - Contains baseline implementation
+   - Accessible for code comparison
+
+□ 5. Type Safety
+   - Command: npx tsc --noEmit
+   - Expected: Zero errors
+
+□ 6. Test Baseline
+   - Command: npm test
+   - Expected: All tests passing (65/65)
+   - Note: Warnings about @opentelemetry are acceptable
+
+BLOCKERS:
+---------
+If any check fails:
+  1. STOP - do not proceed to Phase 1
+  2. Document failure in .sisyphus/notepads/08-data-plane-integration-uvx-modal/issues.md
+  3. Resolve blocker before continuing
+  4. Re-run this verification pack
+
+NEXT STEPS AFTER PASS:
+----------------------
+Once all checks pass:
+  1. Proceed to Phase 1: UVX Integration
+  2. Reference: docs/references/02-data-plane-spawn.md
+  3. Begin with supervisor bootstrap implementation
+
+================================================================================
+END OF PHASE 0 VERIFICATION PACK
+================================================================================

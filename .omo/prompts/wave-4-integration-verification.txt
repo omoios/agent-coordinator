@@ -1,0 +1,232 @@
+# Wave 4: Integration & Guardrail Verification
+
+## Modes: `mock` and `real` — requires TWO separate dev server instances
+> `VITE_CHAT_MODE` is a build-time env var read by Vite. You cannot switch modes in a running server. This wave requires:
+> 1. Mock mode server on a discovered port: `cd packages/chat && npm run dev`
+> 2. Real mode server on a DIFFERENT port (Vite auto-increments if first port is occupied): `cd packages/chat && VITE_CHAT_MODE=real npm run dev:real`
+>
+> **Never hardcode ports.** Parse server output to discover the actual port for each server. Kill any existing servers before starting new ones.
+>
+> Real mode requires `VITE_API_KEY` to be set. If no API key is available, verify that the real adapter factory constructs correctly and the build succeeds — skip live streaming tests and document as "blocked on API key."
+
+## Context
+You are verifying the mode-switching architecture and integration points in the `@agent-coordinator/chat` package. This is the final verification wave that ensures mock mode, real mode, and demo mode all work correctly, and that all guardrails defined in the plan are enforced.
+
+## Required Skills
+Load these skills before beginning:
+- `agent-browser` (OpenCode — Playwright-based browser automation, network monitoring, multi-server orchestration)
+- `playwright-best-practices` (Currents-dev — Playwright selectors, timing, reliable assertions)
+> Note: The `webapp-testing` skill from Anthropic is Claude Code-specific and not available in OpenCode. Use `agent-browser` instead.
+
+## Prerequisites
+- [ ] Waves 1-3 completed successfully
+- [ ] Sibling packages built:
+  ```bash
+  cd packages/sdk && npm run build
+  cd packages/assistant-adapter && npm run build
+  ```
+- [ ] Evidence directory: `mkdir -p .sisyphus/evidence/wave-4`
+- [ ] For real mode: `VITE_API_KEY` set (or accept that real-mode streaming tests will be skipped)
+
+## Outcomes
+1. Mock mode runs complete conversation without backend
+2. Real mode build succeeds and adapter constructs correctly
+3. Mode switching doesn't break component render paths
+4. Package guardrails verified: no auth, no sidebar, no multi-session
+
+## Criteria
+| # | Criterion | How to Verify | Expected |
+|---|-----------|---------------|----------|
+| C1 | Mock mode starts without backend | `cd packages/chat && npm run dev` | App loads, welcome screen renders, suggestions visible |
+| C2 | Mock conversation completes | Type a prompt in mock mode (port 5174) | Text response appears, no external network requests |
+| C3 | Real mode builds successfully | `VITE_CHAT_MODE=real npm run build` | Clean build output, no type errors |
+| C4 | Real mode adapter constructs | `VITE_CHAT_MODE=real npm run dev` (port 5175) | App loads, runtime initialized without crashing |
+| C5 | Real mode streams live responses | Send message in real mode | Tokens arrive progressively — skip if VITE_API_KEY unavailable |
+| C6 | Mock and real share same UI | Use `page.evaluate()` in both modes to compare: composer exists, thread exists, same CSS variables, same component count | Structural DOM match (not visual opinion) — same components, same tokens, same layout shape |
+| C11 | Package self-contained | Run these concrete grep audits: `grep -rn "from '\.\./\.\./'" packages/chat/src/` (parent imports outside package), `grep -rn "from 'wrangler" packages/chat/src/` (wrangler configs), `grep -rn "from '@/root" packages/chat/src/` (root aliases) | Zero matches for all three audits |
+| C12 | Guardrail tests pass | Run the full test suite and verify mock/real separation | All tests pass. Document which tests specifically enforce guardrails |
+| C13 | Build succeeds in both modes | `VITE_CHAT_MODE=mock npm run build` AND `VITE_CHAT_MODE=real npm run build` | Both produce clean output |
+
+## Heading Toward
+- Seamless mock↔real swap at the runtime layer
+- Deterministic mock behavior for reliable testing
+- Self-contained package that doesn't leak dependencies
+- Clean mode switch via `VITE_CHAT_MODE` env var
+- Single source of truth for mode configuration (`config.ts`)
+
+## Heading Against
+- Backend coupling in mock mode (no network requests in mock)
+- Mock data leakage into real mode
+- Auth or session state management in this phase
+- Cross-package dependency creep (root workspace changes)
+- Hardcoded URLs or connection strings
+
+## Inputs
+- **Target**: `packages/chat/`
+- **Sibling packages**:
+  - `packages/sdk/` — browser client and session management
+  - `packages/assistant-adapter/` — real adapter factory
+  - `packages/tool-renderers/` — tool result summary rendering
+- **Evidence dir**: `.sisyphus/evidence/wave-4/`
+- **Reference**: `packages/chat/pages/index.tsx` — runtime provider and mode switching
+- **Reference**: `packages/chat/src/lib/runtime.ts` — runtime factory (mock/demo/real branching)
+- **Reference**: `packages/chat/src/lib/config.ts` — mode configuration (getChatMode, getChatConfig)
+- **Reference**: `packages/chat/src/lib/mock-adapter.ts` — mock adapter (3 part types)
+- **Reference**: `packages/chat/src/lib/real-adapter.ts` — real adapter (requires SDK and API key)
+- **Reference**: `.sisyphus/plans/separate-chat-page-bootstrap.md` — plan scope and guardrails
+- **Baselines**: `.sisyphus/evidence/wave-1/`, `wave-2/`, `wave-3/` for comparison
+
+## Execution Instructions
+
+### Step 0: Build sibling packages
+```bash
+cd packages/sdk && npm run build
+cd packages/assistant-adapter && npm run build
+```
+If either fails, halt and report. Do not proceed.
+
+### Step 1: Kill existing servers and start mock mode
+```bash
+# Kill any previous servers on common ports
+lsof -ti:5173 -ti:5174 -ti:5175 | xargs kill -9 2>/dev/null
+# Start mock mode and discover port
+cd packages/chat && npm run dev 2>&1 | tee /tmp/chat-mock-server.log &
+sleep 5
+MOCK_PORT=$(grep -o 'localhost:[0-9]\+' /tmp/chat-mock-server.log | head -1 | cut -d: -f2)
+echo "Mock server running on port: $MOCK_PORT"
+```
+
+Use Playwright to:
+1. Navigate to `http://localhost:$MOCK_PORT`
+2. Verify welcome screen renders
+3. Type a prompt, click send using selectors from composer source code (read composer.tsx first)
+4. Verify text response appears
+5. Verify **NO network requests to external services** via browser network log analysis:
+   ```python
+   network_requests = []
+   page.on('request', lambda req: network_requests.append(req.url))
+   # After test: assert all('localhost' in url or '127.0.0.1' in url for url in network_requests)
+   ```
+6. Screenshot complete conversation
+
+Evidence: `.sisyphus/evidence/wave-4/mock-mode-*.png`
+
+### Step 2: Real mode verification
+```bash
+# Start real mode (Vite will pick a different port since mock is running)
+cd packages/chat && VITE_CHAT_MODE=real npm run dev:real 2>&1 | tee /tmp/chat-real-server.log &
+sleep 5
+REAL_PORT=$(grep -o 'localhost:[0-9]\+' /tmp/chat-real-server.log | head -1 | cut -d: -f2)
+echo "Real server running on port: $REAL_PORT"
+```
+
+> Two separate server instances are required because `VITE_CHAT_MODE` is a build-time env var — it cannot be toggled in a running server.
+
+Use Playwright to:
+1. Navigate to `http://localhost:$REAL_PORT`
+2. Verify app loads with real runtime (page renders, no crash)
+3. **If VITE_API_KEY is set**: Send a message and verify streaming response. Screenshot real-mode conversation.
+4. **If VITE_API_KEY is NOT set**: Verify the app loads and shows an appropriate error or empty state. Document as "blocked on API key — real adapter constructed correctly."
+
+Evidence: `.sisyphus/evidence/wave-4/real-mode-*.png`
+
+### Step 3: Import audit and guardrail verification
+```bash
+# Run all tests
+cd packages/chat && npm run test
+```
+
+**Concrete import audit** (run all three — expect zero results from each):
+```bash
+# 1. Parent directory imports (escaping the package)
+grep -rn "from '\.\./\.\./" packages/chat/src/
+# 2. Wrangler config imports
+grep -rn "from 'wrangler" packages/chat/src/
+# 3. Root workspace alias imports
+grep -rn "from '@/root\|from '@root" packages/chat/src/
+```
+
+Verify:
+- Mock mode requires no backend (tests pass without any service running)
+- Real mode is distinct from mock mode (different runtime factory, confirmed by test coverage)
+- No auth, sidebar, or session management UI is present (confirmed by DOM inspection in Steps 1-2)
+- All three import audits return zero results
+
+### Step 4: Programmatic UI comparison (not visual opinion)
+Use `page.evaluate()` in both modes to compare structural elements:
+```javascript
+// In mock mode page:
+const mockState = await page.evaluate(() => ({
+  hasComposer: !!document.querySelector('textarea[aria-label*="message" i]'),
+  hasThread: !!document.querySelector('[class*="thread"]') || !!document.querySelector('[role="log"]'),
+  cssVariables: {
+    accent: getComputedStyle(document.documentElement).getPropertyValue('--color-accent'),
+    background: getComputedStyle(document.documentElement).getPropertyValue('--background'),
+  }
+}));
+
+// In real mode page (on $REAL_PORT):
+const realState = await page.evaluate(() => ({ /* same keys */ }));
+
+// Assert: mockState.hasComposer === realState.hasComposer (both true)
+// Assert: mockState.cssVariables.accent === realState.cssVariables.accent (same tokens)
+```
+
+Compare:
+- Same component structure (both have composer + thread)
+- Same CSS tokens (both use same --color-accent, --background values)
+- Different content source (different port, different runtime)
+- Save comparison to `.sisyphus/evidence/wave-4/mock-vs-real.json`
+
+### Step 5: Document findings
+Save to `.sisyphus/evidence/wave-4/report.md`:
+```markdown
+# Wave 4: Integration & Guardrail Verification Report
+## Summary
+[Pass/Fail] — [brief explanation]
+
+## Build Status
+| Package | Build | Notes |
+|---------|-------|-------|
+| packages/sdk | ✓/✗ | |
+| packages/assistant-adapter | ✓/✗ | |
+| packages/chat (mock) | ✓/✗ | |
+| packages/chat (real) | ✓/✗ | |
+
+## Mock Mode
+- Status: [Pass/Fail]
+- Screenshots: [file list]
+- Network isolation: [Pass/Fail — zero external requests]
+
+## Real Mode
+- Status: [Pass/Fail] (or "Blocked: no VITE_API_KEY")
+- Screenshots: [file list]
+
+## Guardrails
+| Guardrail | Status | Evidence |
+|-----------|--------|----------|
+| No auth | ✓/✗ | DOM inspection |
+| No sidebar | ✓/✗ | DOM inspection |
+| No multi-session | ✓/✗ | DOM inspection |
+| Package self-contained | ✓/✗ | Import audit |
+| Tests pass mock mode | ✓/✗ | npm run test |
+| Tests pass real mode | ✓/✗ | VITE_CHAT_MODE=real npm run test |
+
+## Mode Comparison
+- Layout match: [Yes/No]
+- Component structure match: [Yes/No]
+- Data source separation: [Yes/No]
+
+## Issues Found
+1. [Issue with evidence reference]
+
+## Recommendations
+1. [Final fixes or notes for next iteration]
+```
+
+## Success Gate
+- Mock mode works without backend ✓
+- Real mode builds and adapter constructs correctly ✓
+- All 13 criteria pass (or documented as blocked) ✓
+- Guardrails enforced ✓
+- → Final verification complete OR → Report issues

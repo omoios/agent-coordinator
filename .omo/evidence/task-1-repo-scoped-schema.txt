@@ -1,0 +1,43 @@
+Task 1: Repo-Scoped Schema — Evidence
+======================================
+
+Changes Made:
+  1. src/db/app-schema.ts — Added repo_owner, repo_name, excluded_repos columns (all nullable).
+     - UNIQUE(organization_id, key) WHERE repo_owner IS NULL (org-level secrets)
+     - UNIQUE(organization_id, repo_owner, repo_name, key) WHERE repo_owner IS NOT NULL (repo-scoped secrets)
+     - INDEX(organization_id, repo_owner, repo_name) for repo-scoped lookups
+
+  2. drizzle/0007_repo_scoped_secrets.sql — Auto-generated migration:
+     - ALTER TABLE tenant_secret ADD repo_owner text
+     - ALTER TABLE tenant_secret ADD repo_name text
+     - ALTER TABLE tenant_secret ADD excluded_repos text
+     - DROP INDEX tenant_secret_org_key_idx (old unique index)
+     - CREATE UNIQUE INDEX tenant_secret_org_key_idx ON tenant_secret (organization_id,key) WHERE repo_owner is null
+     - CREATE UNIQUE INDEX tenant_secret_repo_key_idx ON tenant_secret (organization_id,repo_owner,repo_name,key) WHERE repo_owner is not null
+     - CREATE INDEX tenant_secret_repo_scope_idx ON tenant_secret (organization_id,repo_owner,repo_name)
+
+  3. drizzle/meta/0004_snapshot.json — Updated snapshot with new columns and partial indexes
+
+  4. test/route.test.ts — Updated SCHEMA_SQL to include new columns and partial unique indexes
+
+  5. src/lib/secret-repo.ts — Changed upsert from onConflictDoUpdate (broken with partial indexes)
+     to update-then-insert pattern that works with SQLite partial unique constraints.
+
+Test Results (npx vitest run test/route.test.ts -t "Secrets"):
+  Test Files  1 passed (1)
+       Tests  9 passed | 62 skipped (71)
+
+  ✓ GET /api/secrets without auth returns 401
+  ✓ PUT /api/secrets/:key sets a secret (200, no body)
+  ✓ PUT /api/secrets/:key with bad JSON returns 400
+  ✓ PUT /api/secrets/:key without value returns 400
+  ✓ GET /api/secrets lists secret keys without values
+  ✓ PUT overwrites existing secret
+  ✓ DELETE /api/secrets/:key deletes a secret (204)
+  ✓ DELETE /api/secrets/:key for non-existent key returns 404
+  ✓ DELETE /api/secrets/:key without auth returns 401
+
+Key Design Decision:
+  SQLite partial unique indexes cannot be targeted by Drizzle's onConflictDoUpdate
+  because SQLite requires the WHERE predicate in the ON CONFLICT clause, which
+  Drizzle cannot express. Switched to manual update-then-insert upsert pattern.

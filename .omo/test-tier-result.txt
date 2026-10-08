@@ -1,0 +1,10 @@
+[0;31m✗[0m  FAIL    test      T1.9  (4.4s)
+[0;31m✗[0m  FAIL    test      T1.10  (3.1s)
+[0;31m✗[0m  FAIL    test      T2.7  (3.2s)
+[0;31m✗[0m  FAIL    test      T2.8  (3.0s)
+[0;31m✗[0m  FAIL    test      T2.9  (3.7s)
+[0;31m✗[0m  FAIL    test      T6.4  (3.4s)
+[0;31m✗[0m  FAIL    test      ENV.3  (4.7s)
+[0;31m✗[0m  FAIL    test      GW.3  (1.3s)
+[0;36m▸ summary[0m  PASS=0  FAIL=8  SKIP=0  total=70
+[0;31m✗ verifier FAILED — see report at .sisyphus/verify-test-tier.md[0m

@@ -1,0 +1,43 @@
+{
+  "wave": 3,
+  "gate": "PASS",
+  "cardTypesVerified": "16/16",
+  "note": "SAMPLE_CONVERSATION originally exercised 15/16 types (web-result was defined as a type + component + had unit tests, but no demo data emitted it). Added a minimal web-result part to the existing mcp-call message so the demo now replays all 16. C16 verified visually after the change.",
+  "criteria": {
+    "C1_text_streamdown": "pass",
+    "C2_reasoning_collapse_expand": "pass",
+    "C3_tool_call_args": "pass",
+    "C4_tool_result_status": "pass",
+    "C5_file_read_code": "pass",
+    "C6_file_edit_diff": "pass",
+    "C7_file_create": "pass",
+    "C8_terminal_output": "pass",
+    "C9_activity_chip": "pass",
+    "C10_error_card": "pass",
+    "C11_skill_load": "pass",
+    "C12_mcp_call": "pass",
+    "C13_sub_agent": "pass",
+    "C14_question_interactive": "pass",
+    "C15_search_result": "pass",
+    "C16_web_result": "pass"
+  },
+  "reasoningExpandCollapse": {
+    "collapsedSummary": "REASONING 1 line · 243 chars (metadata visible)",
+    "expandedRevealsContent": true,
+    "togglesBackToCollapsed": true
+  },
+  "layout": { "horizontalOverflow": false, "scrollWidth": 1280, "clientWidth": 1280 },
+  "newTestFiles": [
+    "src/components/__tests__/ToolCard.test.tsx (7 tests)",
+    "src/components/__tests__/ReasoningBlock.test.tsx (4 tests)",
+    "src/components/__tests__/MessageRenderer.test.tsx (17 tests)",
+    "src/components/__tests__/composer.test.tsx (3 tests)",
+    "src/components/__tests__/thread-welcome.test.tsx (4 tests)"
+  ],
+  "testSuite": { "files": 25, "tests": 163, "status": "all passing", "baselineBeforeNewTests": 128 },
+  "dataChange": "Added 1 web-result MessagePart to SAMPLE_CONVERSATION in src/lib/sample-conversation.ts (after the mcp-call part in message 9).",
+  "screenshots": [
+    "cards-00-welcome.png", "cards-01-early.png", "cards-02-mid.png", "cards-03-late.png",
+    "cards-04-final.png", "cards-05-web-result.png", "cards-06-final-complete.png", "cards-07-reasoning-expanded.png"
+  ]
+}

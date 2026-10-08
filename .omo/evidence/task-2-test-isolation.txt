@@ -1,0 +1,15 @@
+Task 2: Test isolation verification
+=====================================
+
+Scenario: Worker tests remain isolated from chat tests
+Command: cd / && npm run test 2>&1 | grep -E '(packages/chat|ChatShell)'
+Result: "CHAT_NOT_COLLECTED" — root Workers pool does NOT discover chat tests.
+
+Root vitest.config.ts was updated with: exclude: ['packages/chat/**']
+This is the minimal change needed since root uses @cloudflare/vitest-pool-workers
+which has no DOM environment — it would fatally fail on React/DOM tests.
+
+Chat package runs its own Vitest independently via:
+  cd packages/chat && npm run test  → uses happy-dom, passes 2/2
+
+No dependency on root worker bindings, miniflare, or D1.
